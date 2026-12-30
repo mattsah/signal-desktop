@@ -1,0 +1,130 @@
+// Signal Desktop keybindings.
+// Based on niri 26.04 defaults with Signal's launcher, menu, terminal and window binds.
+//
+// Modifier grammar:
+//   Super             Focus, navigate, workspace switch, launch apps
+//   Super+Shift       Move focused window/column/workspace on current monitor
+//   Super+Ctrl        Resize and window layout/geometry
+//   Super+Alt         Focus another monitor
+//   Super+Alt+Shift   Move focused column/window to another monitor
+//   Super+Ctrl+Shift  Combined move/resize geometry (edges, maximize edges)
+
+binds {
+    // Super+letter opens apps/screens.
+    Mod+H hotkey-overlay-title="Help" { show-hotkey-overlay; }
+    Mod+T hotkey-overlay-title="Terminal" { spawn-sh "if command -v signal-de-launch >/dev/null 2>&1; then exec signal-de-launch terminal; elif [ -x \"$HOME/.local/bin/signal-de-launch\" ]; then exec \"$HOME/.local/bin/signal-de-launch\" terminal; elif command -v alacritty-sde >/dev/null 2>&1; then exec alacritty-sde; elif command -v alacritty >/dev/null 2>&1; then exec alacritty; else exec foot; fi"; }
+    Mod+B hotkey-overlay-title="Browser" { spawn "signal-de-launch" "browser"; }
+    Mod+O hotkey-overlay-title="Files" { spawn "signal-de-launch" "files"; }
+    Mod+P hotkey-overlay-title="Signal Settings" { spawn "signal-de-menu" "settings"; }
+    Mod+E hotkey-overlay-title="Power" { spawn "signal-de-power"; }
+    Mod+W hotkey-overlay-title="Wallpapers" repeat=false { spawn "signal-de-wallpapers"; }
+    Mod+F hotkey-overlay-title="Window search" repeat=false { spawn "signal-de-overview" "--scope" "windows"; }
+    Mod+L hotkey-overlay-title="Lock screen" { spawn-sh "if command -v signal-de-lock >/dev/null 2>&1; then exec signal-de-lock; elif [ -x \"$HOME/.local/bin/signal-de-lock\" ]; then exec \"$HOME/.local/bin/signal-de-lock\"; else exec \"$HOME/.local/bin/signal-de-lock\"; fi"; }
+
+    // Volume, mic and media keys (work on the lock screen too).
+    XF86AudioRaiseVolume allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1+ -l 1.0"; }
+    XF86AudioLowerVolume allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1-"; }
+    XF86AudioMute        allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"; }
+    XF86AudioMicMute     allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"; }
+    XF86AudioPlay        allow-when-locked=true { spawn-sh "signal-de-media --action play-pause"; }
+    XF86AudioPause       allow-when-locked=true { spawn-sh "signal-de-media --action pause"; }
+    XF86AudioStop        allow-when-locked=true { spawn-sh "signal-de-media --action stop"; }
+    XF86AudioPrev        allow-when-locked=true { spawn-sh "signal-de-media --action previous"; }
+    XF86AudioNext        allow-when-locked=true { spawn-sh "signal-de-media --action next"; }
+    XF86AudioRewind      allow-when-locked=true { spawn-sh "signal-de-media --action previous"; }
+    XF86AudioForward     allow-when-locked=true { spawn-sh "signal-de-media --action next"; }
+    XF86AudioMedia       allow-when-locked=false { spawn "signal-de-media"; }
+    XF86MonBrightnessUp   allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "+10%"; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "10%-"; }
+    XF86ScreenSaver       { spawn-sh "if command -v signal-de-lock >/dev/null 2>&1; then exec signal-de-lock; elif [ -x \"$HOME/.local/bin/signal-de-lock\" ]; then exec \"$HOME/.local/bin/signal-de-lock\"; else exec \"$HOME/.local/bin/signal-de-lock\"; fi"; }
+    XF86Sleep             { spawn-sh "if command -v signal-de-suspend >/dev/null 2>&1; then exec signal-de-suspend; elif [ -x \"$HOME/.local/bin/signal-de-suspend\" ]; then exec \"$HOME/.local/bin/signal-de-suspend\"; else exec \"$HOME/.local/bin/signal-de-suspend\"; fi"; }
+    XF86Suspend           { spawn-sh "if command -v signal-de-suspend >/dev/null 2>&1; then exec signal-de-suspend; elif [ -x \"$HOME/.local/bin/signal-de-suspend\" ]; then exec \"$HOME/.local/bin/signal-de-suspend\"; else exec \"$HOME/.local/bin/signal-de-suspend\"; fi"; }
+    XF86Standby           { spawn-sh "if command -v signal-de-suspend >/dev/null 2>&1; then exec signal-de-suspend; elif [ -x \"$HOME/.local/bin/signal-de-suspend\" ]; then exec \"$HOME/.local/bin/signal-de-suspend\"; else exec \"$HOME/.local/bin/signal-de-suspend\"; fi"; }
+    XF86Hibernate         { spawn-sh "if command -v signal-de-lock >/dev/null 2>&1; then exec signal-de-lock; elif [ -x \"$HOME/.local/bin/signal-de-lock\" ]; then exec \"$HOME/.local/bin/signal-de-lock\"; else exec \"$HOME/.local/bin/signal-de-lock\"; fi"; }
+
+    // Super = focus and navigation within the current monitor.
+    Mod+Left hotkey-overlay-title="Focus window left" { focus-column-left; }
+    Mod+Right hotkey-overlay-title="Focus window right" { focus-column-right; }
+    Mod+Up hotkey-overlay-title="Focus window up" { focus-window-up; }
+    Mod+Down hotkey-overlay-title="Focus window down" { focus-window-down; }
+    Mod+Page_Up hotkey-overlay-title="Focus workspace above" { focus-workspace-up; }
+    Mod+Page_Down hotkey-overlay-title="Focus workspace below" { focus-workspace-down; }
+    Mod+Home { focus-column-first; }
+    Mod+End { focus-column-last; }
+
+    Mod+WheelScrollDown cooldown-ms=150 { focus-workspace-down; }
+    Mod+WheelScrollUp   cooldown-ms=150 { focus-workspace-up; }
+
+    // Workspace indices.
+    Mod+1 { focus-workspace 1; }
+    Mod+2 { focus-workspace 2; }
+    Mod+3 { focus-workspace 3; }
+    Mod+4 { focus-workspace 4; }
+    Mod+5 { focus-workspace 5; }
+    Mod+6 { focus-workspace 6; }
+    Mod+7 { focus-workspace 7; }
+    Mod+8 { focus-workspace 8; }
+    Mod+9 { focus-workspace 9; }
+    Mod+0 { focus-workspace 10; }
+
+    // Super+Shift = move within the current monitor.
+    Mod+Shift+Left hotkey-overlay-title="Move column left" { move-column-left; }
+    Mod+Shift+Right hotkey-overlay-title="Move column right" { move-column-right; }
+    Mod+Shift+Home hotkey-overlay-title="Move column first" { move-column-to-first; }
+    Mod+Shift+End hotkey-overlay-title="Move column last" { move-column-to-last; }
+    Mod+Shift+Up hotkey-overlay-title="Move window up" { move-window-up; }
+    Mod+Shift+Down hotkey-overlay-title="Move window down" { move-window-down; }
+    Mod+Shift+Page_Up hotkey-overlay-title="Move column to workspace above" repeat=false { spawn-sh "if [ -x \"$HOME/.local/bin/signal-de-window\" ]; then exec \"$HOME/.local/bin/signal-de-window\" move-to-workspace-up; else exec signal-de-window move-to-workspace-up; fi"; }
+    Mod+Shift+Page_Down hotkey-overlay-title="Move column to workspace below" repeat=false { spawn-sh "if [ -x \"$HOME/.local/bin/signal-de-window\" ]; then exec \"$HOME/.local/bin/signal-de-window\" move-to-workspace-down; else exec signal-de-window move-to-workspace-down; fi"; }
+    Mod+Shift+BracketLeft  { consume-or-expel-window-left; }
+    Mod+Shift+BracketRight { consume-or-expel-window-right; }
+    Mod+Shift+Comma  { consume-window-into-column; }
+    Mod+Shift+Period { expel-window-from-column; }
+
+    // Super+Shift+digits = send focused column to workspace 1-10 on this monitor.
+    Mod+Shift+1 { move-column-to-workspace 1; }
+    Mod+Shift+2 { move-column-to-workspace 2; }
+    Mod+Shift+3 { move-column-to-workspace 3; }
+    Mod+Shift+4 { move-column-to-workspace 4; }
+    Mod+Shift+5 { move-column-to-workspace 5; }
+    Mod+Shift+6 { move-column-to-workspace 6; }
+    Mod+Shift+7 { move-column-to-workspace 7; }
+    Mod+Shift+8 { move-column-to-workspace 8; }
+    Mod+Shift+9 { move-column-to-workspace 9; }
+    Mod+Shift+0 { move-column-to-workspace 10; }
+
+    // Super+Ctrl = resize and window layout/geometry.
+    Mod+Ctrl+Left  hotkey-overlay-title="Narrow column (−10%)" { set-column-width "-10%"; }
+    Mod+Ctrl+Right hotkey-overlay-title="Widen column (+10%)" { set-column-width "+10%"; }
+    Mod+Ctrl+Up    hotkey-overlay-title="Increase window height (+10%)" { set-window-height "+10%"; }
+    Mod+Ctrl+Down  hotkey-overlay-title="Decrease window height (−10%)" { set-window-height "-10%"; }
+    Mod+Ctrl+Return hotkey-overlay-title="Maximize column" repeat=false { spawn-sh "if [ -x \"$HOME/.local/bin/signal-de-window\" ]; then exec \"$HOME/.local/bin/signal-de-window\" maximize; else exec signal-de-window maximize; fi"; }
+    Mod+Ctrl+Shift+Return hotkey-overlay-title="Maximize window to edges" { maximize-window-to-edges; }
+    Mod+Ctrl+Space hotkey-overlay-title="Toggle floating window" repeat=false { toggle-window-floating; }
+    Mod+Ctrl+Tab hotkey-overlay-title="Stack windows (tabs)" { toggle-column-tabbed-display; }
+    Mod+Ctrl+0 hotkey-overlay-title="Center column" { center-column; }
+    Mod+Ctrl+Shift+0 hotkey-overlay-title="Center visible columns" { center-visible-columns; }
+    Mod+Ctrl+BackSpace hotkey-overlay-title="Expand column to available width" { expand-column-to-available-width; }
+    Mod+Ctrl+Shift+Left hotkey-overlay-title="Move window to left edge at half width" repeat=false { spawn-sh "if [ -x \"$HOME/.local/bin/signal-de-window\" ]; then exec \"$HOME/.local/bin/signal-de-window\" move-first; else exec signal-de-window move-first; fi"; }
+    Mod+Ctrl+Shift+Right hotkey-overlay-title="Move window to right edge at half width" repeat=false { spawn-sh "if [ -x \"$HOME/.local/bin/signal-de-window\" ]; then exec \"$HOME/.local/bin/signal-de-window\" move-last; else exec signal-de-window move-last; fi"; }
+
+    // Super+Alt = focus monitors.
+    Mod+Alt+Left hotkey-overlay-title="Focus monitor left" { focus-monitor-left; }
+    Mod+Alt+Right hotkey-overlay-title="Focus monitor right" { focus-monitor-right; }
+    Mod+Alt+Up hotkey-overlay-title="Focus monitor up" { focus-monitor-up; }
+    Mod+Alt+Down hotkey-overlay-title="Focus monitor down" { focus-monitor-down; }
+
+    // Super+Alt+Shift = move focused column/window to another monitor.
+    Mod+Alt+Shift+Left hotkey-overlay-title="Move column to monitor left" { move-column-to-monitor-left; }
+    Mod+Alt+Shift+Right hotkey-overlay-title="Move column to monitor right" { move-column-to-monitor-right; }
+    Mod+Alt+Shift+Up hotkey-overlay-title="Move column to monitor up" { move-column-to-monitor-up; }
+    Mod+Alt+Shift+Down hotkey-overlay-title="Move column to monitor down" { move-column-to-monitor-down; }
+
+    // Screenshot keys: Print = full screen, Ctrl+Print = focused window,
+    // Alt+Print = pick area (grim + slurp, copies to clipboard).
+    Print { screenshot-screen; }
+    Ctrl+Print { screenshot-window; }
+    Alt+Print hotkey-overlay-title="Screenshot area" { spawn "signal-de-screenshot"; }
+
+    Mod+Escape hotkey-overlay-title="Close window" repeat=false { close-window; }
+}

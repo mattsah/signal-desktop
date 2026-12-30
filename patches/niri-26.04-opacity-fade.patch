@@ -1,0 +1,4803 @@
+diff -ruN a/niri-config/src/binds.rs b/niri-config/src/binds.rs
+--- a/niri-config/src/binds.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/niri-config/src/binds.rs	2026-12-30 12:10:50.817909811 -0800
+@@ -112,6 +112,17 @@
+     Spawn(#[knuffel(arguments)] Vec<String>),
+     SpawnSh(#[knuffel(argument)] String),
+     DoScreenTransition(#[knuffel(property(name = "delay-ms"))] Option<u16>),
++    SignalFadeOut,
++    SignalFadeIn,
++    SignalFadeHold,
++    SignalLockFade(#[knuffel(property(name = "duration-ms"))] Option<u16>),
++    SignalIdleLockFade(
++        #[knuffel(property(name = "duration-ms"))] Option<u16>,
++        #[knuffel(property(name = "cancel-path"))] Option<String>,
++    ),
++    SignalRevealLockFade,
++    SignalFadeToBlack(#[knuffel(property(name = "duration-ms"))] Option<u16>),
++    SignalClearFade,
+     #[knuffel(skip)]
+     ConfirmScreenshot {
+         write_to_disk: bool,
+@@ -401,6 +412,19 @@
+             niri_ipc::Action::Spawn { command } => Self::Spawn(command),
+             niri_ipc::Action::SpawnSh { command } => Self::SpawnSh(command),
+             niri_ipc::Action::DoScreenTransition { delay_ms } => Self::DoScreenTransition(delay_ms),
++            niri_ipc::Action::SignalFadeOut {} => Self::SignalFadeOut,
++            niri_ipc::Action::SignalFadeIn {} => Self::SignalFadeIn,
++            niri_ipc::Action::SignalFadeHold {} => Self::SignalFadeHold,
++            niri_ipc::Action::SignalLockFade { duration_ms } => Self::SignalLockFade(duration_ms),
++            niri_ipc::Action::SignalIdleLockFade {
++                duration_ms,
++                cancel_path,
++            } => Self::SignalIdleLockFade(duration_ms, cancel_path),
++            niri_ipc::Action::SignalRevealLockFade {} => Self::SignalRevealLockFade,
++            niri_ipc::Action::SignalFadeToBlack { duration_ms } => {
++                Self::SignalFadeToBlack(duration_ms)
++            }
++            niri_ipc::Action::SignalClearFade {} => Self::SignalClearFade,
+             niri_ipc::Action::Screenshot { show_pointer, path } => {
+                 Self::Screenshot(show_pointer, path)
+             }
+diff -ruN a/niri-config/src/layer_rule.rs b/niri-config/src/layer_rule.rs
+--- a/niri-config/src/layer_rule.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/niri-config/src/layer_rule.rs	2026-12-30 11:41:17.963059742 -0800
+@@ -21,6 +21,9 @@
+     pub place_within_backdrop: Option<bool>,
+     #[knuffel(child, unwrap(argument))]
+     pub baba_is_float: Option<bool>,
++    /// Keep this layer above the theme fade overlay (and out of its snapshot).
++    #[knuffel(child, unwrap(argument))]
++    pub keep_above_fade: Option<bool>,
+     #[knuffel(child, default)]
+     pub background_effect: BackgroundEffectRule,
+     #[knuffel(child, default)]
+diff -ruN a/niri-config/src/lib.rs b/niri-config/src/lib.rs
+--- a/niri-config/src/lib.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/niri-config/src/lib.rs	2026-12-30 10:25:40.058951469 -0800
+@@ -1492,6 +1492,7 @@
+             hotkey_overlay: HotkeyOverlay {
+                 skip_at_startup: true,
+                 hide_not_bound: false,
++                ..Default::default()
+             },
+             config_notification: ConfigNotification {
+                 disable_failed: false,
+diff -ruN a/niri-config/src/misc.rs b/niri-config/src/misc.rs
+--- a/niri-config/src/misc.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/niri-config/src/misc.rs	2026-12-30 10:25:40.058951469 -0800
+@@ -64,23 +64,146 @@
+     }
+ }
+ 
+-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
++#[derive(Debug, Clone, PartialEq)]
+ pub struct HotkeyOverlay {
+     pub skip_at_startup: bool,
+     pub hide_not_bound: bool,
++    pub corner_radius: f64,
++    pub font: String,
++    pub mono_font: String,
++    pub font_size: f64,
++    pub padding: f64,
++    pub spacing: f64,
++    pub surface_color: Color,
++    pub key_color: Color,
++    pub text_color: Color,
++    pub muted_color: Color,
++    pub scrim_color: Color,
++    pub helper_hold_delay_ms: f64,
++    pub tap_max_ms: f64,
++    pub helper_word_anim_ms: f64,
++    pub helper_list_anim_ms: f64,
++    pub helper_chord_scale: f64,
++    pub helper_text_scale: f64,
+ }
+ 
+-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq, Eq)]
++impl Default for HotkeyOverlay {
++    fn default() -> Self {
++        Self {
++            skip_at_startup: false,
++            hide_not_bound: false,
++            corner_radius: 10.,
++            font: String::from("Source Sans Pro"),
++            mono_font: String::from("Source Code Pro"),
++            font_size: 12.,
++            padding: 10.,
++            spacing: 10.,
++            surface_color: Color::from_rgba8_unpremul(29, 32, 35, 245),
++            key_color: Color::from_rgba8_unpremul(42, 46, 50, 255),
++            text_color: Color::from_rgba8_unpremul(228, 230, 231, 255),
++            muted_color: Color::from_rgba8_unpremul(163, 168, 173, 255),
++            scrim_color: Color::from_rgba8_unpremul(0, 0, 0, 82),
++            helper_hold_delay_ms: 350.,
++            tap_max_ms: 350.,
++            helper_word_anim_ms: 180.,
++            helper_list_anim_ms: 150.,
++            helper_chord_scale: 2.6,
++            helper_text_scale: 1.16,
++        }
++    }
++}
++
++#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+ pub struct HotkeyOverlayPart {
+     #[knuffel(child)]
+     pub skip_at_startup: Option<Flag>,
+     #[knuffel(child)]
+     pub hide_not_bound: Option<Flag>,
++    #[knuffel(child, unwrap(argument))]
++    pub corner_radius: Option<FloatOrInt<0, 200>>,
++    #[knuffel(child, unwrap(argument))]
++    pub font: Option<String>,
++    #[knuffel(child, unwrap(argument))]
++    pub mono_font: Option<String>,
++    #[knuffel(child, unwrap(argument))]
++    pub font_size: Option<FloatOrInt<1, 200>>,
++    #[knuffel(child, unwrap(argument))]
++    pub padding: Option<FloatOrInt<0, 200>>,
++    #[knuffel(child, unwrap(argument))]
++    pub spacing: Option<FloatOrInt<0, 200>>,
++    #[knuffel(child)]
++    pub surface_color: Option<Color>,
++    #[knuffel(child)]
++    pub key_color: Option<Color>,
++    #[knuffel(child)]
++    pub text_color: Option<Color>,
++    #[knuffel(child)]
++    pub muted_color: Option<Color>,
++    #[knuffel(child)]
++    pub scrim_color: Option<Color>,
++    #[knuffel(child, unwrap(argument))]
++    pub helper_hold_delay_ms: Option<FloatOrInt<0, 5000>>,
++    #[knuffel(child, unwrap(argument))]
++    pub tap_max_ms: Option<FloatOrInt<0, 5000>>,
++    #[knuffel(child, unwrap(argument))]
++    pub helper_word_anim_ms: Option<FloatOrInt<0, 2000>>,
++    #[knuffel(child, unwrap(argument))]
++    pub helper_list_anim_ms: Option<FloatOrInt<0, 2000>>,
++    #[knuffel(child, unwrap(argument))]
++    pub helper_chord_scale: Option<FloatOrInt<1, 10>>,
++    #[knuffel(child, unwrap(argument))]
++    pub helper_text_scale: Option<FloatOrInt<1, 10>>,
+ }
+ 
+ impl MergeWith<HotkeyOverlayPart> for HotkeyOverlay {
+     fn merge_with(&mut self, part: &HotkeyOverlayPart) {
+         merge!((self, part), skip_at_startup, hide_not_bound);
++        merge_clone!((self, part), font, mono_font);
++        if let Some(x) = part.corner_radius {
++            self.corner_radius = x.0;
++        }
++        if let Some(x) = part.font_size {
++            self.font_size = x.0;
++        }
++        if let Some(x) = part.padding {
++            self.padding = x.0;
++        }
++        if let Some(x) = part.spacing {
++            self.spacing = x.0;
++        }
++        if let Some(x) = part.surface_color {
++            self.surface_color = x;
++        }
++        if let Some(x) = part.key_color {
++            self.key_color = x;
++        }
++        if let Some(x) = part.text_color {
++            self.text_color = x;
++        }
++        if let Some(x) = part.muted_color {
++            self.muted_color = x;
++        }
++        if let Some(x) = part.scrim_color {
++            self.scrim_color = x;
++        }
++        if let Some(x) = part.helper_hold_delay_ms {
++            self.helper_hold_delay_ms = x.0;
++        }
++        if let Some(x) = part.tap_max_ms {
++            self.tap_max_ms = x.0;
++        }
++        if let Some(x) = part.helper_word_anim_ms {
++            self.helper_word_anim_ms = x.0;
++        }
++        if let Some(x) = part.helper_list_anim_ms {
++            self.helper_list_anim_ms = x.0;
++        }
++        if let Some(x) = part.helper_chord_scale {
++            self.helper_chord_scale = x.0;
++        }
++        if let Some(x) = part.helper_text_scale {
++            self.helper_text_scale = x.0;
++        }
+     }
+ }
+ 
+diff -ruN a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
+--- a/niri-ipc/src/lib.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/niri-ipc/src/lib.rs	2026-12-30 12:10:32.825385500 -0800
+@@ -220,6 +220,37 @@
+         #[cfg_attr(feature = "clap", arg(short, long))]
+         delay_ms: Option<u16>,
+     },
++    /// Fade everything except the background out (Signal theme transition).
++    SignalFadeOut {},
++    /// Fade the desktop back in (Signal theme transition).
++    SignalFadeIn {},
++    /// Hold a full-black overlay over the desktop until SignalFadeIn.
++    SignalFadeHold {},
++    /// Fade the desktop to black, then reveal the lock screen (Signal lock transition).
++    SignalLockFade {
++        /// Duration of the fade-to-black in milliseconds.
++        #[cfg_attr(feature = "clap", arg(long))]
++        duration_ms: Option<u16>,
++    },
++    /// Fade to black as an idle-lock warning; input cancels it (Signal idle lock).
++    SignalIdleLockFade {
++        /// Duration of the fade-to-black in milliseconds.
++        #[cfg_attr(feature = "clap", arg(long))]
++        duration_ms: Option<u16>,
++        /// File written if user input cancels the warning fade.
++        #[cfg_attr(feature = "clap", arg(long))]
++        cancel_path: Option<String>,
++    },
++    /// Quick reveal of a lock screen after an idle-lock warning fade.
++    SignalRevealLockFade {},
++    /// Fade the desktop to black and hold until cleared (Signal logout transition).
++    SignalFadeToBlack {
++        /// Duration of the fade-to-black in milliseconds.
++        #[cfg_attr(feature = "clap", arg(long))]
++        duration_ms: Option<u16>,
++    },
++    /// Clear a held fade-to-black overlay.
++    SignalClearFade {},
+     /// Open the screenshot UI.
+     Screenshot {
+         ///  Whether to show the mouse pointer by default in the screenshot UI.
+diff -ruN a/src/backend/tty.rs b/src/backend/tty.rs
+--- a/src/backend/tty.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/backend/tty.rs	2026-12-30 13:06:37.369437015 -0800
+@@ -1780,7 +1780,13 @@
+ 
+         output_state.frame_clock.presented(presentation_time);
+ 
+-        if redraw_needed || output_state.unfinished_animations_remain {
++        let should_redraw = redraw_needed || output_state.unfinished_animations_remain;
++
++        // Signal: notify the compositor that this output presented a frame
++        // (starts a deferred login fade-in). The output_state borrow ends here.
++        niri.on_output_presented(&output);
++
++        if should_redraw {
+             let vblank_frame = tracy_client::Client::running()
+                 .unwrap()
+                 .non_continuous_frame(surface.vblank_frame_name);
+diff -ruN a/src/handlers/xdg_shell.rs b/src/handlers/xdg_shell.rs
+--- a/src/handlers/xdg_shell.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/handlers/xdg_shell.rs	2026-12-30 10:25:40.062951588 -0800
+@@ -71,6 +71,13 @@
+     }
+ 
+     fn move_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, serial: Serial) {
++        // Signal: Settings is a fixed centered overlay; ignore drag-to-move.
++        if crate::utils::with_toplevel_role(&surface, |role| {
++            role.app_id.as_deref() == Some("signal-de-settings")
++        }) {
++            return;
++        }
++
+         let wl_surface = surface.wl_surface();
+ 
+         let mut grab_start_data = None;
+@@ -155,6 +162,13 @@
+         serial: Serial,
+         edges: xdg_toplevel::ResizeEdge,
+     ) {
++        // Signal: Settings is a fixed centered overlay; ignore resize requests.
++        if crate::utils::with_toplevel_role(&surface, |role| {
++            role.app_id.as_deref() == Some("signal-de-settings")
++        }) {
++            return;
++        }
++
+         let wl_surface = surface.wl_surface();
+ 
+         let mut grab_start_data = None;
+diff -ruN a/src/input/mod.rs b/src/input/mod.rs
+--- a/src/input/mod.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/input/mod.rs	2026-12-30 12:10:32.825385500 -0800
+@@ -2,7 +2,8 @@
+ use std::cmp::min;
+ use std::collections::hash_map::Entry;
+ use std::collections::HashSet;
+-use std::time::Duration;
++use std::sync::Mutex;
++use std::time::{Duration, Instant};
+ 
+ use calloop::timer::{TimeoutAction, Timer};
+ use input::event::gesture::GestureEventCoordinates as _;
+@@ -71,6 +72,125 @@
+ 
+ pub const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(400);
+ 
++// Signal: tapping Super alone toggles the overview. Typing while the overview
++// is focused opens the fuzzy search overlay with the first character. Until
++// the overlay maps and takes keyboard focus, subsequent characters are
++// buffered in a query file so fast typing never loses the second keystroke.
++struct OverviewSearchState {
++    query: String,
++    last_char: Option<Instant>,
++    last_spawn: Option<Instant>,
++}
++static OVERVIEW_SEARCH: Mutex<OverviewSearchState> = Mutex::new(OverviewSearchState {
++    query: String::new(),
++    last_char: None,
++    last_spawn: None,
++});
++
++fn signal_overview_query_file() -> std::path::PathBuf {
++    let dir = std::env::var_os("XDG_RUNTIME_DIR")
++        .map(std::path::PathBuf::from)
++        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
++    dir.join("signal-de-overview-query")
++}
++
++fn signal_overview_search_reset() {
++    if let Ok(mut s) = OVERVIEW_SEARCH.lock() {
++        s.query.clear();
++        s.last_char = None;
++        s.last_spawn = None;
++    }
++    let _ = std::fs::remove_file(signal_overview_query_file());
++}
++
++fn signal_overview_search_key(ch: char) {
++    const SPAWN_COOLDOWN: Duration = Duration::from_millis(700);
++    let path = signal_overview_query_file();
++    let should_spawn;
++    {
++        let mut s = OVERVIEW_SEARCH.lock().unwrap();
++        let now = Instant::now();
++        let had_file = path.exists();
++        // If the query file is gone the overlay already exited, and after a
++        // typing pause start a fresh query buffer too.
++        let stale = s
++            .last_char
++            .map_or(false, |t| now.duration_since(t) > Duration::from_secs(2));
++        if stale || !had_file {
++            s.query.clear();
++            s.last_char = None;
++            s.last_spawn = None;
++        }
++        // A leading space opens the launcher with an empty query and is
++        // consumed instead of becoming search input.
++        let leading_space = ch == ' ' && s.query.is_empty() && s.last_char.is_none();
++        if !leading_space {
++            s.query.push(ch);
++        }
++        s.last_char = Some(now);
++        if let Some(parent) = path.parent() {
++            let _ = std::fs::create_dir_all(parent);
++        }
++        let _ = std::fs::write(&path, s.query.as_bytes());
++        // While the query file exists the overlay is starting or focused and
++        // will pick up the buffered characters; never spawn a duplicate that
++        // would kill the current overlay and tear down the overview.
++        should_spawn = (stale || !had_file)
++            && s
++                .last_spawn
++                .map_or(true, |t| now.duration_since(t) >= SPAWN_COOLDOWN);
++        if should_spawn {
++            s.last_spawn = Some(now);
++        }
++    }
++    if should_spawn {
++        let path_arg = signal_shell_quote(&path.to_string_lossy());
++        spawn_sh(
++            format!("$HOME/.local/bin/signal-de-overview --query-file {path_arg}"),
++            None,
++        );
++    }
++}
++
++fn signal_shell_quote(s: &str) -> String {
++    format!("'{}'", s.replace('\'', "'\\''"))
++}
++
++struct SuperTapState {
++    press_start: Option<Instant>,
++    clean: bool,
++}
++static SUPER_TAP: Mutex<SuperTapState> = Mutex::new(SuperTapState {
++    press_start: None,
++    clean: false,
++});
++
++fn super_tap_update(pressed: bool, is_super: bool, tap_max: Duration) -> bool {
++    let mut s = SUPER_TAP.lock().unwrap();
++    let now = Instant::now();
++    if is_super {
++        if pressed {
++            if s.press_start.is_none() {
++                s.press_start = Some(now);
++                s.clean = true;
++            }
++        } else if let Some(start) = s.press_start.take() {
++            let fire = s.clean && now.duration_since(start) <= tap_max;
++            s.clean = false;
++            return fire;
++        }
++    } else {
++        s.clean = false;
++    }
++    false
++}
++
++fn super_tap_cancel() {
++    if let Ok(mut s) = SUPER_TAP.lock() {
++        s.clean = false;
++    }
++}
++
+ #[derive(Debug, Clone, Copy, PartialEq)]
+ pub struct TabletData {
+     pub aspect_ratio: f64,
+@@ -126,6 +246,7 @@
+             // Notify the idle-notifier of activity.
+             if should_notify_activity(&event) {
+                 self.niri.notify_activity();
++                self.niri.cancel_idle_lock_fade();
+             }
+         } else {
+             // Power on monitors if they were off.
+@@ -135,6 +256,7 @@
+                 // Notify the idle-notifier of activity only if we're also powering on the
+                 // monitors.
+                 self.niri.notify_activity();
++                self.niri.cancel_idle_lock_fade();
+             }
+         }
+ 
+@@ -430,6 +552,48 @@
+                 let raw = keysym.raw_latin_sym_or_raw_current_sym();
+                 let modifiers = modifiers_from_state(*mods);
+ 
++                // Signal: tapping Super alone toggles the overview only; the
++                // search overlay is spawned lazily on the first typed character.
++                {
++                    let is_super = raw == Some(Keysym::Super_L) || raw == Some(Keysym::Super_R);
++                    // While Super is held, show a compact overlay with the
++                    // shortcuts available for the current modifier chord.
++                    if this
++                        .niri
++                        .hotkey_overlay
++                        .on_modifier_helper(pressed, is_super, modifiers)
++                    {
++                        this.niri.queue_redraw_all();
++                    }
++                    if this
++                        .niri
++                        .hotkey_overlay
++                        .on_helper_key(pressed, raw, modifiers)
++                    {
++                        this.niri.queue_redraw_all();
++                    }
++                    let tap_max = {
++                        let cfg = this.niri.config.borrow();
++                        Duration::from_secs_f64(
++                            (cfg.hotkey_overlay.tap_max_ms.max(0.0) / 1000.0).min(60.0),
++                        )
++                    };
++                    if super_tap_update(pressed, is_super, tap_max) {
++                        if this.niri.layout.is_overview_open() {
++                            if this.niri.layout.close_overview() {
++                                signal_overview_search_reset();
++                                spawn_sh(
++                                    String::from("$HOME/.local/bin/signal-de-overview --close"),
++                                    None,
++                                );
++                            }
++                        } else if this.niri.layout.open_overview() {
++                            signal_overview_search_reset();
++                        }
++                        this.niri.queue_redraw_all();
++                    }
++                }
++
+                 // After updating XKB state from accessibility-grabbed keys, return right away and
+                 // don't handle them.
+                 #[cfg(feature = "dbus")]
+@@ -536,6 +700,22 @@
+                             this.niri.suppressed_keys.insert(key_code);
+                             return FilterResult::Intercept(Some(bind));
+                         }
++
++                        // Signal: typing a character or space in the overview opens search.
++                        let plain_mods = !mods.ctrl
++                            && !mods.alt
++                            && !mods.logo
++                            && !mods.iso_level3_shift
++                            && !mods.iso_level5_shift;
++                        if plain_mods {
++                            if let Some(ch) = modified.key_char() {
++                                if ch == ' ' || (!ch.is_control() && !ch.is_whitespace()) {
++                                    signal_overview_search_key(ch);
++                                    this.niri.suppressed_keys.insert(key_code);
++                                    return FilterResult::Intercept(None);
++                                }
++                            }
++                        }
+                     }
+ 
+                     // Interaction with the active window, immediately update the active window's
+@@ -706,6 +886,43 @@
+                     self.niri.do_screen_transition(renderer, delay_ms);
+                 });
+             }
++            Action::SignalFadeOut => {
++                self.backend.with_primary_renderer(|renderer| {
++                    self.niri.do_theme_fade_out(renderer);
++                });
++            }
++            Action::SignalFadeIn => {
++                self.niri.do_theme_fade_in();
++            }
++            Action::SignalFadeHold => {
++                self.niri.do_theme_fade_hold();
++            }
++            Action::SignalLockFade(duration_ms) => {
++                let duration = Duration::from_millis(u64::from(duration_ms.unwrap_or(3000)));
++                self.backend.with_primary_renderer(|renderer| {
++                    self.niri.do_lock_fade(renderer, duration, true, None);
++                });
++            }
++            Action::SignalIdleLockFade(duration_ms, cancel_path) => {
++                let duration = Duration::from_millis(u64::from(duration_ms.unwrap_or(3000)));
++                let cancel_path = cancel_path.map(std::path::PathBuf::from);
++                self.backend.with_primary_renderer(|renderer| {
++                    self.niri
++                        .do_lock_fade(renderer, duration, false, cancel_path);
++                });
++            }
++            Action::SignalRevealLockFade => {
++                self.niri.begin_lock_fade_reveal();
++            }
++            Action::SignalFadeToBlack(duration_ms) => {
++                let duration = Duration::from_millis(u64::from(duration_ms.unwrap_or(3000)));
++                self.backend.with_primary_renderer(|renderer| {
++                    self.niri.do_lock_fade(renderer, duration, false, None);
++                });
++            }
++            Action::SignalClearFade => {
++                self.niri.clear_lock_fade();
++            }
+             Action::ScreenshotScreen(write_to_disk, show_pointer, path) => {
+                 let active = self.niri.layout.active_output().cloned();
+                 if let Some(active) = active {
+@@ -2386,6 +2603,9 @@
+     }
+ 
+     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
++        if self.niri.hotkey_overlay.cancel_helper() {
++            self.niri.queue_redraw_all();
++        }
+         let was_inside_hot_corner = self.niri.pointer_inside_hot_corner;
+         // Any of the early returns here mean that the pointer is not inside the hot corner.
+         self.niri.pointer_inside_hot_corner = false;
+@@ -2639,6 +2859,9 @@
+         &mut self,
+         event: I::PointerMotionAbsoluteEvent,
+     ) {
++        if self.niri.hotkey_overlay.cancel_helper() {
++            self.niri.queue_redraw_all();
++        }
+         let was_inside_hot_corner = self.niri.pointer_inside_hot_corner;
+         // Any of the early returns here mean that the pointer is not inside the hot corner.
+         self.niri.pointer_inside_hot_corner = false;
+@@ -2734,6 +2957,10 @@
+     }
+ 
+     fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
++        if self.niri.hotkey_overlay.cancel_helper() {
++            self.niri.queue_redraw_all();
++        }
++        super_tap_cancel();
+         let pointer = self.niri.seat.get_pointer().unwrap();
+ 
+         let serial = SERIAL_COUNTER.next_serial();
+@@ -2752,6 +2979,34 @@
+         }
+ 
+         if ButtonState::Pressed == button_state {
++            // Signal: clicking anywhere outside Signal Settings closes it, just
++            // like the full-screen search overlay. This covers desktop/wallpaper
++            // clicks, where focus-out never fires because no window takes focus.
++            if self.niri.popup_grab.is_none() && !pointer.is_grabbed() {
++                let settings_id = self
++                    .niri
++                    .layout
++                    .active_monitor_ref()
++                    .and_then(|mon| mon.active_window())
++                    .and_then(|window| {
++                        let is_settings = crate::utils::with_toplevel_role(
++                            window.toplevel(),
++                            |role| role.app_id.as_deref() == Some("signal-de-settings"),
++                        );
++                        is_settings.then(|| window.id().get())
++                    });
++
++                if let Some(id) = settings_id {
++                    let on_settings = self
++                        .niri
++                        .window_under_cursor()
++                        .is_some_and(|mapped| mapped.id().get() == id);
++                    if !on_settings {
++                        self.niri.send_close_by_mapped_id(id);
++                    }
++                }
++            }
++
+             let mods = self.niri.seat.get_keyboard().unwrap().modifier_state();
+             let modifiers = modifiers_from_state(mods);
+ 
+@@ -2873,11 +3128,42 @@
+                 }
+             }
+ 
++            // Signal: clicking an overview close chip closes that window
++            // without focusing or moving it, keeping the overview open.
++            if is_overview_open && !pointer.is_grabbed() && button == Some(MouseButton::Left) {
++                let location = pointer.current_location();
++                if let Some((output, pos_within_output)) = self.niri.output_under(location) {
++                    let output = output.clone();
++                    if self
++                        .niri
++                        .layer_above_overview_close_at(&output, pos_within_output)
++                    {
++                        // Launcher/overlay layer is above the close chip.
++                    } else {
++                        let buttons = self.niri.overview_close_button_rects(&output);
++                        if let Some((id, _)) = buttons
++                            .iter()
++                            .find(|(_, rect)| rect.contains(pos_within_output))
++                        {
++                            self.niri.send_close_by_mapped_id(*id);
++                            self.niri.suppressed_buttons.insert(button_code);
++                            self.niri.queue_redraw_all();
++                            return;
++                        }
++                    }
++                }
++            }
++
+             if let Some(mapped) = self.niri.window_under_cursor() {
+                 let window = mapped.window.clone();
++                // Signal: Settings is a fixed centered overlay; no Mod+drag
++                // move or Mod+right-drag resize.
++                let is_settings = crate::utils::with_toplevel_role(mapped.toplevel(), |role| {
++                    role.app_id.as_deref() == Some("signal-de-settings")
++                });
+ 
+                 // Check if we need to start an interactive move.
+-                if button == Some(MouseButton::Left) && !pointer.is_grabbed() {
++                if !is_settings && button == Some(MouseButton::Left) && !pointer.is_grabbed() {
+                     let mod_down = modifiers_from_state(mods).contains(mod_key.to_modifiers());
+                     if is_overview_open || mod_down {
+                         let location = pointer.current_location();
+@@ -2912,7 +3198,7 @@
+                     }
+                 }
+                 // Check if we need to start an interactive resize.
+-                else if button == Some(MouseButton::Right) && !pointer.is_grabbed() {
++                else if !is_settings && button == Some(MouseButton::Right) && !pointer.is_grabbed() {
+                     let mod_down = modifiers_from_state(mods).contains(mod_key.to_modifiers());
+                     if mod_down {
+                         let location = pointer.current_location();
+@@ -3056,6 +3342,9 @@
+     }
+ 
+     fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
++        if self.niri.hotkey_overlay.cancel_helper() {
++            self.niri.queue_redraw_all();
++        }
+         let pointer = &self.niri.seat.get_pointer().unwrap();
+ 
+         let source = event.source();
+@@ -4057,6 +4346,9 @@
+     }
+ 
+     fn on_touch_down<I: InputBackend>(&mut self, evt: I::TouchDownEvent) {
++        if self.niri.hotkey_overlay.cancel_helper() {
++            self.niri.queue_redraw_all();
++        }
+         let Some(handle) = self.niri.seat.get_touch() else {
+             return;
+         };
+@@ -4147,9 +4439,14 @@
+                 handle.set_grab(self, grab, serial);
+             } else if let Some((window, _)) = under.window {
+                 self.niri.layout.activate_window(&window);
++                let is_settings = self.niri.window_under(pos).is_some_and(|mapped| {
++                    crate::utils::with_toplevel_role(mapped.toplevel(), |role| {
++                        role.app_id.as_deref() == Some("signal-de-settings")
++                    })
++                });
+ 
+                 // Check if we need to start a touch move grab.
+-                if mod_down {
++                if mod_down && !is_settings {
+                     let start_data = TouchGrabStartData {
+                         focus: None,
+                         slot,
+@@ -4212,6 +4509,9 @@
+         )
+     }
+     fn on_touch_motion<I: InputBackend>(&mut self, evt: I::TouchMotionEvent) {
++        if self.niri.hotkey_overlay.cancel_helper() {
++            self.niri.queue_redraw_all();
++        }
+         let Some(handle) = self.niri.seat.get_touch() else {
+             return;
+         };
+@@ -4594,6 +4894,8 @@
+             | Action::Suspend
+             | Action::PowerOffMonitors
+             | Action::PowerOnMonitors
++            | Action::SignalClearFade
++            | Action::SignalRevealLockFade
+             | Action::SwitchLayout(_)
+             | Action::ToggleKeyboardShortcutsInhibit
+     )
+diff -ruN a/src/layer/mapped.rs b/src/layer/mapped.rs
+--- a/src/layer/mapped.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/layer/mapped.rs	2026-12-30 11:41:17.959059624 -0800
+@@ -134,6 +134,10 @@
+         &self.surface
+     }
+ 
++    pub fn keeps_above_fade(&self) -> bool {
++        self.rules.keep_above_fade
++    }
++
+     pub fn rules(&self) -> &ResolvedLayerRules {
+         &self.rules
+     }
+diff -ruN a/src/layer/mod.rs b/src/layer/mod.rs
+--- a/src/layer/mod.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/layer/mod.rs	2026-12-30 11:41:17.959059624 -0800
+@@ -28,6 +28,9 @@
+     /// Whether to bob this window up and down.
+     pub baba_is_float: bool,
+ 
++    /// Keep this layer above the theme fade overlay.
++    pub keep_above_fade: bool,
++
+     /// Background effect configuration.
+     pub background_effect: BackgroundEffect,
+ 
+@@ -75,6 +78,9 @@
+             if let Some(x) = rule.baba_is_float {
+                 resolved.baba_is_float = x;
+             }
++            if let Some(x) = rule.keep_above_fade {
++                resolved.keep_above_fade = x;
++            }
+ 
+             resolved.shadow.merge_with(&rule.shadow);
+ 
+diff -ruN a/src/layout/floating.rs b/src/layout/floating.rs
+--- a/src/layout/floating.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/layout/floating.rs	2026-12-30 10:25:40.062951588 -0800
+@@ -1102,6 +1102,7 @@
+             window,
+             original_window_size,
+             data: InteractiveResizeData { edges },
++            horizontal_pair: None,
+         };
+         self.interactive_resize = Some(resize);
+ 
+diff -ruN a/src/layout/scrolling.rs b/src/layout/scrolling.rs
+--- a/src/layout/scrolling.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/layout/scrolling.rs	2026-12-30 10:25:40.062951588 -0800
+@@ -14,7 +14,7 @@
+ use super::monitor::InsertPosition;
+ use super::tab_indicator::{TabIndicator, TabIndicatorRenderElement, TabInfo};
+ use super::tile::{Tile, TileRenderElement, TileRenderSnapshot};
+-use super::workspace::{InteractiveResize, ResolvedSize};
++use super::workspace::{InteractiveResize, InteractiveResizePair, ResolvedSize};
+ use super::{ConfigureIntent, HitType, InteractiveResizeData, LayoutElement, Options, RemovedTile};
+ use crate::animation::{Animation, Clock};
+ use crate::input::swipe_tracker::SwipeTracker;
+@@ -1242,6 +1242,39 @@
+             );
+         }
+ 
++        // Signal: once the remaining normal columns all fit beside each
++        // other, snap back to the left-aligned split instead of preserving a
++        // right-scrolled offset from the previous wider layout. Fractional
++        // display scales round column widths to physical pixels, so allow a
++        // small tolerance in the fit check.
++        if self.columns.len() > 1
++            && self.columns.iter().all(|c| c.sizing_mode().is_normal())
++        {
++            let gaps = self.options.layout.gaps;
++            let total_width = self.data.iter().map(|d| d.width).sum::<f64>()
++                + gaps * (self.columns.len() - 1) as f64;
++            let tolerance = 2. / self.scale;
++            if total_width + gaps * 2. <= self.working_area.size.w + tolerance {
++                let new_view_offset =
++                    -self.column_x(self.active_column_idx) - gaps - self.working_area.loc.x;
++                self.animate_view_offset_with_config(
++                    self.active_column_idx,
++                    new_view_offset,
++                    view_config,
++                );
++            }
++        } else if self.columns.len() == 1
++            && self.columns[0].sizing_mode().is_normal()
++            && self.is_centering_focused_column()
++        {
++            self.animate_view_offset_to_column_with_config(
++                None,
++                self.active_column_idx,
++                None,
++                view_config,
++            );
++        }
++
+         column
+     }
+ 
+@@ -1403,6 +1436,25 @@
+                 // FIXME: we will want to skip the animation in some cases here to make continuously
+                 // resizing windows not look janky.
+                 self.animate_view_offset_to_column_with_config(None, col_idx, None, config);
++
++                // Signal: if keyboard resizing brings all normal columns back within
++                // the working area, snap to the left-aligned split instead of
++                // leaving the view scrolled with empty wallpaper on the right.
++                if offset != 0.
++                    && self.columns.len() > 1
++                    && self.columns.iter().all(|c| c.sizing_mode().is_normal())
++                {
++                    let gaps = self.options.layout.gaps;
++                    let total_width = self.data.iter().map(|d| d.width).sum::<f64>()
++                        + gaps * (self.columns.len() - 1) as f64;
++                    let tolerance = 2. / self.scale;
++                    if total_width + gaps * 2. <= self.working_area.size.w + tolerance {
++                        let new_view_offset = -self.column_x(self.active_column_idx)
++                            - gaps
++                            - self.working_area.loc.x;
++                        self.animate_view_offset_with_config(col_idx, new_view_offset, config);
++                    }
++                }
+             }
+         }
+     }
+@@ -3519,16 +3571,16 @@
+             return false;
+         }
+ 
+-        let col = self
+-            .columns
+-            .iter_mut()
+-            .find(|col| col.contains(&window))
+-            .unwrap();
++        let col_idx = match self.columns.iter().position(|col| col.contains(&window)) {
++            Some(idx) => idx,
++            None => return false,
++        };
+ 
+-        if !col.pending_sizing_mode().is_normal() {
++        if !self.columns[col_idx].pending_sizing_mode().is_normal() {
+             return false;
+         }
+ 
++        let col = &mut self.columns[col_idx];
+         let tile = col
+             .tiles
+             .iter_mut()
+@@ -3536,11 +3588,40 @@
+             .unwrap();
+ 
+         let original_window_size = tile.window_size();
++        let resized_col_width = col.width();
++
++        let horizontal_pair = if edges.intersects(ResizeEdge::LEFT_RIGHT) {
++            let neighbor_idx = if edges.contains(ResizeEdge::LEFT) {
++                col_idx.checked_sub(1)
++            } else if edges.contains(ResizeEdge::RIGHT) {
++                Some(col_idx + 1).filter(|&idx| idx < self.columns.len())
++            } else {
++                None
++            };
++
++            neighbor_idx.and_then(|idx| {
++                let neighbor = &self.columns[idx];
++                if !neighbor.pending_sizing_mode().is_normal() {
++                    return None;
++                }
++                let neighbor_window = neighbor.tiles[neighbor.active_tile_idx]
++                    .window()
++                    .id()
++                    .clone();
++                Some(InteractiveResizePair {
++                    neighbor_window,
++                    total_width: resized_col_width + neighbor.width(),
++                })
++            })
++        } else {
++            None
++        };
+ 
+         let resize = InteractiveResize {
+             window,
+             original_window_size,
+             data: InteractiveResizeData { edges },
++            horizontal_pair,
+         };
+         self.interactive_resize = Some(resize);
+ 
+@@ -3562,23 +3643,28 @@
+             return false;
+         }
+ 
+-        let is_centering = self.is_centering_focused_column();
++        let edges = resize.data.edges;
++        let original_window_size = resize.original_window_size;
++        let pair = resize.horizontal_pair.as_ref().map(|pair| {
++            let neighbor_window = pair.neighbor_window.clone();
++            (neighbor_window, pair.total_width)
++        });
+ 
+-        let col = self
+-            .columns
+-            .iter_mut()
+-            .find(|col| col.contains(window))
+-            .unwrap();
++        let is_centering = self.is_centering_focused_column();
+ 
+-        let tile_idx = col
++        let col_idx = match self.columns.iter().position(|col| col.contains(window)) {
++            Some(idx) => idx,
++            None => return false,
++        };
++        let tile_idx = self.columns[col_idx]
+             .tiles
+             .iter()
+             .position(|tile| tile.window().id() == window)
+             .unwrap();
+ 
+-        if resize.data.edges.intersects(ResizeEdge::LEFT_RIGHT) {
++        if edges.intersects(ResizeEdge::LEFT_RIGHT) {
+             let mut dx = delta.x;
+-            if resize.data.edges.contains(ResizeEdge::LEFT) {
++            if edges.contains(ResizeEdge::LEFT) {
+                 dx = -dx;
+             };
+ 
+@@ -3586,23 +3672,66 @@
+                 dx *= 2.;
+             }
+ 
+-            let window_width = (resize.original_window_size.w + dx).round() as i32;
+-            col.set_column_width(SizeChange::SetFixed(window_width), Some(tile_idx), false);
++            let window_width = (original_window_size.w + dx).round() as i32;
++
++            let neighbor_col_idx = pair.as_ref().and_then(|(neighbor_window, _)| {
++                self.columns
++                    .iter()
++                    .position(|col| col.contains(neighbor_window))
++            });
++
++            if let (Some((_, total_width)), Some(neighbor_col_idx)) = (pair, neighbor_col_idx) {
++                let (resized_min, resized_max) = self.columns[col_idx].width_bounds();
++                let (neighbor_min, neighbor_max) =
++                    self.columns[neighbor_col_idx].width_bounds();
++                let resized_tile_width = self.columns[col_idx].tiles[tile_idx]
++                    .tile_width_for_window_width(f64::from(window_width));
++
++                const MAX_PX: f64 = 100000.;
++                let min_resized = (total_width - neighbor_max).max(resized_min).max(1.);
++                let max_resized = (total_width - neighbor_min)
++                    .min(resized_max)
++                    .max(min_resized);
++                let new_resized = resized_tile_width
++                    .clamp(min_resized, max_resized)
++                    .clamp(1., MAX_PX);
++                let new_neighbor = (total_width - new_resized)
++                    .clamp(neighbor_min, neighbor_max)
++                    .clamp(1., MAX_PX);
++
++                if col_idx < neighbor_col_idx {
++                    let (left, right) = self.columns.split_at_mut(neighbor_col_idx);
++                    left[col_idx].set_fixed_column_width(new_resized, false);
++                    right[0].set_fixed_column_width(new_neighbor, false);
++                } else {
++                    let (left, right) = self.columns.split_at_mut(col_idx);
++                    left[neighbor_col_idx].set_fixed_column_width(new_neighbor, false);
++                    right[0].set_fixed_column_width(new_resized, false);
++                }
++            } else {
++                self.columns[col_idx].set_column_width(
++                    SizeChange::SetFixed(window_width),
++                    Some(tile_idx),
++                    false,
++                );
++            }
+         }
+ 
+-        if resize.data.edges.intersects(ResizeEdge::TOP_BOTTOM) {
++        if edges.intersects(ResizeEdge::TOP_BOTTOM) {
++            let col = &mut self.columns[col_idx];
++
+             // Prevent the simplest case of weird resizing (top edge when this is the topmost
+             // window).
+-            if !(resize.data.edges.contains(ResizeEdge::TOP) && tile_idx == 0) {
++            if !(edges.contains(ResizeEdge::TOP) && tile_idx == 0) {
+                 let mut dy = delta.y;
+-                if resize.data.edges.contains(ResizeEdge::TOP) {
++                if edges.contains(ResizeEdge::TOP) {
+                     dy = -dy;
+                 };
+ 
+                 // FIXME: some smarter height distribution would be nice here so that vertical
+                 // resizes work as expected in more cases.
+ 
+-                let window_height = (resize.original_window_size.h + dy).round() as i32;
++                let window_height = (original_window_size.h + dy).round() as i32;
+                 col.set_window_height(SizeChange::SetFixed(window_height), Some(tile_idx), false);
+             }
+         }
+@@ -4904,6 +5033,16 @@
+             }
+         };
+ 
++        self.set_column_width_value(width, animate);
++    }
++
++    fn set_fixed_column_width(&mut self, width: f64, animate: bool) {
++        // FIXME: fix overflows then remove limits.
++        const MAX_PX: f64 = 100000.;
++        self.set_column_width_value(ColumnWidth::Fixed(width.clamp(1., MAX_PX)), animate);
++    }
++
++    fn set_column_width_value(&mut self, width: ColumnWidth, animate: bool) {
+         self.width = width;
+         self.preset_width_idx = None;
+         self.is_full_width = false;
+@@ -4911,6 +5050,30 @@
+         self.update_tile_sizes(animate);
+     }
+ 
++    fn width_bounds(&self) -> (f64, f64) {
++        let min_width = self
++            .tiles
++            .iter()
++            .map(Tile::min_size_nonfullscreen)
++            .map(|size| NotNan::new(size.w.max(1.)).unwrap())
++            .max()
++            .map(NotNan::into_inner)
++            .unwrap();
++        let max_width = self
++            .tiles
++            .iter()
++            .map(Tile::max_size_nonfullscreen)
++            .filter_map(|size| {
++                let w = size.w;
++                (w != 0.).then(|| NotNan::new(w).unwrap())
++            })
++            .min()
++            .map(NotNan::into_inner)
++            .unwrap_or(f64::from(i32::MAX));
++        let max_width = f64::max(max_width, min_width);
++        (min_width, max_width)
++    }
++
+     fn set_window_height(&mut self, change: SizeChange, tile_idx: Option<usize>, animate: bool) {
+         let tile_idx = tile_idx.unwrap_or(self.active_tile_idx);
+ 
+diff -ruN a/src/layout/tests.rs b/src/layout/tests.rs
+--- a/src/layout/tests.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/layout/tests.rs	2026-12-30 10:25:40.062951588 -0800
+@@ -3086,6 +3086,79 @@
+ }
+ 
+ #[test]
++fn interactive_resize_inner_edge_preserves_column_pair_width() {
++    let ops = [
++        Op::AddOutput(0),
++        Op::AddWindow {
++            params: TestWindowParams::new(0),
++        },
++        Op::AddWindow {
++            params: TestWindowParams::new(1),
++        },
++        Op::Refresh { is_active: true },
++    ];
++    let mut layout = check_ops(ops);
++
++    let requested_width = |layout: &Layout<TestWindow>, id: usize| {
++        layout
++            .windows()
++            .find(|(_, win)| win.0.id == id)
++            .and_then(|(_, win)| win.requested_size())
++            .unwrap()
++            .w
++    };
++
++    let initial_left = requested_width(&layout, 0);
++    let initial_right = requested_width(&layout, 1);
++    let initial_total = initial_left + initial_right;
++
++    check_ops_on_layout(
++        &mut layout,
++        [
++            Op::InteractiveResizeBegin {
++                window: 0,
++                edges: ResizeEdge::RIGHT,
++            },
++            Op::InteractiveResizeUpdate {
++                window: 0,
++                dx: 60.,
++                dy: 0.,
++            },
++        ],
++    );
++
++    let left = requested_width(&layout, 0);
++    let right = requested_width(&layout, 1);
++    assert_eq!(left, initial_left + 60);
++    assert_eq!(right, initial_right - 60);
++    assert_eq!(left + right, initial_total);
++
++    check_ops_on_layout(
++        &mut layout,
++        [
++            Op::InteractiveResizeEnd { window: 0 },
++            Op::Communicate(0),
++            Op::Communicate(1),
++            Op::InteractiveResizeBegin {
++                window: 1,
++                edges: ResizeEdge::LEFT,
++            },
++            Op::InteractiveResizeUpdate {
++                window: 1,
++                dx: -30.,
++                dy: 0.,
++            },
++        ],
++    );
++
++    let left = requested_width(&layout, 0);
++    let right = requested_width(&layout, 1);
++    assert_eq!(left, initial_left + 60 - 30);
++    assert_eq!(right, initial_right - 60 + 30);
++    assert_eq!(left + right, initial_total);
++}
++
++#[test]
+ fn windows_on_other_workspaces_remain_activated() {
+     let ops = [
+         Op::AddOutput(3),
+diff -ruN a/src/layout/tile.rs b/src/layout/tile.rs
+--- a/src/layout/tile.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/layout/tile.rs	2026-12-30 10:25:40.062951588 -0800
+@@ -35,6 +35,12 @@
+     baba_is_float_offset, round_logical_in_physical, round_logical_in_physical_max1,
+ };
+ 
++/// Signal: scales the window-rule opacity fade relative to window-movement.
++#[inline(never)]
++fn signal_opacity_fade_scale() -> f64 {
++    1.5
++}
++
+ /// Toplevel window with decorations.
+ #[derive(Debug)]
+ pub struct Tile<W: LayoutElement> {
+@@ -96,6 +102,12 @@
+     /// The animation of the tile's opacity.
+     pub(super) alpha_animation: Option<AlphaAnimation>,
+ 
++    /// Opacity transition when the window rule opacity changes (e.g. focus).
++    pub(super) rule_opacity_animation: Option<RuleOpacityAnimation>,
++
++    /// Current target opacity derived from window rules.
++    rule_opacity: f32,
++
+     /// Offset during the initial interactive move rubberband.
+     pub(super) interactive_move_offset: Point<f64, Logical>,
+ 
+@@ -163,6 +175,11 @@
+ }
+ 
+ #[derive(Debug)]
++pub(super) struct RuleOpacityAnimation {
++    anim: Animation,
++}
++
++#[derive(Debug)]
+ pub(super) struct AlphaAnimation {
+     pub(super) anim: Animation,
+     /// Whether the animation should persist after it's done.
+@@ -187,6 +204,7 @@
+         let focus_ring_config = options.layout.focus_ring.merged_with(&rules.focus_ring);
+         let shadow_config = options.layout.shadow.merged_with(&rules.shadow);
+         let sizing_mode = window.sizing_mode();
++        let rule_opacity = rules.opacity.unwrap_or(1.).clamp(0., 1.);
+ 
+         Self {
+             window,
+@@ -205,6 +223,8 @@
+             move_x_animation: None,
+             move_y_animation: None,
+             alpha_animation: None,
++            rule_opacity_animation: None,
++            rule_opacity,
+             interactive_move_offset: Point::from((0., 0.)),
+             unmap_snapshot: None,
+             rounded_corner_damage: Default::default(),
+@@ -265,6 +285,8 @@
+         let prev_sizing_mode = self.sizing_mode;
+         self.sizing_mode = self.window.sizing_mode();
+ 
++        self.update_rule_opacity_animation();
++
+         if let Some(animate_from) = self.window.take_animation_snapshot() {
+             let params = if let Some(resize) = self.resize_animation.take() {
+                 // Compute like in animated_window_size(), but using the snapshot geometry (since
+@@ -410,6 +432,41 @@
+         self.rounded_corner_damage.set_corner_radius(radius);
+     }
+ 
++    fn update_rule_opacity_animation(&mut self) {
++        let new_opacity = self.window.rules().opacity.unwrap_or(1.).clamp(0., 1.);
++        if (new_opacity - self.rule_opacity).abs() < f32::EPSILON {
++            return;
++        }
++
++        let from = self
++            .rule_opacity_animation
++            .as_ref()
++            .map_or(self.rule_opacity, |anim| anim.anim.clamped_value() as f32);
++        self.rule_opacity = new_opacity;
++
++        if (from - new_opacity).abs() < 1e-4 {
++            self.rule_opacity_animation = None;
++            return;
++        }
++
++        // Signal: focus fade is 1.5x slower than the window-movement animation.
++        let fade_scale = signal_opacity_fade_scale();
++        assert!(fade_scale > 0.0, "signal-opacity-fade-v2");
++        let mut config = self.options.animations.window_movement.0;
++        match &mut config.kind {
++            niri_config::animations::Kind::Spring(params) => {
++                params.stiffness =
++                    (f64::from(params.stiffness) / (fade_scale * fade_scale)).round().max(1.) as u32;
++            }
++            niri_config::animations::Kind::Easing(params) => {
++                params.duration_ms = (f64::from(params.duration_ms) * fade_scale).round() as u32;
++            }
++        }
++        self.rule_opacity_animation = Some(RuleOpacityAnimation {
++            anim: Animation::new(self.clock.clone(), from.into(), new_opacity.into(), 0., config),
++        });
++    }
++
+     pub fn advance_animations(&mut self) {
+         if let Some(open) = &mut self.open_animation {
+             if open.is_done() {
+@@ -439,6 +496,12 @@
+                 self.alpha_animation = None;
+             }
+         }
++
++        if let Some(anim) = &self.rule_opacity_animation {
++            if anim.anim.is_clamped_done() {
++                self.rule_opacity_animation = None;
++            }
++        }
+     }
+ 
+     pub fn are_animations_ongoing(&self) -> bool {
+@@ -454,6 +517,10 @@
+                 .alpha_animation
+                 .as_ref()
+                 .is_some_and(|alpha| !alpha.anim.is_done())
++            || self
++                .rule_opacity_animation
++                .as_ref()
++                .is_some_and(|anim| !anim.anim.is_clamped_done())
+     }
+ 
+     pub fn update_render_elements(&mut self, is_active: bool, view_rect: Rectangle<f64, Logical>) {
+@@ -1038,7 +1105,10 @@
+         let win_alpha = if self.window.is_ignoring_opacity_window_rule() {
+             1.
+         } else {
+-            let alpha = self.window.rules().opacity.unwrap_or(1.).clamp(0., 1.);
++            let alpha = self
++                .rule_opacity_animation
++                .as_ref()
++                .map_or(self.rule_opacity, |anim| anim.anim.clamped_value() as f32);
+ 
+             // Interpolate towards alpha = 1. at fullscreen.
+             let p = fullscreen_progress as f32;
+diff -ruN a/src/layout/workspace.rs b/src/layout/workspace.rs
+--- a/src/layout/workspace.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/layout/workspace.rs	2026-12-30 10:25:40.062951588 -0800
+@@ -154,6 +154,16 @@
+     pub window: W::Id,
+     pub original_window_size: Size<f64, Logical>,
+     pub data: InteractiveResizeData,
++    /// Adjacent column on the dragged edge for horizontal split resizing.
++    pub horizontal_pair: Option<InteractiveResizePair<W>>,
++}
++
++#[derive(Debug)]
++pub(super) struct InteractiveResizePair<W: LayoutElement> {
++    pub neighbor_window: W::Id,
++    /// Combined width of the resized column and its neighbor, kept constant so
++    /// their outer edges stay pinned while the split divider moves.
++    pub total_width: f64,
+ }
+ 
+ /// Resolved width or height in logical pixels.
+diff -ruN a/src/niri.rs b/src/niri.rs
+--- a/src/niri.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/niri.rs	2026-12-30 13:09:29.522303394 -0800
+@@ -153,6 +153,7 @@
+ use crate::protocols::virtual_pointer::VirtualPointerManagerState;
+ use crate::render_helpers::blur::BlurOptions;
+ use crate::render_helpers::debug::push_opaque_regions;
++use crate::render_helpers::framebuffer_effect::FramebufferEffectElement;
+ use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
+ use crate::render_helpers::renderer::NiriRenderer;
+ use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
+@@ -168,8 +169,11 @@
+ use crate::ui::config_error_notification::ConfigErrorNotification;
+ use crate::ui::exit_confirm_dialog::{ExitConfirmDialog, ExitConfirmDialogRenderElement};
+ use crate::ui::hotkey_overlay::HotkeyOverlay;
++use crate::ui::lock_fade::LockFade;
++use crate::ui::overview_close::OverviewCloseButtons;
+ use crate::ui::mru::{MruCloseRequest, WindowMruUi, WindowMruUiRenderElement};
+ use crate::ui::screen_transition::{self, ScreenTransition};
++use crate::ui::theme_fade::ThemeFade;
+ use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
+ use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
+ use crate::utils::spawning::{CHILD_DISPLAY, CHILD_ENV};
+@@ -191,6 +195,13 @@
+ // should be ~1.995 seconds.
+ const FRAME_CALLBACK_THROTTLE: Option<Duration> = Some(Duration::from_millis(995));
+ 
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum LayerFadeFilter {
++    All,
++    KeepAboveFade,
++    Fadeable,
++}
++
+ pub struct Niri {
+     pub config: Rc<RefCell<Config>>,
+ 
+@@ -211,6 +222,13 @@
+     /// Whether niri was run with `--session`
+     pub is_session_instance: bool,
+ 
++    /// Signal: fade state to apply to outputs that connect later (login),
++    /// applied once the output is added.
++    pub pending_theme_fade: Option<PendingThemeFade>,
++
++    /// Signal: safety timer for a deferred login fade-in.
++    pub login_fade_fallback: Option<RegistrationToken>,
++
+     /// Name of the Wayland socket.
+     ///
+     /// This is `None` when creating `Niri` without a Wayland socket.
+@@ -387,6 +405,7 @@
+     pub screenshot_ui: ScreenshotUi,
+     pub config_error_notification: ConfigErrorNotification,
+     pub hotkey_overlay: HotkeyOverlay,
++    pub overview_close_buttons: OverviewCloseButtons,
+     pub exit_confirm_dialog: ExitConfirmDialog,
+ 
+     pub window_mru_ui: WindowMruUi,
+@@ -482,10 +501,25 @@
+     pub lock_surface: Option<LockSurface>,
+     pub lock_color_buffer: SolidColorBuffer,
+     screen_transition: Option<ScreenTransition>,
++    /// Signal: background-only fade overlay used while reloading the theme.
++    theme_fade: Option<ThemeFade>,
++    /// Signal: full-screen fade-to-black overlay used for lock/logout transitions.
++    lock_fade: Option<LockFade>,
+     /// Damage tracker used for the debug damage visualization.
+     pub debug_damage_tracker: OutputDamageTracker,
+ }
+ 
++/// Signal: theme fade state waiting for the first output to connect.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum PendingThemeFade {
++    /// Hold black (login starts black, revealed by signal-fade-in).
++    Hold,
++    /// Fade out from the current desktop.
++    FadeOut,
++    /// Reveal (black fading out to the desktop).
++    Reveal,
++}
++
+ #[derive(Debug, Default)]
+ pub enum RedrawState {
+     /// The compositor is idle.
+@@ -2411,7 +2445,7 @@
+         let config_error_notification =
+             ConfigErrorNotification::new(animation_clock.clone(), config.clone());
+ 
+-        let mut hotkey_overlay = HotkeyOverlay::new(config.clone(), mod_key);
++        let mut hotkey_overlay = HotkeyOverlay::new(config.clone(), mod_key, animation_clock.clone());
+         if !config_.hotkey_overlay.skip_at_startup {
+             hotkey_overlay.show();
+         }
+@@ -2481,6 +2515,9 @@
+             )
+             .unwrap();
+ 
++        // Signal: session login starts black; outputs fade in when they connect.
++        let pending_theme_fade = is_session_instance.then_some(PendingThemeFade::Hold);
++
+         drop(config_);
+         let mut niri = Self {
+             config,
+@@ -2493,6 +2530,8 @@
+             socket_name,
+             display_handle,
+             is_session_instance,
++            pending_theme_fade,
++            login_fade_fallback: None,
+             start_time: Instant::now(),
+             is_at_startup: true,
+             clock: animation_clock,
+@@ -2598,6 +2637,7 @@
+             screenshot_ui,
+             config_error_notification,
+             hotkey_overlay,
++            overview_close_buttons: OverviewCloseButtons::new(),
+             exit_confirm_dialog,
+ 
+             window_mru_ui,
+@@ -2874,11 +2914,29 @@
+             lock_surface: None,
+             lock_color_buffer: SolidColorBuffer::new(size, CLEAR_COLOR_LOCKED),
+             screen_transition: None,
++            theme_fade: None,
++            lock_fade: None,
+             debug_damage_tracker: OutputDamageTracker::from_output(&output),
+         };
+         let rv = self.output_state.insert(output.clone(), state);
+         assert!(rv.is_none(), "output was already tracked");
+ 
++        if let Some(pending) = self.pending_theme_fade {
++            let size = output_size(&output);
++            let fade = match pending {
++                PendingThemeFade::Hold => ThemeFade::new_black(size, self.clock.clone()),
++                PendingThemeFade::FadeOut => ThemeFade::new(size, self.clock.clone()),
++                PendingThemeFade::Reveal => ThemeFade::new_reveal(size, self.clock.clone()),
++            };
++            info!("SignalThemeFade: applying pending {:?} on output {}", pending, output.name());
++            self.output_state.get_mut(&output).unwrap().theme_fade = Some(fade);
++            if matches!(pending, PendingThemeFade::Hold) {
++                // Once an output exists the hold is applied; later outputs use
++                // the normal fade state (e.g. hotplug during a fade).
++                self.pending_theme_fade = None;
++            }
++        }
++
+         // Must be last since it will call queue_redraw(output) which needs things to be filled-in.
+         self.reposition_outputs(Some(&output));
+     }
+@@ -3054,6 +3112,149 @@
+         Some((output, pos_within_output))
+     }
+ 
++    /// Signal: close-button chip rectangles for every visible window in the
++    /// overview, positioned above each window thumbnail's top-centre.
++    pub fn overview_close_button_rects(
++        &self,
++        output: &Output,
++    ) -> Vec<(u64, Rectangle<f64, Logical>)> {
++        if !self.layout.is_overview_open() {
++            return Vec::new();
++        }
++        let Some(mon) = self.layout.monitor_for_output(output) else {
++            return Vec::new();
++        };
++        let zoom = mon.overview_zoom();
++        if zoom > 0.85 {
++            return Vec::new();
++        }
++        let (size, spacing) = crate::ui::overview_close::metrics(&self.config.borrow());
++        let scale = mon.scale().fractional_scale();
++        let view_size = mon.view_size();
++        let output_geo = Rectangle::from_size(view_size);
++        let mut out = Vec::new();
++        for (ws, geo) in mon.workspaces_with_render_geo() {
++            for (tile, pos, visible) in ws.tiles_with_render_positions() {
++                if !visible {
++                    continue;
++                }
++                let tsize = tile.tile_size();
++                let rect = Rectangle::new(
++                    Point::from((
++                        geo.loc.x + pos.x * zoom,
++                        geo.loc.y + pos.y * zoom,
++                    )),
++                    Size::from((tsize.w * zoom, tsize.h * zoom)),
++                );
++                if geo.intersection(rect).is_none() || output_geo.intersection(rect).is_none() {
++                    continue;
++                }
++                let cx = rect.loc.x + rect.size.w / 2.0;
++                let cy = rect.loc.y - spacing - size / 2.0;
++                let loc = Point::from((cx - size / 2.0, cy - size / 2.0));
++                let loc = loc.to_physical_precise_round(scale).to_logical(scale);
++                let button = Rectangle::new(loc, Size::from((size, size)));
++                if button.loc.x < 0.0
++                    || button.loc.y < 0.0
++                    || button.loc.x + size > view_size.w
++                    || button.loc.y + size > view_size.h
++                {
++                    continue;
++                }
++                out.push((tile.window().id().get(), button));
++            }
++        }
++        out
++    }
++
++    /// Signal: whether an overlay/top layer-shell surface covers the point
++    /// above the overview close chips. Keep input and hover consistent with
++    /// the close chips' render order below those layers.
++    pub fn layer_above_overview_close_at(
++        &self,
++        output: &Output,
++        pos: Point<f64, Logical>,
++    ) -> bool {
++        let layers = layer_map_for_output(output);
++        self.layer_above_overview_close_at_with_map(&layers, pos)
++    }
++
++    fn layer_above_overview_close_at_with_map(
++        &self,
++        layers: &LayerMap,
++        pos: Point<f64, Logical>,
++    ) -> bool {
++        for layer in [Layer::Overlay, Layer::Top] {
++            for layer_surface in layers.layers_on(layer).rev() {
++                let Some(mapped) = self.mapped_layer_surfaces.get(layer_surface) else {
++                    continue;
++                };
++                if mapped.place_within_backdrop() {
++                    continue;
++                }
++                let Some(geo) = layers.layer_geometry(layer_surface) else {
++                    continue;
++                };
++                let mut layer_pos = geo.loc.to_f64();
++                layer_pos += mapped.bob_offset();
++                if layer_surface
++                    .surface_under(pos - layer_pos, WindowSurfaceType::ALL)
++                    .is_some()
++                {
++                    return true;
++                }
++            }
++        }
++        false
++    }
++
++    fn render_overview_close_buttons<R: NiriRenderer>(
++        &self,
++        ctx: RenderCtx<R>,
++        output: &Output,
++        layer_map: &LayerMap,
++        push: &mut dyn FnMut(OutputRenderElements<R>),
++    ) {
++        if !self.layout.is_overview_open() {
++            return;
++        }
++        let buttons = self.overview_close_button_rects(output);
++        if buttons.is_empty() {
++            return;
++        }
++        let hovered = self
++            .seat
++            .get_pointer()
++            .map(|p| p.current_location())
++            .and_then(|loc| {
++                let (under, pos) = self.output_under(loc)?;
++                if under != output
++                    || self.layer_above_overview_close_at_with_map(layer_map, pos)
++                {
++                    return None;
++                }
++                buttons
++                    .iter()
++                    .find(|(_, rect)| rect.contains(pos))
++                    .map(|(id, _)| *id)
++            });
++        let config = self.config.borrow();
++        self.overview_close_buttons.render(
++            ctx.renderer,
++            output,
++            &buttons,
++            hovered,
++            &config,
++            &mut |elem| push(elem.into()),
++        );
++    }
++
++    pub fn send_close_by_mapped_id(&self, id: u64) {
++        if let Some((_, mapped)) = self.layout.windows().find(|(_, m)| m.id().get() == id) {
++            mapped.toplevel().send_close();
++        }
++    }
++
+     fn is_inside_hot_corner(&self, output: &Output, pos: Point<f64, Logical>) -> bool {
+         let config = self.config.borrow();
+         let hot_corners = output
+@@ -4057,6 +4258,7 @@
+         self.exit_confirm_dialog.advance_animations();
+         self.screenshot_ui.advance_animations();
+         self.window_mru_ui.advance_animations();
++        self.hotkey_overlay.advance_animations();
+ 
+         for state in self.output_state.values_mut() {
+             if let Some(transition) = &mut state.screen_transition {
+@@ -4064,6 +4266,12 @@
+                     state.screen_transition = None;
+                 }
+             }
++            if state.theme_fade.as_ref().is_some_and(|fade| fade.is_done()) {
++                state.theme_fade = None;
++            }
++            if state.lock_fade.as_ref().is_some_and(|fade| fade.is_done()) {
++                state.lock_fade = None;
++            }
+         }
+     }
+ 
+@@ -4079,6 +4287,9 @@
+                 if let Some(transition) = &mut state.screen_transition {
+                     transition.update_render_elements(scale, transform);
+                 }
++                if let Some(fade) = &mut state.lock_fade {
++                    fade.update_render_elements(scale, transform);
++                }
+ 
+                 let layer_map = layer_map_for_output(out);
+                 for surface in layer_map.layers() {
+@@ -4146,6 +4357,21 @@
+         }
+     }
+ 
++    fn has_keep_above_fade_layer(&self, layer_map: &LayerMap) -> bool {
++        for layer in [Layer::Overlay, Layer::Top, Layer::Bottom, Layer::Background] {
++            for surface in layer_map.layers_on(layer) {
++                if self
++                    .mapped_layer_surfaces
++                    .get(surface)
++                    .is_some_and(|mapped| mapped.keeps_above_fade())
++                {
++                    return true;
++                }
++            }
++        }
++        false
++    }
++
+     pub fn render_to_vec<R: NiriRenderer>(
+         &self,
+         ctx: RenderCtx<R>,
+@@ -4159,6 +4385,111 @@
+         elements
+     }
+ 
++    /// Signal: render only the wallpaper/background layers for an output.
++    pub fn render_background_to_vec<R: NiriRenderer>(
++        &self,
++        mut ctx: RenderCtx<R>,
++        output: &Output,
++    ) -> Vec<OutputRenderElements<R>> {
++        let mut elements = Vec::new();
++        self.fill_xray_elements(ctx.as_gles(), output);
++        {
++            let mut ctx = ctx.r();
++            let state = self.output_state.get(output).unwrap();
++            ctx.xray = Some(&state.xray);
++            self.render_background_inner(ctx, output, &mut |elem| elements.push(elem));
++        }
++        self.clear_xray_elements(output);
++        elements
++    }
++
++    fn render_background_inner<R: NiriRenderer>(
++        &self,
++        mut ctx: RenderCtx<R>,
++        output: &Output,
++        push: &mut dyn FnMut(OutputRenderElements<R>),
++    ) {
++        let state = self.output_state.get(output).unwrap();
++        let output_scale = Scale::from(output.current_scale().fractional_scale());
++        let layer_map = layer_map_for_output(output);
++        let mon = self.layout.monitor_for_output(output).unwrap();
++        let zoom = mon.overview_zoom();
++
++        let backdrop: OutputRenderElements<R> = SolidColorRenderElement::from_buffer(
++            &state.backdrop_buffer,
++            (0., 0.),
++            1.,
++            Kind::Unspecified,
++        )
++        .into();
++
++        macro_rules! push_normal_from_layer {
++            ($layer:expr, $ns:expr, $xray_pos:expr, $push:expr) => {{
++                self.render_layer_normal(
++                    ctx.r(),
++                    $ns,
++                    &layer_map,
++                    $layer,
++                    $xray_pos,
++                    false,
++                    LayerFadeFilter::All,
++                    $push,
++                );
++            }};
++            ($layer:expr) => {{
++                self.render_layer_normal(
++                    ctx.r(),
++                    None,
++                    &layer_map,
++                    $layer,
++                    XrayPos::default(),
++                    false,
++                    LayerFadeFilter::All,
++                    &mut |elem| push(elem.into()),
++                );
++            }};
++            ($layer:expr, true) => {{
++                self.render_layer_normal(
++                    ctx.r(),
++                    None,
++                    &layer_map,
++                    $layer,
++                    XrayPos::default(),
++                    true,
++                    LayerFadeFilter::All,
++                    &mut |elem| push(elem.into()),
++                );
++            }};
++        }
++
++        macro_rules! process {
++            ($geo:expr) => {{
++                &mut |elem| {
++                    if let Some(elem) = scale_relocate_crop(elem, output_scale, zoom, $geo) {
++                        push(elem.into());
++                    }
++                }
++            }};
++        }
++
++        if mon.render_above_top_layer() {
++            push_normal_from_layer!(Layer::Background);
++            if let Some((ws, _geo)) = mon.workspaces_with_render_geo().next() {
++                push(ws.render_background().into());
++            }
++        } else {
++            for (ws, geo) in mon.workspaces_with_render_geo() {
++                let ns = Some(ws.id().get() as usize);
++                let xray_pos = XrayPos::new(geo.loc, zoom);
++                push_normal_from_layer!(Layer::Background, ns, xray_pos, process!(geo));
++                process!(geo)(ws.render_background());
++            }
++        }
++
++        push_normal_from_layer!(Layer::Background, true);
++        push(backdrop);
++    }
++
+     pub fn render<R: NiriRenderer>(
+         &self,
+         mut ctx: RenderCtx<R>,
+@@ -4213,6 +4544,16 @@
+             self.render_pointer(ctx.renderer, output, &mut |elem| push(elem.into()));
+         }
+ 
++        // Signal: lock/logout fade-to-black overlay, above lock surfaces and
++        // everything except the pointer.
++        if let Some(fade) = &state.lock_fade {
++            let elem = fade.render(ctx.target);
++            push(elem.black.into());
++            if let Some(snapshot) = elem.snapshot {
++                push(snapshot.into());
++            }
++        }
++
+         // Next, the screen transition texture.
+         {
+             if let Some(transition) = &state.screen_transition {
+@@ -4277,9 +4618,12 @@
+             return;
+         }
+ 
+-        // Draw the hotkey overlay on top.
+-        if let Some(element) = self.hotkey_overlay.render(ctx.renderer, output) {
+-            push(element.into());
++        // Draw the hotkey overlay on top (text first = topmost; glass blur under it).
++        if let Some(overlay) = self.hotkey_overlay.render(ctx.renderer, output) {
++            push(overlay.text.into());
++            if let Some(backdrop) = overlay.backdrop {
++                push(backdrop.into());
++            }
+         }
+ 
+         // Then, the Alt-Tab switcher.
+@@ -4297,6 +4641,15 @@
+         // Get layer-shell elements.
+         let layer_map = layer_map_for_output(output);
+ 
++        // Signal: layers with the keep-above-fade rule stay above the theme
++        // fade overlay (not covered by the black fade).
++        let keep_above_fade = state.theme_fade.is_some() && self.has_keep_above_fade_layer(&layer_map);
++        let layer_fade_filter = if keep_above_fade {
++            LayerFadeFilter::Fadeable
++        } else {
++            LayerFadeFilter::All
++        };
++
+         // We use macros instead of closures to avoid borrowing issues (renderer and push() go
+         // into different functions).
+         macro_rules! push_popups_from_layer {
+@@ -4308,6 +4661,7 @@
+                     $layer,
+                     $xray_pos,
+                     $backdrop,
++                    layer_fade_filter,
+                     $push,
+                 );
+             }};
+@@ -4334,6 +4688,7 @@
+                     $layer,
+                     $xray_pos,
+                     $backdrop,
++                    layer_fade_filter,
+                     $push,
+                 );
+             }};
+@@ -4352,6 +4707,38 @@
+             }};
+         }
+ 
++        // Signal: layers with keep-above-fade stay above the theme fade.
++        if keep_above_fade {
++            for layer in [Layer::Overlay, Layer::Top, Layer::Bottom, Layer::Background] {
++                self.render_layer_popups(
++                    ctx.r(),
++                    None,
++                    &layer_map,
++                    layer,
++                    XrayPos::default(),
++                    false,
++                    LayerFadeFilter::KeepAboveFade,
++                    &mut |elem| push(elem.into()),
++                );
++                self.render_layer_normal(
++                    ctx.r(),
++                    None,
++                    &layer_map,
++                    layer,
++                    XrayPos::default(),
++                    false,
++                    LayerFadeFilter::KeepAboveFade,
++                    &mut |elem| push(elem.into()),
++                );
++            }
++        }
++
++        // Signal: theme fade covers everything except layers with the
++        // keep-above-fade rule.
++        if let Some(fade) = &state.theme_fade {
++            push(fade.render().into());
++        }
++
+         // The overlay layer elements go next.
+         push_popups_from_layer!(Layer::Overlay);
+         push_normal_from_layer!(Layer::Overlay);
+@@ -4359,6 +4746,11 @@
+         // When rendering above the top layer, we put the regular monitor elements first.
+         // Otherwise, we will render all layer-shell pop-ups and the top layer on top.
+         if mon.render_above_top_layer() {
++            // Signal: close chips sit under Overlay (launcher) but over previews.
++            self.render_overview_close_buttons(ctx.r(), output, &layer_map, &mut |elem| {
++                push(elem.into())
++            });
++
+             self.layout
+                 .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
+ 
+@@ -4382,6 +4774,11 @@
+             push_popups_from_layer!(Layer::Top);
+             push_normal_from_layer!(Layer::Top);
+ 
++            // Signal: close chips sit under Overlay/Top layers, above previews.
++            self.render_overview_close_buttons(ctx.r(), output, &layer_map, &mut |elem| {
++                push(elem.into())
++            });
++
+             self.layout
+                 .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
+ 
+@@ -4427,6 +4824,7 @@
+ 
+         mon.render_workspace_shadows(ctx.renderer, &mut |elem| push(elem.into()));
+ 
++
+         // Then the backdrop.
+         push_popups_from_layer!(Layer::Background, true);
+         push_normal_from_layer!(Layer::Background, true);
+@@ -4467,6 +4865,7 @@
+                 Layer::Background,
+                 XrayPos::default(),
+                 false,
++                LayerFadeFilter::All,
+                 &mut |elem| elements.push(elem.into()),
+             );
+             // Avoid unused capacity remaining forever.
+@@ -4484,6 +4883,7 @@
+                 Layer::Background,
+                 XrayPos::default(),
+                 true,
++                LayerFadeFilter::All,
+                 &mut |elem| elements.push(elem.into()),
+             );
+             // Avoid unused capacity remaining forever.
+@@ -4510,7 +4910,7 @@
+         let layer_map = layer_map_for_output(output);
+         for for_backdrop in [false, true] {
+             for (mapped, _geo) in
+-                self.layers_in_render_order(&layer_map, Layer::Background, for_backdrop)
++                self.layers_in_render_order(&layer_map, Layer::Background, for_backdrop, LayerFadeFilter::All)
+             {
+                 if mapped.rules().block_out_from.is_some() {
+                     return true;
+@@ -4525,6 +4925,7 @@
+         layer_map: &'a LayerMap,
+         layer: Layer,
+         for_backdrop: bool,
++        fade_filter: LayerFadeFilter,
+     ) -> impl Iterator<Item = (&'a MappedLayer, Rectangle<i32, Logical>)> {
+         // LayerMap returns layers in reverse stacking order.
+         layer_map.layers_on(layer).rev().filter_map(move |surface| {
+@@ -4534,6 +4935,13 @@
+                 return None;
+             }
+ 
++            match fade_filter {
++                LayerFadeFilter::All => {}
++                LayerFadeFilter::KeepAboveFade if !mapped.keeps_above_fade() => return None,
++                LayerFadeFilter::Fadeable if mapped.keeps_above_fade() => return None,
++                _ => {}
++            }
++
+             let geo = layer_map.layer_geometry(surface)?;
+             Some((mapped, geo))
+         })
+@@ -4548,9 +4956,10 @@
+         layer: Layer,
+         xray_pos: XrayPos,
+         for_backdrop: bool,
++        fade_filter: LayerFadeFilter,
+         push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
+     ) {
+-        for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop) {
++        for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop, fade_filter) {
+             let loc = geo.loc.to_f64();
+             let xray_pos = xray_pos.offset(loc);
+             mapped.render_normal(ctx.r(), ns, loc, xray_pos, push);
+@@ -4566,9 +4975,10 @@
+         layer: Layer,
+         xray_pos: XrayPos,
+         for_backdrop: bool,
++        fade_filter: LayerFadeFilter,
+         push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
+     ) {
+-        for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop) {
++        for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop, fade_filter) {
+             let loc = geo.loc.to_f64();
+             let xray_pos = xray_pos.offset(loc);
+             mapped.render_popups(ctx.r(), ns, loc, xray_pos, push);
+@@ -4601,7 +5011,16 @@
+             state.unfinished_animations_remain |= self.exit_confirm_dialog.are_animations_ongoing();
+             state.unfinished_animations_remain |= self.screenshot_ui.are_animations_ongoing();
+             state.unfinished_animations_remain |= self.window_mru_ui.are_animations_ongoing();
++            state.unfinished_animations_remain |= self.hotkey_overlay.are_animations_ongoing();
+             state.unfinished_animations_remain |= state.screen_transition.is_some();
++            state.unfinished_animations_remain |= state
++                .theme_fade
++                .as_ref()
++                .is_some_and(|fade| fade.is_animating());
++            state.unfinished_animations_remain |= state
++                .lock_fade
++                .as_ref()
++                .is_some_and(|fade| fade.is_animating());
+ 
+             // Also keep redrawing if the current cursor is animated.
+             state.unfinished_animations_remain |= self
+@@ -5954,6 +6373,14 @@
+         for output_state in self.output_state.values_mut() {
+             output_state.lock_surface = None;
+         }
++        // Signal: fade the unlocked desktop in from black.
++        let clock = self.clock.clone();
++        for (output, state) in self.output_state.iter_mut() {
++            let size = output_size(output);
++            let mut fade = ThemeFade::new_black(size, clock.clone());
++            fade.fade_in();
++            state.theme_fade = Some(fade);
++        }
+         self.queue_redraw_all();
+     }
+ 
+@@ -6182,6 +6609,23 @@
+             return;
+         }
+ 
++        // Signal: keep Signal Settings focused while the pointer travels over
++        // other windows. Clicking another window still focuses it normally,
++        // allowing Settings to close on click-outside rather than hover-out.
++        if let Some(focused) = self
++            .layout
++            .active_monitor_ref()
++            .and_then(|mon| mon.active_window())
++        {
++            let app_id = crate::utils::with_toplevel_role(focused.toplevel(), |role| {
++                role.app_id.clone().unwrap_or_default()
++            });
++            if app_id == "signal-de-settings" {
++                debug!("signal-focus-rule: keeping Signal Settings focused on hover");
++                return;
++            }
++        }
++
+         if self.window_mru_ui.is_open() {
+             return;
+         }
+@@ -6311,6 +6755,263 @@
+         // bit, and even if the delay was zero, we're drawing the same contents anyway.
+     }
+ 
++    /// Signal: fade the desktop to black while theme/wallpaper changes are
++    /// applied, then back in with do_theme_fade_in.
++    pub fn do_theme_fade_out(&mut self, _renderer: &mut GlesRenderer) {
++        let _span = tracy_client::span!("Niri::do_theme_fade_out");
++
++        if self.output_state.is_empty() {
++            self.pending_theme_fade = Some(PendingThemeFade::FadeOut);
++            return;
++        }
++        let clock = self.clock.clone();
++        for (output, state) in self.output_state.iter_mut() {
++            let size = output_size(output);
++            state.theme_fade = Some(ThemeFade::new(size, clock.clone()));
++        }
++
++        self.queue_redraw_all();
++    }
++
++    /// Signal: start the session already black and fade the desktop in once
++    /// the first outputs connect (login, before any startup commands can run).
++    pub fn begin_login_fade(&mut self) {
++        self.pending_theme_fade = Some(PendingThemeFade::Hold);
++    }
++
++    /// Signal: hold a black overlay over the desktop (starting fully black)
++    /// until do_theme_fade_in() fades it back out. With no outputs connected
++    /// yet (session login), outputs connecting later start held black.
++    pub fn do_theme_fade_hold(&mut self) {
++        let _span = tracy_client::span!("Niri::do_theme_fade_hold");
++
++        if self.output_state.is_empty() {
++            self.pending_theme_fade = Some(PendingThemeFade::Hold);
++            return;
++        }
++        let clock = self.clock.clone();
++        for (output, state) in self.output_state.iter_mut() {
++            let size = output_size(output);
++            state.theme_fade = Some(ThemeFade::new_black(size, clock.clone()));
++        }
++        self.queue_redraw_all();
++    }
++
++    /// Signal: fade the live (newly themed) desktop back in.
++    pub fn do_theme_fade_in(&mut self) {
++        if self.output_state.is_empty() {
++            self.pending_theme_fade = None;
++            return;
++        }
++        self.pending_theme_fade = None;
++        info!("SignalThemeFade: fade-in requested on {} output(s)", self.output_state.len());
++        let clock = self.clock.clone();
++        let mut deferred = false;
++        for (output, state) in self.output_state.iter_mut() {
++            if let Some(fade) = &mut state.theme_fade {
++                fade.fade_in();
++                if fade.is_waiting_for_present() {
++                    deferred = true;
++                }
++            } else {
++                // Fade the current desktop in from black (e.g. login/unlock
++                // when no fade was held yet).
++                let size = output_size(output);
++                state.theme_fade = Some(ThemeFade::new_reveal(size, clock.clone()));
++            }
++        }
++        if deferred {
++            // Safety: if the output never presents a frame (e.g. it is off or
++            // headless), don't stay black forever.
++            self.schedule_login_fade_fallback();
++        }
++        self.queue_redraw_all();
++    }
++
++    /// Called from the backend once a frame has been presented on an output.
++    /// Starts a deferred login fade-in now that the output is really scanning
++    /// out (modeset complete, vblank observed).
++    pub fn on_output_presented(&mut self, output: &Output) {
++        let Some(state) = self.output_state.get_mut(output) else {
++            return;
++        };
++        let Some(fade) = &mut state.theme_fade else {
++            return;
++        };
++        if fade.on_presented() {
++            info!("SignalThemeFade: output {} presented, starting deferred fade-in", output.name());
++            if let Some(token) = self.login_fade_fallback.take() {
++                self.event_loop.remove(token);
++            }
++            self.queue_redraw(output);
++        }
++    }
++
++    fn schedule_login_fade_fallback(&mut self) {
++        let token = self.event_loop.insert_source(
++            Timer::from_duration(Duration::from_secs(3)),
++            |_, _, state| {
++                info!("SignalThemeFade: presentation fallback timeout, forcing fade-in");
++                state.niri.force_theme_fade_in();
++                TimeoutAction::Drop
++            },
++        );
++        if let Ok(token) = token {
++            // Replace any previous fallback timer.
++            if let Some(old) = self.login_fade_fallback.take() {
++                self.event_loop.remove(old);
++            }
++            self.login_fade_fallback = Some(token);
++        }
++    }
++
++    /// Safety: start any deferred reveal immediately.
++    pub fn force_theme_fade_in(&mut self) {
++        for state in self.output_state.values_mut() {
++            if let Some(fade) = &mut state.theme_fade {
++                fade.force_reveal();
++            }
++        }
++        self.queue_redraw_all();
++    }
++
++    /// Signal: capture the current desktop and fade it to black. With
++    /// `hold == false`, reveal the lock screen underneath with a quick fade-in
++    /// after the fade-out completes; with `hold == true`, stay black until
++    /// cleared by `clear_lock_fade`.
++    pub fn do_lock_fade(
++        &mut self,
++        renderer: &mut GlesRenderer,
++        duration: Duration,
++        auto_reveal: bool,
++        cancel_path: Option<std::path::PathBuf>,
++    ) {
++        let _span = tracy_client::span!("Niri::do_lock_fade");
++
++        // Capture the live desktop rather than our own previous overlay.
++        for state in self.output_state.values_mut() {
++            state.lock_fade = None;
++        }
++        self.update_render_elements(None);
++
++        let textures: Vec<_> = self
++            .output_state
++            .keys()
++            .cloned()
++            .filter_map(|output| {
++                let size = output.current_mode().unwrap().size;
++                let transform = output.current_transform();
++                let scale = Scale::from(output.current_scale().fractional_scale());
++                let targets = [
++                    RenderTarget::Output,
++                    RenderTarget::Screencast,
++                    RenderTarget::ScreenCapture,
++                ];
++                let textures = targets.map(|target| {
++                    let ctx = RenderCtx {
++                        renderer,
++                        target,
++                        xray: None,
++                    };
++                    let elements = self.render_to_vec(ctx, &output, false);
++                    let elements = elements.iter().rev();
++
++                    let res = render_to_texture(
++                        renderer,
++                        size,
++                        scale,
++                        transform,
++                        Fourcc::Abgr8888,
++                        elements,
++                    );
++
++                    if let Err(err) = &res {
++                        warn!("error rendering lock fade snapshot for {}: {err:?}", output.name());
++                    }
++
++                    res
++                });
++
++                if textures.iter().any(|res| res.is_err()) {
++                    return None;
++                }
++
++                let textures = textures.map(|res| {
++                    let texture = res.unwrap().0;
++                    TextureBuffer::from_texture(renderer, texture, scale, transform, Vec::new())
++                });
++
++                Some((output, textures))
++            })
++            .collect();
++
++        let clock = self.clock.clone();
++        for (output, snapshot) in textures {
++            let state = self.output_state.get_mut(&output).unwrap();
++            state.lock_fade = Some(LockFade::new(
++                snapshot,
++                duration,
++                auto_reveal,
++                cancel_path.clone(),
++                clock.clone(),
++            ));
++        }
++
++        self.queue_redraw_all();
++    }
++
++    /// Signal: remove a held fade-to-black overlay.
++    pub fn clear_lock_fade(&mut self) {
++        for state in self.output_state.values_mut() {
++            state.lock_fade = None;
++        }
++        self.queue_redraw_all();
++    }
++
++    /// Signal: transition a held idle-lock warning fade into the quick reveal.
++    pub fn begin_lock_fade_reveal(&mut self) {
++        let mut changed = false;
++        for state in self.output_state.values_mut() {
++            if let Some(fade) = &mut state.lock_fade {
++                fade.begin_reveal();
++                changed = true;
++            }
++        }
++        if changed {
++            self.queue_redraw_all();
++        }
++    }
++
++    /// Signal: cancel a cancelable idle-lock warning fade on user input.
++    pub fn cancel_idle_lock_fade(&mut self) -> bool {
++        if self.is_locked() {
++            return false;
++        }
++        let mut found = false;
++        let mut cancel_path = None;
++        for state in self.output_state.values() {
++            if let Some(fade) = &state.lock_fade {
++                if fade.is_cancelable() {
++                    found = true;
++                    if cancel_path.is_none() {
++                        cancel_path = fade.cancel_path().map(|p| p.to_path_buf());
++                    }
++                }
++            }
++        }
++        if !found {
++            return false;
++        }
++        if let Some(path) = cancel_path {
++            let _ = std::fs::write(path, "canceled\n");
++        }
++        for state in self.output_state.values_mut() {
++            state.lock_fade = None;
++        }
++        self.queue_redraw_all();
++        true
++    }
++
+     pub fn recompute_window_rules(&mut self) {
+         let _span = tracy_client::span!("Niri::recompute_window_rules");
+ 
+@@ -6523,6 +7224,7 @@
+         ScreenshotUi = ScreenshotUiRenderElement,
+         WindowMruUi = WindowMruUiRenderElement<R>,
+         ExitConfirmDialog = ExitConfirmDialogRenderElement,
++        FramebufferEffect = FramebufferEffectElement,
+         Texture = PrimaryGpuTextureRenderElement,
+         // Used for the CPU-rendered panels.
+         RelocatedMemoryBuffer = RelocateRenderElement<MemoryRenderBufferRenderElement<R>>,
+diff -ruN a/src/render_helpers/framebuffer_effect.rs b/src/render_helpers/framebuffer_effect.rs
+--- a/src/render_helpers/framebuffer_effect.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/render_helpers/framebuffer_effect.rs	2026-12-30 10:25:40.062951588 -0800
+@@ -38,6 +38,7 @@
+     blur_options: Option<BlurOptions>,
+     noise: f32,
+     saturation: f32,
++    alpha: f32,
+ }
+ 
+ #[derive(Debug)]
+@@ -89,11 +90,18 @@
+             blur_options,
+             noise,
+             saturation,
++            alpha: 1.0,
+         }
+     }
++
+ }
+ 
+ impl FramebufferEffectElement {
++    pub fn with_alpha(mut self, alpha: f32) -> Self {
++        self.alpha = alpha.clamp(0., 1.);
++        self
++    }
++
+     fn compute_uniforms(
+         &self,
+         crop: Rectangle<f64, Logical>,
+@@ -150,6 +158,10 @@
+     fn is_framebuffer_effect(&self) -> bool {
+         true
+     }
++
++    fn alpha(&self) -> f32 {
++        self.alpha
++    }
+ }
+ 
+ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
+@@ -402,7 +414,7 @@
+             &[],
+             // The intermediate texture has the same transform as the frame.
+             frame.transformation().invert(),
+-            1.,
++            self.alpha,
+             program.as_ref(),
+             uniforms,
+         )
+diff -ruN a/src/ui/fade.rs b/src/ui/fade.rs
+--- a/src/ui/fade.rs	1969-12-31 16:00:00.000000000 -0800
++++ b/src/ui/fade.rs	2026-12-30 13:06:18.724911679 -0800
+@@ -0,0 +1,144 @@
++//! Shared timing and easing for Signal's compositor fades (theme/wallpaper
++//! transitions, lock screen, login/unlock and screen transitions).
++use std::time::Duration;
++
++use crate::animation::Clock;
++
++/// Standard duration of a one-way fade (fade-out or fade-in). A full
++/// fade-to-black and back takes 2 × FADE_DURATION.
++pub const FADE_DURATION: Duration = Duration::from_millis(500);
++
++/// Smoothstep easing: zero velocity at both ends. Shared by every fade so
++/// they feel uniform.
++pub fn ease(p: f32) -> f32 {
++    let p = p.clamp(0., 1.);
++    p * p * (3. - 2. * p)
++}
++
++/// Timing and alpha state shared by fade overlays (theme fade and lock fade):
++/// a fade-out from `start_at` over `fade_duration`, optionally followed by a
++/// reveal fade-in from `reveal_at` over `reveal_duration`.
++#[derive(Debug)]
++pub struct FadeTiming {
++    start_at: Duration,
++    fade_duration: Duration,
++    reveal_at: Option<Duration>,
++    reveal_requested: bool,
++    reveal_duration: Duration,
++    clock: Clock,
++}
++
++impl FadeTiming {
++    pub fn new(
++        start_at: Duration,
++        fade_duration: Duration,
++        reveal_duration: Duration,
++        clock: Clock,
++    ) -> Self {
++        Self {
++            start_at,
++            fade_duration,
++            reveal_at: None,
++            reveal_requested: false,
++            reveal_duration,
++            clock,
++        }
++    }
++
++    /// Like new(), with a pending reveal scheduled at `reveal_at` (fade out
++    /// until then, then reveal automatically).
++    pub fn with_reveal_at(
++        start_at: Duration,
++        reveal_at: Duration,
++        fade_duration: Duration,
++        reveal_duration: Duration,
++        clock: Clock,
++    ) -> Self {
++        let mut t = Self::new(start_at, fade_duration, reveal_duration, clock);
++        t.reveal_at = Some(reveal_at);
++        t
++    }
++
++    pub fn start_at(&self) -> Duration {
++        self.start_at
++    }
++
++    pub fn reveal_at(&self) -> Option<Duration> {
++        self.reveal_at
++    }
++
++    pub fn elapsed(&self) -> Duration {
++        self.clock.now_unadjusted().saturating_sub(self.start_at)
++    }
++
++    pub fn out_progress(&self) -> f32 {
++        if self.fade_duration.is_zero() {
++            return 1.;
++        }
++        let p = self.elapsed().as_secs_f32() / self.fade_duration.as_secs_f32();
++        p.clamp(0., 1.)
++    }
++
++    pub fn reveal_progress(&self) -> f32 {
++        let Some(reveal_at) = self.reveal_at else {
++            return 0.;
++        };
++        let now = self.clock.now_unadjusted();
++        if now <= reveal_at {
++            return 0.;
++        }
++        let p = (now - reveal_at).as_secs_f32() / self.reveal_duration.as_secs_f32();
++        p.clamp(0., 1.)
++    }
++
++    pub fn is_revealing(&self) -> bool {
++        self.reveal_at
++            .is_some_and(|reveal_at| self.clock.now_unadjusted() >= reveal_at)
++    }
++
++    pub fn is_animating(&self) -> bool {
++        if self.elapsed() < self.fade_duration {
++            return !self.fade_duration.is_zero();
++        }
++        let Some(reveal_at) = self.reveal_at else {
++            return false;
++        };
++        self.clock.now_unadjusted() < reveal_at + self.reveal_duration
++    }
++
++    pub fn is_done(&self) -> bool {
++        let Some(reveal_at) = self.reveal_at else {
++            return false;
++        };
++        self.clock.now_unadjusted() >= reveal_at + self.reveal_duration
++    }
++
++    /// Mark that a reveal is desired but wait for the caller to start it
++    /// (e.g. until the first presented frame).
++    pub fn request_reveal(&mut self) {
++        self.reveal_requested = true;
++    }
++
++    pub fn reveal_requested(&self) -> bool {
++        self.reveal_requested
++    }
++
++    /// Begin the reveal fade-in (no-op if already revealing/done).
++    pub fn start_reveal(&mut self) -> bool {
++        if self.reveal_at.is_some() {
++            return false;
++        }
++        self.reveal_at = Some(self.clock.now_unadjusted());
++        self.reveal_requested = false;
++        true
++    }
++
++    /// Black overlay opacity: 0 = transparent, 1 = fully black.
++    pub fn black_alpha(&self) -> f32 {
++        if self.is_revealing() {
++            1. - ease(self.reveal_progress())
++        } else {
++            ease(self.out_progress())
++        }
++    }
++}
+diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
+--- a/src/ui/hotkey_overlay.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/ui/hotkey_overlay.rs	2026-12-30 12:12:35.776969130 -0800
+@@ -1,56 +1,204 @@
+ use std::cell::RefCell;
+-use std::cmp::max;
++use std::cmp::{max, min};
+ use std::collections::HashMap;
+ use std::fmt::Write as _;
+-use std::iter::zip;
+ use std::rc::Rc;
++use std::time::Duration;
+ 
+-use niri_config::{Action, Bind, Config, Key, ModKey, Modifiers, Trigger};
++use niri_config::{Action, Bind, Color, Config, Key, ModKey, Modifiers, Trigger, WorkspaceReference};
+ use pangocairo::cairo::{self, ImageSurface};
+-use pangocairo::pango::{AttrColor, AttrInt, AttrList, AttrString, FontDescription, Weight};
++use pangocairo::pango::{self, FontDescription, Weight};
+ use smithay::backend::renderer::element::Kind;
+ use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
+ use smithay::input::keyboard::xkb::keysym_get_name;
++use smithay::input::keyboard::Keysym;
+ use smithay::output::{Output, WeakOutput};
+ use smithay::reexports::gbm::Format as Fourcc;
+-use smithay::utils::{Scale, Transform};
++use smithay::utils::{Logical, Rectangle, Scale, Size, Transform};
+ 
++use crate::animation::Clock;
++use crate::render_helpers::background_effect::RenderParams;
++use crate::render_helpers::blur::BlurOptions;
++use crate::render_helpers::framebuffer_effect::{FramebufferEffect, FramebufferEffectElement};
+ use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
+ use crate::render_helpers::renderer::NiriRenderer;
+ use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
+ use crate::utils::{output_size, to_physical_precise_round};
+ 
+-const PADDING: i32 = 8;
+-// const MARGIN: i32 = PADDING * 2;
+-const FONT: &str = "sans 14px";
+-const BORDER: i32 = 4;
+-const LINE_INTERVAL: i32 = 2;
+-const TITLE: &str = "Important Hotkeys";
++const BORDER: i32 = 1;
++const TITLE: &str = "Keyboard shortcuts";
++// Shared with all Signal fades (ui::fade::FADE_DURATION).
++const HELPER_FADE_MS: f64 = 500.0;
++
++// Helper timings/scales live in hotkey-overlay config so theming can tune
++// them without recompiling Niri.
++
++const MODIFIER_ORDER: [(Modifiers, &str); 5] = [
++    (Modifiers::CTRL, "Ctrl"),
++    (Modifiers::SHIFT, "Shift"),
++    (Modifiers::ALT, "Alt"),
++    (Modifiers::ISO_LEVEL3_SHIFT, "Mod5"),
++    (Modifiers::ISO_LEVEL5_SHIFT, "Mod3"),
++];
++
++#[derive(Clone)]
++struct HelperWord {
++    label: String,
++    started: Duration,
++    accent: bool,
++}
++
++#[derive(Clone)]
++struct HelperCompleted {
++    label: String,
++    title: String,
++    started: Duration,
++}
+ 
+ pub struct HotkeyOverlay {
+     is_open: bool,
++    helper_open: bool,
++    super_held: bool,
++    super_down_at: Option<Duration>,
++    helper_mods: Modifiers,
++    helper_mod_order: Vec<&'static str>,
++    helper_words: Vec<HelperWord>,
++    helper_list_started: Duration,
++    helper_completed: Option<HelperCompleted>,
++    helper_fade_from: f64,
++    helper_fade_to: f64,
++    helper_fade_started: Duration,
+     config: Rc<RefCell<Config>>,
+     mod_key: ModKey,
++    clock: Clock,
+     buffers: RefCell<HashMap<WeakOutput, RenderedOverlay>>,
++    backdrops: RefCell<HashMap<WeakOutput, HelperBackdrop>>,
+ }
+ 
+ pub struct RenderedOverlay {
+     buffer: Option<TextureBuffer<GlesTexture>>,
+ }
+ 
++struct HelperBackdrop {
++    effect: FramebufferEffect,
++    last_alpha: f32,
++}
++
++pub struct RenderedHotkeyOverlay {
++    pub text: PrimaryGpuTextureRenderElement,
++    pub backdrop: Option<FramebufferEffectElement>,
++}
++
++fn push_mod_order(order: &mut Vec<&'static str>, bits: Modifiers) {
++    for (bit, label) in MODIFIER_ORDER {
++        if bits.contains(bit) && !order.contains(&label) {
++            order.push(label);
++        }
++    }
++}
++
++fn remove_mod_order(order: &mut Vec<&'static str>, bits: Modifiers) {
++    for (bit, label) in MODIFIER_ORDER {
++        if bits.contains(bit) {
++            order.retain(|x| *x != label);
++        }
++    }
++}
++
++fn is_modifier_keysym(keysym: Keysym) -> bool {
++    matches!(
++        keysym,
++        Keysym::Shift_L
++            | Keysym::Shift_R
++            | Keysym::Control_L
++            | Keysym::Control_R
++            | Keysym::Alt_L
++            | Keysym::Alt_R
++            | Keysym::Super_L
++            | Keysym::Super_R
++            | Keysym::Meta_L
++            | Keysym::Meta_R
++            | Keysym::ISO_Level3_Shift
++            | Keysym::ISO_Level5_Shift
++    )
++}
++
+ impl HotkeyOverlay {
+-    pub fn new(config: Rc<RefCell<Config>>, mod_key: ModKey) -> Self {
++    pub fn new(config: Rc<RefCell<Config>>, mod_key: ModKey, clock: Clock) -> Self {
+         Self {
+             is_open: false,
++            helper_open: false,
++            super_held: false,
++            super_down_at: None,
++            helper_mods: Modifiers::empty(),
++            helper_mod_order: Vec::new(),
++            helper_words: Vec::new(),
++            helper_list_started: Duration::ZERO,
++            helper_completed: None,
++            helper_fade_from: 0.0,
++            helper_fade_to: 0.0,
++            helper_fade_started: Duration::ZERO,
+             config,
+             mod_key,
++            clock,
+             buffers: RefCell::new(HashMap::new()),
++            backdrops: RefCell::new(HashMap::new()),
+         }
+     }
+ 
++    fn helper_fade_duration(&self) -> Duration {
++        Duration::from_secs_f64((HELPER_FADE_MS.max(0.0) / 1000.0).min(60.0))
++    }
++
++    fn helper_alpha_at(&self, now: Duration) -> f64 {
++        if self.helper_fade_from == self.helper_fade_to {
++            return self.helper_fade_to;
++        }
++        let dur = self.helper_fade_duration();
++        if dur.is_zero() || now >= self.helper_fade_started + dur {
++            return self.helper_fade_to;
++        }
++        if now <= self.helper_fade_started {
++            return self.helper_fade_from;
++        }
++        let t = ((now.saturating_sub(self.helper_fade_started)).as_secs_f64()
++            / dur.as_secs_f64())
++            .clamp(0., 1.);
++        let eased = crate::ui::fade::ease(t as f32) as f64;
++        self.helper_fade_from + (self.helper_fade_to - self.helper_fade_from) * eased
++    }
++
++    fn helper_fade_animating_at(&self, now: Duration) -> bool {
++        (self.helper_fade_from - self.helper_fade_to).abs() > 0.0001
++            && now < self.helper_fade_started + self.helper_fade_duration()
++    }
++
++    fn start_helper_fade(&mut self, to: f64, now: Duration) {
++        let from = self.helper_alpha_at(now);
++        if (from - to).abs() < 0.0001 {
++            return;
++        }
++        self.helper_fade_from = from;
++        self.helper_fade_to = to;
++        self.helper_fade_started = now;
++    }
++
++    fn clear_helper_visual(&mut self) {
++        self.helper_fade_from = 0.0;
++        self.helper_fade_to = 0.0;
++        self.helper_fade_started = Duration::ZERO;
++        self.helper_mods = Modifiers::empty();
++        self.helper_mod_order.clear();
++        self.helper_words.clear();
++        self.helper_completed = None;
++        self.buffers.borrow_mut().clear();
++        self.backdrops.borrow_mut().clear();
++    }
++
+     pub fn show(&mut self) -> bool {
+         if !self.is_open {
+             self.is_open = true;
++            self.buffers.borrow_mut().clear();
+             true
+         } else {
+             false
+@@ -60,6 +208,7 @@
+     pub fn hide(&mut self) -> bool {
+         if self.is_open {
+             self.is_open = false;
++            self.buffers.borrow_mut().clear();
+             true
+         } else {
+             false
+@@ -72,38 +221,322 @@
+ 
+     pub fn on_hotkey_config_updated(&mut self, mod_key: ModKey) {
+         self.mod_key = mod_key;
++        self.super_held = false;
++        self.super_down_at = None;
++        self.helper_open = false;
++        self.clear_helper_visual();
++    }
++
++    fn sync_helper_words(&mut self, now: Duration) {
++        let mut desired: Vec<(String, bool)> = Vec::new();
++        desired.push((String::from("Super"), false));
++        for label in &self.helper_mod_order {
++            desired.push(((*label).to_string(), false));
++        }
++        if let Some(done) = &self.helper_completed {
++            desired.push((done.label.clone(), true));
++        }
++
++        let mut common = 0;
++        while common < self.helper_words.len()
++            && common < desired.len()
++            && self.helper_words[common].label == desired[common].0
++            && self.helper_words[common].accent == desired[common].1
++        {
++            common += 1;
++        }
++        self.helper_words.truncate(common);
++        for (label, accent) in desired.into_iter().skip(common) {
++            self.helper_words.push(HelperWord {
++                label,
++                started: now,
++                accent,
++            });
++        }
++    }
++
++    /// Signal: track Super held state and update the chord/completion helper.
++    pub fn on_modifier_helper(
++        &mut self,
++        pressed: bool,
++        is_super_key: bool,
++        held: Modifiers,
++    ) -> bool {
++        let now = self.clock.now_unadjusted();
++        let mut changed = false;
++
++        if is_super_key {
++            if pressed && !self.super_held {
++                self.super_held = true;
++                self.helper_open = false;
++                self.helper_fade_from = 0.0;
++                self.helper_fade_to = 0.0;
++                self.helper_fade_started = now;
++                self.helper_mods = held & !(Modifiers::SUPER | Modifiers::COMPOSITOR);
++                self.super_down_at = if self.helper_mods == Modifiers::empty() {
++                    Some(now)
++                } else {
++                    None
++                };
++                self.helper_mod_order.clear();
++                push_mod_order(&mut self.helper_mod_order, self.helper_mods);
++                self.helper_words.clear();
++                self.helper_completed = None;
++                self.buffers.borrow_mut().clear();
++                self.backdrops.borrow_mut().clear();
++                changed = true;
++            } else if !pressed && self.super_held {
++                self.super_held = false;
++                self.super_down_at = None;
++                if self.helper_open {
++                    self.helper_open = false;
++                    self.start_helper_fade(0.0, now);
++                }
++                changed = true;
++            }
++        }
++
++        if self.super_held && !is_super_key && pressed && !self.helper_open {
++            self.super_down_at = None;
++        }
++
++        if self.super_held {
++            let extra = held & !(Modifiers::SUPER | Modifiers::COMPOSITOR);
++            if extra != self.helper_mods {
++                let added = extra & !self.helper_mods;
++                let removed = self.helper_mods & !extra;
++                remove_mod_order(&mut self.helper_mod_order, removed);
++                push_mod_order(&mut self.helper_mod_order, added);
++                self.helper_mods = extra;
++                if self.helper_open {
++                    self.helper_completed = None;
++                    self.sync_helper_words(now);
++                    self.helper_list_started = now;
++                    self.buffers.borrow_mut().clear();
++                }
++                changed = true;
++            }
++        }
++
++        changed
++    }
++
++    /// Signal: cancel the hold timer, and close an open helper, on pointer
++    /// motion/buttons/wheel/touch input. Returns true if the helper was closed
++    /// so the caller can queue a redraw.
++    pub fn cancel_helper(&mut self) -> bool {
++        if !self.super_held {
++            return false;
++        }
++        self.super_down_at = None;
++        if self.helper_open {
++            let now = self.clock.now_unadjusted();
++            self.helper_open = false;
++            self.start_helper_fade(0.0, now);
++            return true;
++        }
++        false
++    }
++
++    /// Signal: animate a final key into the chord when it completes a binding.
++    pub fn on_helper_key(
++        &mut self,
++        pressed: bool,
++        keysym: Option<Keysym>,
++        held: Modifiers,
++    ) -> bool {
++        if !pressed || !self.super_held || !self.helper_open {
++            return false;
++        }
++        let Some(keysym) = keysym else { return false };
++        if is_modifier_keysym(keysym) {
++            return false;
++        }
++        let extra = held & !(Modifiers::SUPER | Modifiers::COMPOSITOR);
++        if extra != self.helper_mods {
++            return false;
++        }
++
++        let matched = {
++            let config = self.config.borrow();
++            let current = Modifiers::COMPOSITOR | self.mod_key.to_modifiers() | self.helper_mods;
++            let mut found = None;
++            for bind in &config.binds.0 {
++                let Trigger::Keysym(ks) = bind.key.trigger else {
++                    continue;
++                };
++                if ks != keysym {
++                    continue;
++                }
++                if normalize_bind_mods(bind.key.modifiers, self.mod_key) != current {
++                    continue;
++                }
++                let Some(title) = bind_action_title(bind) else {
++                    continue;
++                };
++                found = Some((
++                    key_trigger_label(false, Trigger::Keysym(ks)),
++                    title,
++                ));
++                break;
++            }
++            found
++        };
++        let Some((label, title)) = matched else {
++            return false;
++        };
++        let now = self.clock.now_unadjusted();
++        self.helper_completed = Some(HelperCompleted {
++            label,
++            title,
++            started: now,
++        });
++        self.sync_helper_words(now);
++        self.helper_list_started = now;
+         self.buffers.borrow_mut().clear();
++        true
++    }
++
++    fn helper_duration_ms(&self, value: f64) -> Duration {
++        Duration::from_secs_f64((value.max(0.0) / 1000.0).min(60.0))
++    }
++
++    fn helper_animating_at(&self, now: Duration) -> bool {
++        if !self.helper_open {
++            return false;
++        }
++        let cfg = self.config.borrow();
++        let word_anim = self.helper_duration_ms(cfg.hotkey_overlay.helper_word_anim_ms);
++        let list_anim = self.helper_duration_ms(cfg.hotkey_overlay.helper_list_anim_ms);
++        drop(cfg);
++        if now < self.helper_list_started + list_anim {
++            return true;
++        }
++        if let Some(done) = &self.helper_completed {
++            if now < done.started + word_anim {
++                return true;
++            }
++        }
++        self.helper_words
++            .iter()
++            .any(|word| now < word.started + word_anim)
++    }
++
++    pub fn advance_animations(&mut self) {
++        let now = self.clock.now_unadjusted();
++        if self.super_held && !self.helper_open {
++            if let Some(since) = self.super_down_at {
++                let hold_delay = self.helper_duration_ms(
++                    self.config.borrow().hotkey_overlay.helper_hold_delay_ms,
++                );
++                if now >= since + hold_delay {
++                    self.helper_open = true;
++                    self.helper_words.clear();
++                    self.helper_completed = None;
++                    self.sync_helper_words(now);
++                    self.helper_list_started = now;
++                    self.buffers.borrow_mut().clear();
++                    self.start_helper_fade(1.0, now);
++                }
++            }
++        }
++        if self.helper_open && self.helper_animating_at(now) {
++            self.buffers.borrow_mut().clear();
++        }
++        if !self.helper_open
++            && !self.helper_fade_animating_at(now)
++            && self.helper_fade_to <= 0.0
++            && (self.helper_fade_from > 0.0
++                || !self.helper_words.is_empty()
++                || self.helper_completed.is_some())
++        {
++            self.clear_helper_visual();
++        }
++    }
++
++    pub fn are_animations_ongoing(&self) -> bool {
++        if self.is_open {
++            return false;
++        }
++        let now = self.clock.now_unadjusted();
++        if self.helper_fade_animating_at(now) {
++            return true;
++        }
++        if self.super_held && !self.helper_open {
++            return self.super_down_at.is_some();
++        }
++        self.helper_open && (self.helper_animating_at(now) || self.helper_fade_animating_at(now))
+     }
+ 
+     pub fn render<R: NiriRenderer>(
+         &self,
+         renderer: &mut R,
+         output: &Output,
+-    ) -> Option<PrimaryGpuTextureRenderElement> {
+-        if !self.is_open {
++    ) -> Option<RenderedHotkeyOverlay> {
++        let now = self.clock.now_unadjusted();
++        let instant = self.clock.should_complete_instantly();
++        let helper_alpha = if instant {
++            self.helper_fade_to
++        } else {
++            self.helper_alpha_at(now)
++        };
++        if !self.is_open && helper_alpha <= 0.001 {
+             return None;
+         }
+ 
+         let scale = output.current_scale().fractional_scale();
+         let output_size = output_size(output);
++        let logical_w = output_size.w;
++        let logical_h = output_size.h;
+ 
+         let mut buffers = self.buffers.borrow_mut();
+         buffers.retain(|output, _| output.is_alive());
+ 
+-        // FIXME: should probably use the working area rather than view size.
+         let weak = output.downgrade();
+         if let Some(rendered) = buffers.get(&weak) {
+             if let Some(buffer) = &rendered.buffer {
+-                if buffer.texture_scale() != Scale::from(scale) {
++                let size = buffer.logical_size();
++                let size_bad = (size.w - logical_w).abs() > 0.5
++                    || (size.h - logical_h).abs() > 0.5;
++                if buffer.texture_scale() != Scale::from(scale) || size_bad {
+                     buffers.remove(&weak);
+                 }
+             }
+         }
+ 
++        let helper_mods = self.helper_mods;
++        let helper_words = self.helper_words.clone();
++        let helper_list_started = self.helper_list_started;
++        let helper_completed = self.helper_completed.clone();
++
+         let rendered = buffers.entry(weak).or_insert_with(|| {
+             let renderer = renderer.as_gles_renderer();
+-            render(renderer, &self.config.borrow(), self.mod_key, scale)
+-                .unwrap_or_else(|_| RenderedOverlay { buffer: None })
++            let config = self.config.borrow();
++            let result = if self.is_open {
++                render_hotkey_panel(renderer, &config, self.mod_key, scale, logical_w, logical_h)
++            } else {
++                render_helper(
++                    renderer,
++                    &config,
++                    self.mod_key,
++                    helper_mods,
++                    &helper_words,
++                    helper_list_started,
++                    helper_completed.as_ref(),
++                    now,
++                    instant,
++                    scale,
++                    logical_w,
++                    logical_h,
++                )
++            };
++            match result {
++                Ok(rendered) => rendered,
++                Err(err) => {
++                    warn!("failed to render hotkey overlay: {err:?}");
++                    RenderedOverlay { buffer: None }
++                }
++            }
+         });
+         let buffer = rendered.buffer.as_ref()?;
+ 
+@@ -113,16 +546,58 @@
+         location.x = f64::max(0., location.x);
+         location.y = f64::max(0., location.y);
+ 
++        let text_alpha = if self.is_open {
++            1.0
++        } else {
++            helper_alpha.clamp(0., 1.) as f32
++        };
+         let elem = TextureRenderElement::from_texture_buffer(
+             buffer.clone(),
+             location,
+-            0.9,
++            text_alpha,
+             None,
+             None,
+             Kind::Unspecified,
+         );
++        let text = PrimaryGpuTextureRenderElement(elem);
++
++        let backdrop = if self.is_open {
++            None
++        } else {
++            let mut backdrops = self.backdrops.borrow_mut();
++            backdrops.retain(|output, _| output.is_alive());
++            let state = backdrops
++                .entry(output.downgrade())
++                .or_insert_with(|| HelperBackdrop {
++                    effect: FramebufferEffect::new(),
++                    last_alpha: -1.0,
++                });
++            let alpha = helper_alpha.clamp(0., 1.) as f32;
++            if (state.last_alpha - alpha).abs() > 0.0001 {
++                state.last_alpha = alpha;
++                state.effect.damage();
++            }
++            let geometry: Rectangle<f64, Logical> =
++                Rectangle::from_size(Size::from((logical_w, logical_h)));
++            let params = RenderParams {
++                geometry,
++                subregion: None,
++                clip: None,
++                scale,
++            };
++            let blur_options = BlurOptions {
++                passes: 2,
++                offset: 2.0,
++            };
++            Some(
++                state
++                    .effect
++                    .render(None, params, Some(blur_options), 0.0, 1.0)
++                    .with_alpha(alpha),
++            )
++        };
+ 
+-        Some(PrimaryGpuTextureRenderElement(elem))
++        Some(RenderedHotkeyOverlay { text, backdrop })
+     }
+ 
+     pub fn a11y_text(&self) -> String {
+@@ -303,193 +778,979 @@
+     actions
+ }
+ 
+-fn render(
++fn rounded_rect(
++    cr: &cairo::Context,
++    x: f64,
++    y: f64,
++    w: f64,
++    h: f64,
++    radius: f64,
++) -> anyhow::Result<()> {
++    use std::f64::consts::PI;
++    let r = radius.max(0.).min(w / 2.).min(h / 2.);
++    cr.new_sub_path();
++    cr.arc(x + w - r, y + r, r, -PI / 2., 0.);
++    cr.arc(x + w - r, y + h - r, r, 0., PI / 2.);
++    cr.arc(x + r, y + h - r, r, PI / 2., PI);
++    cr.arc(x + r, y + r, r, PI, 3. * PI / 2.);
++    cr.close_path();
++    Ok(())
++}
++
++fn color_rgba(cr: &cairo::Context, color: Color) {
++    cr.set_source_rgba(color.r.into(), color.g.into(), color.b.into(), color.a.into());
++}
++
++#[derive(Clone)]
++struct GridItem {
++    key: String,
++    action: String,
++}
++
++struct OverlayStyle {
++    font_family: String,
++    mono_family: String,
++    font_size: f64,
++    scale: f64,
++    surface: Color,
++    key: Color,
++    text: Color,
++    muted: Color,
++    scrim: Color,
++    border: Color,
++    accent: Color,
++    pad: i32,
++    gap: i32,
++    tight: i32,
++    key_pad_x: i32,
++    chip_h: i32,
++    corner: f64,
++    outer_margin: i32,
++}
++
++fn make_font(family: &str, size_px: f64, scale: f64, bold: bool) -> FontDescription {
++    let mut font = FontDescription::from_string(&format!("{} {:.2}px", family, size_px));
++    font.set_absolute_size(to_physical_precise_round(scale, font.size()));
++    if bold {
++        font.set_weight(Weight::Bold);
++    }
++    font
++}
++
++fn create_layout(
++    cr: &cairo::Context,
++    font: &FontDescription,
++    text: &str,
++    max_width: Option<i32>,
++) -> pango::Layout {
++    let layout = pangocairo::functions::create_layout(cr);
++    layout.context().set_round_glyph_positions(false);
++    layout.set_font_description(Some(font));
++    if let Some(w) = max_width {
++        if w > 0 {
++            layout.set_width(w * pango::SCALE);
++            layout.set_ellipsize(pango::EllipsizeMode::End);
++        }
++    }
++    layout.set_text(text);
++    layout
++}
++
++fn measure_text(
++    cr: &cairo::Context,
++    font: &FontDescription,
++    text: &str,
++    max_width: Option<i32>,
++) -> (i32, i32) {
++    let layout = create_layout(cr, font, text, max_width);
++    layout.pixel_size()
++}
++
++fn style_for(cr: &cairo::Context, config: &Config, scale: f64) -> OverlayStyle {
++    let overlay = &config.hotkey_overlay;
++    if overlay.corner_radius < 0. {
++        warn!("signal-hotkey-overlay-theme");
++        warn!("signal-hotkey-overlay-completions");
++        warn!("signal-hotkey-overlay-theme-v2");
++    }
++    let base_padding = overlay.padding.max(0.0);
++    let spacing = overlay.spacing.max(1.0);
++    let pad = to_physical_precise_round::<i32>(scale, base_padding * 2.0).max(1);
++    let gap = to_physical_precise_round::<i32>(scale, spacing).max(1);
++    let tight = to_physical_precise_round::<i32>(scale, spacing / 4.0).max(1);
++    let key_pad_x = to_physical_precise_round::<i32>(scale, base_padding * 1.5).max(1);
++    let key_pad_y = to_physical_precise_round::<i32>(scale, base_padding * 0.75).max(1);
++    let corner: f64 = to_physical_precise_round::<f64>(scale, overlay.corner_radius);
++    let outer_margin =
++        to_physical_precise_round::<i32>(scale, base_padding * 2.0 + spacing).max(pad);
++
++    let mono = make_font(&overlay.mono_font, overlay.font_size, scale, false);
++    let (_, key_h) = measure_text(cr, &mono, "Ag", None);
++
++    OverlayStyle {
++        font_family: overlay.font.clone(),
++        mono_family: overlay.mono_font.clone(),
++        font_size: overlay.font_size,
++        scale,
++        surface: overlay.surface_color,
++        key: overlay.key_color,
++        text: overlay.text_color,
++        muted: overlay.muted_color,
++        scrim: overlay.scrim_color,
++        border: config.layout.border.inactive_color,
++        accent: config.layout.border.active_color,
++        pad,
++        gap,
++        tight,
++        key_pad_x,
++        chip_h: key_h + 2 * key_pad_y,
++        corner,
++        outer_margin,
++    }
++}
++
++fn draw_panel_surface(
++    cr: &cairo::Context,
++    x: f64,
++    y: f64,
++    w: f64,
++    h: f64,
++    style: &OverlayStyle,
++) -> anyhow::Result<()> {
++    rounded_rect(cr, x, y, w, h, style.corner)?;
++    color_rgba(cr, style.surface);
++    cr.fill()?;
++
++    let lw = (f64::from(BORDER) * style.scale).max(1.);
++    cr.set_line_width(lw);
++    color_rgba(cr, style.border);
++    rounded_rect(
++        cr,
++        x + lw / 2.,
++        y + lw / 2.,
++        w - lw,
++        h - lw,
++        (style.corner - lw / 2.).max(0.),
++    )?;
++    cr.stroke()?;
++    Ok(())
++}
++
++fn key_text_width(cr: &cairo::Context, font: &FontDescription, text: &str) -> i32 {
++    measure_text(cr, font, text, None).0
++}
++
++fn draw_key_chip(
++    cr: &cairo::Context,
++    font: &FontDescription,
++    text: &str,
++    x: i32,
++    y: i32,
++    w: i32,
++    h: i32,
++    style: &OverlayStyle,
++) -> anyhow::Result<()> {
++    rounded_rect(cr, x as f64, y as f64, w as f64, h as f64, style.corner)?;
++    color_rgba(cr, style.key);
++    cr.fill()?;
++    let layout = create_layout(cr, font, text, None);
++    let (tw, th) = layout.pixel_size();
++    color_rgba(cr, style.accent);
++    cr.move_to(
++        (x + (w - tw) / 2) as f64,
++        (y + (h - th) / 2) as f64,
++    );
++    pangocairo::functions::show_layout(cr, &layout);
++    Ok(())
++}
++
++struct GridPlan {
++    cols: usize,
++    chip_w: i32,
++    chip_h: i32,
++    action_w: i32,
++    row_h: i32,
++    cell_w: i32,
++    content_w: i32,
++    content_h: i32,
++    items: Vec<GridItem>,
++}
++
++fn plan_grid(
++    cr: &cairo::Context,
++    style: &OverlayStyle,
++    font: &FontDescription,
++    mono: &FontDescription,
++    items: Vec<GridItem>,
++    desired_cols: usize,
++    max_content_w: i32,
++) -> GridPlan {
++    if items.is_empty() {
++        return GridPlan {
++            cols: 1,
++            chip_w: 0,
++            chip_h: style.chip_h,
++            action_w: 0,
++            row_h: 0,
++            cell_w: 0,
++            content_w: 0,
++            content_h: 0,
++            items,
++        };
++    }
++
++    let mut max_key_w = 0;
++    let mut max_action_w = 0;
++    let mut max_action_h = 0;
++    for item in &items {
++        max_key_w = max(max_key_w, key_text_width(cr, mono, &item.key));
++        let (aw, ah) = measure_text(cr, font, &item.action, None);
++        max_action_w = max(max_action_w, aw);
++        max_action_h = max(max_action_h, ah);
++    }
++
++    let chip_w = max_key_w + 2 * style.key_pad_x;
++    let chip_h = style.chip_h;
++    let row_h = max(chip_h, max_action_h);
++    let gap = style.gap;
++    let mut cols = desired_cols.max(1).min(items.len());
++    let mut action_w = max_action_w;
++    let mut cell_w;
++    let mut content_w;
++    loop {
++        cell_w = chip_w + gap + action_w;
++        content_w = cols as i32 * cell_w + (cols.saturating_sub(1)) as i32 * gap;
++        if content_w <= max_content_w || cols == 1 {
++            break;
++        }
++        cols -= 1;
++    }
++    if content_w > max_content_w {
++        action_w = max(48, max_content_w - chip_w - gap);
++        cell_w = chip_w + gap + action_w;
++        content_w = cell_w;
++    }
++    let rows = (items.len() + cols - 1) / cols;
++    let content_h = if rows == 0 {
++        0
++    } else {
++        rows as i32 * row_h + (rows.saturating_sub(1)) as i32 * gap
++    };
++
++    GridPlan {
++        cols,
++        chip_w,
++        chip_h,
++        action_w,
++        row_h,
++        cell_w,
++        content_w,
++        content_h,
++        items,
++    }
++}
++
++fn draw_grid(
++    cr: &cairo::Context,
++    style: &OverlayStyle,
++    font: &FontDescription,
++    mono: &FontDescription,
++    plan: &GridPlan,
++    x: i32,
++    y: i32,
++) -> anyhow::Result<()> {
++    for (idx, item) in plan.items.iter().enumerate() {
++        let row = idx / plan.cols;
++        let col = idx % plan.cols;
++        let cx = x + col as i32 * (plan.cell_w + style.gap);
++        let cy = y + row as i32 * (plan.row_h + style.gap);
++        let chip_y = cy + (plan.row_h - plan.chip_h) / 2;
++        draw_key_chip(
++            cr,
++            mono,
++            &item.key,
++            cx,
++            chip_y,
++            plan.chip_w,
++            plan.chip_h,
++            style,
++        )?;
++        let layout = create_layout(cr, font, &item.action, Some(plan.action_w));
++        let (_, ah) = layout.pixel_size();
++        color_rgba(cr, style.text);
++        cr.move_to(
++            (cx + plan.chip_w + style.gap) as f64,
++            (cy + (plan.row_h - ah) / 2) as f64,
++        );
++        pangocairo::functions::show_layout(cr, &layout);
++    }
++    Ok(())
++}
++
++fn draw_section_header(
++    cr: &cairo::Context,
++    font: &FontDescription,
++    text: &str,
++    x: i32,
++    y: i32,
++    style: &OverlayStyle,
++) -> (i32, i32) {
++    let layout = create_layout(cr, font, text, None);
++    let (w, h) = layout.pixel_size();
++    color_rgba(cr, style.accent);
++    cr.move_to(x as f64, y as f64);
++    pangocairo::functions::show_layout(cr, &layout);
++    (w, h)
++}
++
++fn prepare_output_surface(
++    _style: &OverlayStyle,
++    out_w: i32,
++    out_h: i32,
++    scrim: Color,
++) -> anyhow::Result<(ImageSurface, cairo::Context)> {
++    let surface = ImageSurface::create(cairo::Format::ARgb32, out_w, out_h)?;
++    let cr = cairo::Context::new(&surface)?;
++    cr.set_operator(cairo::Operator::Clear);
++    cr.paint()?;
++    cr.set_operator(cairo::Operator::Over);
++    color_rgba(&cr, scrim);
++    cr.rectangle(0., 0., out_w as f64, out_h as f64);
++    cr.fill()?;
++    Ok((surface, cr))
++}
++
++fn surface_to_overlay(
++    renderer: &mut GlesRenderer,
++    surface: ImageSurface,
++    out_w: i32,
++    out_h: i32,
++    scale: f64,
++) -> anyhow::Result<RenderedOverlay> {
++    let data = surface.take_data().unwrap();
++    let buffer = TextureBuffer::from_memory(
++        renderer,
++        &data,
++        Fourcc::Argb8888,
++        (out_w, out_h),
++        false,
++        scale,
++        Transform::Normal,
++        Vec::new(),
++    )?;
++    Ok(RenderedOverlay {
++        buffer: Some(buffer),
++    })
++}
++
++fn overlay_center(panel_w: i32, panel_h: i32, out_w: i32, out_h: i32) -> (i32, i32) {
++    (
++        ((out_w - panel_w) / 2).max(0),
++        ((out_h - panel_h) / 2).max(0),
++    )
++}
++
++fn render_hotkey_panel(
+     renderer: &mut GlesRenderer,
+     config: &Config,
+     mod_key: ModKey,
+     scale: f64,
++    logical_w: f64,
++    logical_h: f64,
+ ) -> anyhow::Result<RenderedOverlay> {
+-    let _span = tracy_client::span!("hotkey_overlay::render");
+-
+-    // let margin = MARGIN * scale;
+-    let padding: i32 = to_physical_precise_round(scale, PADDING);
+-    let line_interval: i32 = to_physical_precise_round(scale, LINE_INTERVAL);
+-
+-    // FIXME: if it doesn't fit, try splitting in two columns or something.
+-    // let mut target_size = output_size;
+-    // target_size.w -= margin * 2;
+-    // target_size.h -= margin * 2;
+-    // anyhow::ensure!(target_size.w > 0 && target_size.h > 0);
++    let out_w = to_physical_precise_round::<i32>(scale, logical_w);
++    let out_h = to_physical_precise_round::<i32>(scale, logical_h);
++    let measure_surface = ImageSurface::create(cairo::Format::ARgb32, 1, 1)?;
++    let measure_cr = cairo::Context::new(&measure_surface)?;
++    let style = style_for(&measure_cr, config, scale);
++    let font = make_font(&style.font_family, style.font_size, scale, false);
++    let bold = make_font(&style.font_family, style.font_size, scale, true);
++    let mono = make_font(&style.mono_family, style.font_size, scale, false);
+ 
+-    let strings = collect_actions(config)
++    let items: Vec<GridItem> = collect_actions(config)
+         .into_iter()
+         .filter_map(|action| format_bind(&config.binds.0, action))
+         .map(|(key, action)| {
+             let key = key.map(|key| key_name(false, mod_key, &key));
+-            let key = key.as_deref().unwrap_or("(not bound)");
+-            let key = format!(" {key} ");
+-            (key, action)
++            let key = key.as_deref().unwrap_or("(not bound)").to_string();
++            GridItem {
++                key,
++                action: plain_markup(&action),
++            }
+         })
+-        .collect::<Vec<_>>();
++        .collect();
+ 
+-    let mut font = FontDescription::from_string(FONT);
+-    font.set_absolute_size(to_physical_precise_round(scale, font.size()));
++    let max_panel_w = max(120, out_w - 2 * style.outer_margin);
++    let max_content_w = max(60, max_panel_w - 2 * style.pad);
++    let desired_cols = if items.len() > 12 { 2 } else { 1 };
++    let grid = plan_grid(
++        &measure_cr,
++        &style,
++        &font,
++        &mono,
++        items,
++        desired_cols,
++        max_content_w,
++    );
++
++    let (title_w, title_h) = measure_text(&measure_cr, &bold, TITLE, None);
++    let footer_text = "Press any key to close";
++    let (footer_w, footer_h) = measure_text(&measure_cr, &font, footer_text, None);
++
++    let content_w = max(grid.content_w, max(title_w, footer_w));
++    let panel_w = content_w + 2 * style.pad;
++    let panel_h = style.pad + title_h + style.gap + grid.content_h + style.gap
++        + footer_h + style.pad;
++
++    let (surface, cr) = prepare_output_surface(&style, out_w, out_h, style.scrim)?;
++    let (px, py) = overlay_center(panel_w, panel_h, out_w, out_h);
++    cr.save()?;
++    cr.translate(px as f64, py as f64);
++    draw_panel_surface(&cr, 0., 0., panel_w as f64, panel_h as f64, &style)?;
++
++    let x = style.pad;
++    let mut y = style.pad;
++    draw_section_header(&cr, &bold, TITLE, x, y, &style);
++    y += title_h + style.gap;
++
++    draw_grid(&cr, &style, &font, &mono, &grid, x, y)?;
++    y += grid.content_h + style.gap;
++
++    let footer_layout = create_layout(&cr, &font, footer_text, None);
++    color_rgba(&cr, style.muted);
++    cr.move_to(x as f64, y as f64);
++    pangocairo::functions::show_layout(&cr, &footer_layout);
++    cr.restore()?;
++    drop(cr);
+ 
+-    let surface = ImageSurface::create(cairo::Format::ARgb32, 0, 0)?;
+-    let cr = cairo::Context::new(&surface)?;
+-    let layout = pangocairo::functions::create_layout(&cr);
+-    layout.context().set_round_glyph_positions(false);
+-    layout.set_font_description(Some(&font));
++    surface_to_overlay(renderer, surface, out_w, out_h, scale)
++}
++
++fn plain_markup(text: &str) -> String {
++    match pango::parse_markup(text, '\0') {
++        Ok((_attrs, text, _accel)) => text.to_string(),
++        Err(_) => text.to_string(),
++    }
++}
+ 
+-    let bold = AttrList::new();
+-    bold.insert(AttrInt::new_weight(Weight::Bold));
+-    layout.set_attributes(Some(&bold));
+-    layout.set_text(TITLE);
+-    let title_size = layout.pixel_size();
+-
+-    let attrs = AttrList::new();
+-    attrs.insert(AttrString::new_family("Monospace"));
+-    attrs.insert(AttrColor::new_background(12000, 12000, 12000));
++fn normalize_bind_mods(modifiers: Modifiers, mod_key: ModKey) -> Modifiers {
++    let mut out = modifiers;
++    if out.contains(Modifiers::COMPOSITOR) {
++        out |= mod_key.to_modifiers();
++    } else if out.contains(mod_key.to_modifiers()) {
++        out |= Modifiers::COMPOSITOR;
++    }
++    out
++}
+ 
+-    layout.set_attributes(Some(&attrs));
+-    let key_sizes = strings
++fn modifier_label(extra: Modifiers) -> String {
++    let mut parts = Vec::new();
++    if extra.contains(Modifiers::CTRL) {
++        parts.push("Ctrl");
++    }
++    if extra.contains(Modifiers::SHIFT) {
++        parts.push("Shift");
++    }
++    if extra.contains(Modifiers::ALT) {
++        parts.push("Alt");
++    }
++    if extra.contains(Modifiers::ISO_LEVEL3_SHIFT) {
++        parts.push("Mod5");
++    }
++    if extra.contains(Modifiers::ISO_LEVEL5_SHIFT) {
++        parts.push("Mod3");
++    }
++    parts.join(" + ")
++}
++
++fn modifier_rank(extra: Modifiers) -> u8 {
++    let mut rank = 0;
++    if extra.contains(Modifiers::SHIFT) {
++        rank += 1;
++    }
++    if extra.contains(Modifiers::CTRL) {
++        rank += 2;
++    }
++    if extra.contains(Modifiers::ALT) {
++        rank += 4;
++    }
++    rank
++}
++
++fn modifier_summary(extra: Modifiers) -> &'static str {
++    if extra == Modifiers::SHIFT {
++        "Move windows & workspaces"
++    } else if extra == Modifiers::CTRL {
++        "Resize & layout"
++    } else if extra == Modifiers::ALT {
++        "Focus monitors"
++    } else if extra == Modifiers::SHIFT | Modifiers::CTRL {
++        "Edges & maximize"
++    } else if extra == Modifiers::SHIFT | Modifiers::ALT {
++        "Move to monitors"
++    } else if extra == Modifiers::CTRL | Modifiers::ALT {
++        "Resize & monitors"
++    } else {
++        "More shortcuts"
++    }
++}
++
++fn bind_action_title(bind: &Bind) -> Option<String> {
++    match &bind.hotkey_overlay_title {
++        Some(None) => None,
++        Some(Some(custom)) => Some(plain_markup(custom)),
++        None => Some(action_name(&bind.action)),
++    }
++}
++
++fn workspace_key_range(keys: &[String]) -> String {
++    let mut digits: Vec<u8> = keys
+         .iter()
+-        .map(|(key, _)| {
+-            layout.set_text(key);
+-            layout.pixel_size()
++        .filter_map(|key| {
++            let key = key.trim();
++            if key.len() == 1 {
++                let b = key.as_bytes()[0];
++                if b.is_ascii_digit() {
++                    return Some(b);
++                }
++            }
++            None
+         })
+-        .collect::<Vec<_>>();
++        .collect();
++    digits.sort_unstable();
++    digits.dedup();
++    if digits.len() >= 2 {
++        let consecutive = digits
++            .windows(2)
++            .all(|pair| pair[1] == pair[0].saturating_add(1));
++        if consecutive {
++            return format!(
++                "{}–{}",
++                digits[0] as char,
++                digits[digits.len() - 1] as char
++            );
++        }
++    }
++    keys.join(", ")
++}
+ 
+-    layout.set_attributes(None);
+-    let action_sizes = strings
+-        .iter()
+-        .map(|(_, action)| {
+-            layout.set_markup(action);
+-            layout.pixel_size()
++fn helper_exact_items(
++    config: &Config,
++    mod_key: ModKey,
++    held_extra: Modifiers,
++) -> Vec<GridItem> {
++    let base = Modifiers::COMPOSITOR | mod_key.to_modifiers();
++    let current = base | held_extra;
++    let mut items = Vec::new();
++    let mut workspace_keys = Vec::new();
++    let mut move_workspace_keys = Vec::new();
++    for bind in &config.binds.0 {
++        let Trigger::Keysym(keysym) = bind.key.trigger else {
++            continue;
++        };
++        let Some(action) = bind_action_title(bind) else {
++            continue;
++        };
++        if normalize_bind_mods(bind.key.modifiers, mod_key) != current {
++            continue;
++        }
++        let key = key_trigger_label(false, Trigger::Keysym(keysym));
++        match &bind.action {
++            Action::FocusWorkspace(WorkspaceReference::Index(_)) => {
++                workspace_keys.push(key);
++                continue;
++            }
++            Action::MoveColumnToWorkspace(WorkspaceReference::Index(_), _) => {
++                move_workspace_keys.push(key);
++                continue;
++            }
++            _ => {}
++        }
++        items.push(GridItem { key, action });
++    }
++    if !workspace_keys.is_empty() {
++        items.push(GridItem {
++            key: workspace_key_range(&workspace_keys),
++            action: String::from("Switch workspace"),
++        });
++    }
++    if !move_workspace_keys.is_empty() {
++        items.push(GridItem {
++            key: workspace_key_range(&move_workspace_keys),
++            action: String::from("Move column to workspace"),
++        });
++    }
++    items
++}
++
++fn helper_hints(
++    config: &Config,
++    mod_key: ModKey,
++    held_extra: Modifiers,
++) -> Vec<(String, String)> {
++    let base = Modifiers::COMPOSITOR | mod_key.to_modifiers();
++    let mut extras: Vec<Modifiers> = Vec::new();
++    let modifier_bits = [
++        Modifiers::CTRL,
++        Modifiers::SHIFT,
++        Modifiers::ALT,
++        Modifiers::ISO_LEVEL3_SHIFT,
++        Modifiers::ISO_LEVEL5_SHIFT,
++    ];
++    for bind in &config.binds.0 {
++        if !matches!(bind.key.trigger, Trigger::Keysym(_)) || bind.hotkey_overlay_title == Some(None) {
++            continue;
++        }
++        let bm = normalize_bind_mods(bind.key.modifiers, mod_key);
++        if !bm.contains(base) {
++            continue;
++        }
++        let bm_extra = bm & !(Modifiers::COMPOSITOR | mod_key.to_modifiers());
++        if !bm_extra.contains(held_extra) || bm_extra == held_extra {
++            continue;
++        }
++        let added = bm_extra & !held_extra;
++        for bit in modifier_bits {
++            if added.contains(bit) && !extras.contains(&bit) {
++                extras.push(bit);
++            }
++        }
++    }
++    extras.sort_by_key(|m| modifier_rank(*m));
++    extras
++        .into_iter()
++        .map(|m| {
++            (
++                format!("+ {}", modifier_label(m)),
++                modifier_summary(held_extra | m).to_string(),
++            )
+         })
+-        .collect::<Vec<_>>();
++        .collect()
++}
+ 
+-    let key_width = key_sizes.iter().map(|(w, _)| w).max().unwrap();
+-    let action_width = action_sizes.iter().map(|(w, _)| w).max().unwrap();
+-    let mut width = key_width + padding + action_width;
+-
+-    let mut height = zip(&key_sizes, &action_sizes)
+-        .map(|((_, key_h), (_, act_h))| max(key_h, act_h))
+-        .sum::<i32>()
+-        + (key_sizes.len() - 1) as i32 * line_interval
+-        + title_size.1
+-        + padding;
++fn anim_ease(
++    started: Duration,
++    now: Duration,
++    duration: Duration,
++    instant: bool,
++) -> f64 {
++    if instant {
++        return 1.0;
++    }
++    let total = duration.as_secs_f64().max(0.0001);
++    let t = ((now.saturating_sub(started).as_secs_f64()) / total).clamp(0., 1.);
++    1. - (1. - t).powi(3)
++}
+ 
+-    width += padding * 2;
+-    height += padding * 2;
++fn color_alpha(cr: &cairo::Context, color: Color, alpha: f64) {
++    cr.set_source_rgba(
++        color.r as f64,
++        color.g as f64,
++        color.b as f64,
++        (color.a as f64) * alpha,
++    );
++}
+ 
+-    let surface = ImageSurface::create(cairo::Format::ARgb32, width, height)?;
+-    let cr = cairo::Context::new(&surface)?;
+-    cr.set_source_rgb(0.1, 0.1, 0.1);
+-    cr.paint()?;
++struct WordPlan {
++    label: String,
++    w: i32,
++    h: i32,
++    size: f64,
++    alpha: f64,
++    accent: bool,
++}
+ 
+-    cr.move_to(padding.into(), padding.into());
+-    let layout = pangocairo::functions::create_layout(&cr);
+-    layout.context().set_round_glyph_positions(false);
+-    layout.set_font_description(Some(&font));
++fn render_helper(
++    renderer: &mut GlesRenderer,
++    config: &Config,
++    mod_key: ModKey,
++    held_extra: Modifiers,
++    words: &[HelperWord],
++    list_started: Duration,
++    completed: Option<&HelperCompleted>,
++    now: Duration,
++    instant: bool,
++    scale: f64,
++    logical_w: f64,
++    logical_h: f64,
++) -> anyhow::Result<RenderedOverlay> {
++    let out_w = to_physical_precise_round::<i32>(scale, logical_w);
++    let out_h = to_physical_precise_round::<i32>(scale, logical_h);
++    let measure_surface = ImageSurface::create(cairo::Format::ARgb32, 1, 1)?;
++    let measure_cr = cairo::Context::new(&measure_surface)?;
++    let style = style_for(&measure_cr, config, scale);
++
++    let helper_cfg = &config.hotkey_overlay;
++    let word_anim = Duration::from_secs_f64(
++        (helper_cfg.helper_word_anim_ms.max(0.0) / 1000.0).min(60.0),
++    );
++    let list_anim = Duration::from_secs_f64(
++        (helper_cfg.helper_list_anim_ms.max(0.0) / 1000.0).min(60.0),
++    );
++    let chord_px = style.font_size * helper_cfg.helper_chord_scale.max(0.1);
++    let small_px = style.font_size * helper_cfg.helper_text_scale.max(0.1);
++    let chord_gap = style.gap;
++    let group_gap_base = style.gap * 2;
++    let margin = style.gap;
++
++    let mut word_plans: Vec<WordPlan> = Vec::new();
++    for word in words {
++        let e = anim_ease(word.started, now, word_anim, instant);
++        let size = small_px + (chord_px - small_px) * e;
++        let font = make_font(&style.font_family, size, scale, true);
++        let layout = create_layout(&measure_cr, &font, &word.label, None);
++        let (w, h) = layout.pixel_size();
++        word_plans.push(WordPlan {
++            label: word.label.clone(),
++            w,
++            h,
++            size,
++            alpha: 0.90 * e,
++            accent: word.accent,
++        });
++    }
+ 
+-    cr.set_source_rgb(1., 1., 1.);
++    let mut chord_w = 0;
++    let mut chord_h = 0;
++    for (i, plan) in word_plans.iter().enumerate() {
++        if i > 0 {
++            chord_w += chord_gap;
++        }
++        chord_w += plan.w;
++        chord_h = max(chord_h, plan.h);
++    }
+ 
+-    cr.move_to(((width - title_size.0) / 2).into(), padding.into());
+-    layout.set_attributes(Some(&bold));
+-    layout.set_text(TITLE);
+-    pangocairo::functions::show_layout(&cr, &layout);
++    let mut entries: Vec<GridItem> = Vec::new();
++    if completed.is_none() {
++        for (key, desc) in helper_hints(config, mod_key, held_extra) {
++            entries.push(GridItem { key, action: desc });
++        }
++        entries.extend(helper_exact_items(config, mod_key, held_extra));
++    }
+ 
+-    cr.move_to(padding.into(), (padding + title_size.1 + padding).into());
++    let key_font = make_font(&style.font_family, small_px, scale, true);
++    let desc_font = make_font(&style.font_family, small_px, scale, false);
+ 
+-    for ((key, action), ((_, key_h), (_, act_h))) in zip(&strings, zip(&key_sizes, &action_sizes)) {
+-        layout.set_attributes(Some(&attrs));
+-        layout.set_text(key);
+-        pangocairo::functions::show_layout(&cr, &layout);
++    let mut key_col_w = 0;
++    let mut row_h = 0;
++    let mut desc_measure_max = 0;
++    for entry in &entries {
++        let (kw, kh) = measure_text(&measure_cr, &key_font, &entry.key, None);
++        let (dw, dh) = measure_text(&measure_cr, &desc_font, &entry.action, None);
++        key_col_w = max(key_col_w, kw);
++        row_h = max(row_h, max(kh, dh));
++        desc_measure_max = max(desc_measure_max, dw);
++    }
++
++    let max_texture_w = max(160, out_w - 2 * margin);
++    let group_gap = if chord_w > 0 && (!entries.is_empty() || completed.is_some()) {
++        group_gap_base
++    } else {
++        0
++    };
++    let max_desc_w = max(
++        80,
++        max_texture_w - chord_w - group_gap - key_col_w - style.gap,
++    );
++    let desc_w = if desc_measure_max > 0 {
++        min(desc_measure_max, max_desc_w)
++    } else {
++        0
++    };
+ 
+-        cr.rel_move_to((key_width + padding).into(), 0.);
++    let row_gap = style.tight * 2;
++    let list_w = if entries.is_empty() {
++        0
++    } else {
++        key_col_w + style.gap + desc_w
++    };
++    let list_h = if entries.is_empty() {
++        0
++    } else {
++        entries.len() as i32 * row_h
++            + (entries.len().saturating_sub(1)) as i32 * row_gap
++    };
+ 
+-        let (attrs, text) = match pango::parse_markup(action, '\0') {
+-            Ok((attrs, text, _accel)) => (Some(attrs), text),
+-            Err(err) => {
+-                warn!("error parsing markup for key {key}: {err}");
+-                (None, action.into())
+-            }
+-        };
++    let completed_desc = completed.map(|done| {
++        let font_size = style.font_size * 1.25;
++        let font = make_font(&style.font_family, font_size, scale, true);
++        let layout = create_layout(&measure_cr, &font, &done.title, None);
++        let (w, h) = layout.pixel_size();
++        (done.title.clone(), font_size, w, h)
++    });
++    let empty_note = completed.is_none() && entries.is_empty();
++    let empty_font = make_font(&style.font_family, small_px, scale, false);
++    let empty_plan = if empty_note {
++        let layout = create_layout(&measure_cr, &empty_font, "No matching shortcuts", None);
++        let (w, h) = layout.pixel_size();
++        Some((w, h))
++    } else {
++        None
++    };
+ 
+-        layout.set_attributes(attrs.as_ref());
+-        layout.set_text(&text);
+-        pangocairo::functions::show_layout(&cr, &layout);
++    let (tail_w, tail_h) = if let Some((_, _, w, h)) = &completed_desc {
++        (*w, *h)
++    } else if !entries.is_empty() {
++        (list_w, list_h)
++    } else if let Some((w, h)) = &empty_plan {
++        (*w, *h)
++    } else {
++        (0, 0)
++    };
++    let group_gap = if tail_w > 0 { group_gap } else { 0 };
+ 
+-        cr.rel_move_to(
+-            (-(key_width + padding)).into(),
+-            (max(key_h, act_h) + line_interval).into(),
+-        );
++    let content_w = chord_w + group_gap + tail_w;
++    let content_h = max(chord_h, tail_h);
++    let offset_x = ((out_w - content_w) / 2).max(0);
++    let offset_y = ((out_h - content_h) / 2).max(0);
++
++    // Full-output dim scrim behind the text so the helper stays readable over
++    // windows and wallpaper.
++    let bg = config.layout.background_color;
++    let bg_luma = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b;
++    let light_bg = bg_luma > 0.5;
++    let helper_scrim = Color {
++        r: if light_bg { 1.0 } else { 0.0 },
++        g: if light_bg { 1.0 } else { 0.0 },
++        b: if light_bg { 1.0 } else { 0.0 },
++        a: 0.75,
++    };
++    let (surface, cr) = prepare_output_surface(&style, out_w, out_h, helper_scrim)?;
++
++    // Chord words: large bold words, newest key grows from small to large.
++    let mut x = offset_x;
++    for plan in &word_plans {
++        let font = make_font(&style.font_family, plan.size, scale, true);
++        let layout = create_layout(&cr, &font, &plan.label, None);
++        let y = offset_y + (content_h - plan.h) / 2;
++        let color = if plan.accent {
++            style.accent
++        } else {
++            style.text
++        };
++        color_alpha(&cr, color, plan.alpha);
++        cr.move_to(x as f64, y as f64);
++        pangocairo::functions::show_layout(&cr, &layout);
++        x += plan.w + chord_gap;
+     }
+ 
+-    cr.move_to(0., 0.);
+-    cr.line_to(width.into(), 0.);
+-    cr.line_to(width.into(), height.into());
+-    cr.line_to(0., height.into());
+-    cr.line_to(0., 0.);
+-    cr.set_source_rgb(0.5, 0.8, 1.0);
+-    // Keep the border width even to avoid blurry edges.
+-    cr.set_line_width((f64::from(BORDER) / 2. * scale).round() * 2.);
+-    cr.stroke()?;
+-    drop(cr);
++    let list_e = if let Some(done) = completed {
++        anim_ease(done.started, now, word_anim, instant)
++    } else {
++        anim_ease(list_started, now, list_anim, instant)
++    };
++    let slide = ((1.0 - list_e) * style.gap as f64 * 0.8) as i32;
++    let tail_x = offset_x + chord_w + group_gap - slide;
+ 
+-    let data = surface.take_data().unwrap();
+-    let buffer = TextureBuffer::from_memory(
+-        renderer,
+-        &data,
+-        Fourcc::Argb8888,
+-        (width, height),
+-        false,
+-        scale,
+-        Transform::Normal,
+-        Vec::new(),
+-    )?;
++    if let Some((title, font_size, _, h)) = &completed_desc {
++        let font = make_font(&style.font_family, *font_size, scale, true);
++        let layout = create_layout(&cr, &font, title, None);
++        let y = offset_y + (content_h - *h) / 2;
++        color_alpha(&cr, style.text, 0.78 * list_e);
++        cr.move_to(tail_x as f64, y as f64);
++        pangocairo::functions::show_layout(&cr, &layout);
++    } else if !entries.is_empty() {
++        let list_y = offset_y + (content_h - list_h) / 2;
++        for (i, entry) in entries.iter().enumerate() {
++            let row_y = list_y + i as i32 * (row_h + row_gap);
++            let key_layout = create_layout(&cr, &key_font, &entry.key, None);
++            let (_, kh) = key_layout.pixel_size();
++            color_alpha(&cr, style.accent, 0.88 * list_e);
++            cr.move_to(tail_x as f64, (row_y + (row_h - kh) / 2) as f64);
++            pangocairo::functions::show_layout(&cr, &key_layout);
++
++            let desc_layout = create_layout(&cr, &desc_font, &entry.action, Some(max_desc_w));
++            let (_, dh) = desc_layout.pixel_size();
++            color_alpha(&cr, style.text, 0.76 * list_e);
++            cr.move_to(
++                (tail_x + key_col_w + style.gap) as f64,
++                (row_y + (row_h - dh) / 2) as f64,
++            );
++            pangocairo::functions::show_layout(&cr, &desc_layout);
++        }
++    } else if let Some((w, h)) = &empty_plan {
++        let layout = create_layout(&cr, &empty_font, "No matching shortcuts", None);
++        let y = offset_y + (content_h - *h) / 2;
++        color_alpha(&cr, style.muted, 0.62 * list_e);
++        cr.move_to(tail_x as f64, y as f64);
++        pangocairo::functions::show_layout(&cr, &layout);
++        let _ = w;
++    }
+ 
+-    Ok(RenderedOverlay {
+-        buffer: Some(buffer),
+-    })
++    drop(cr);
++    surface_to_overlay(renderer, surface, out_w, out_h, scale)
+ }
+ 
+ fn action_name(action: &Action) -> String {
+     match action {
+-        Action::Quit(_) => String::from("Exit niri"),
+-        Action::ShowHotkeyOverlay => String::from("Show Important Hotkeys"),
+-        Action::CloseWindow => String::from("Close Focused Window"),
+-        Action::FocusColumnLeft => String::from("Focus Column to the Left"),
+-        Action::FocusColumnRight => String::from("Focus Column to the Right"),
+-        Action::MoveColumnLeft => String::from("Move Column Left"),
+-        Action::MoveColumnRight => String::from("Move Column Right"),
+-        Action::FocusWorkspaceDown => String::from("Switch Workspace Down"),
+-        Action::FocusWorkspaceUp => String::from("Switch Workspace Up"),
+-        Action::MoveColumnToWorkspaceDown(_) => String::from("Move Column to Workspace Down"),
+-        Action::MoveColumnToWorkspaceUp(_) => String::from("Move Column to Workspace Up"),
+-        Action::MoveWindowToWorkspaceDown(_) => String::from("Move Window to Workspace Down"),
+-        Action::MoveWindowToWorkspaceUp(_) => String::from("Move Window to Workspace Up"),
+-        Action::SwitchPresetColumnWidth => String::from("Switch Preset Column Widths"),
+-        Action::MaximizeColumn => String::from("Maximize Column"),
+-        Action::ConsumeOrExpelWindowLeft => String::from("Consume or Expel Window Left"),
+-        Action::ConsumeOrExpelWindowRight => String::from("Consume or Expel Window Right"),
+-        Action::ToggleWindowFloating => String::from("Move Window Between Floating and Tiling"),
++        Action::Quit(_) => String::from("Exit Niri"),
++        Action::ShowHotkeyOverlay => String::from("Show keyboard shortcuts"),
++        Action::CloseWindow => String::from("Close focused window"),
++        Action::FocusColumnLeft => String::from("Focus column left"),
++        Action::FocusColumnRight => String::from("Focus column right"),
++        Action::FocusColumnFirst => String::from("Focus first column"),
++        Action::FocusColumnLast => String::from("Focus last column"),
++        Action::FocusWindowDown => String::from("Focus window down"),
++        Action::FocusWindowUp => String::from("Focus window up"),
++        Action::FocusMonitorLeft => String::from("Focus monitor left"),
++        Action::FocusMonitorRight => String::from("Focus monitor right"),
++        Action::FocusMonitorDown => String::from("Focus monitor down"),
++        Action::FocusMonitorUp => String::from("Focus monitor up"),
++        Action::MoveColumnLeft => String::from("Move column left"),
++        Action::MoveColumnRight => String::from("Move column right"),
++        Action::FocusWorkspaceDown => String::from("Focus workspace down"),
++        Action::FocusWorkspaceUp => String::from("Focus workspace up"),
++        Action::FocusWorkspace(_) => String::from("Focus workspace"),
++        Action::MoveColumnToWorkspaceDown(_) => String::from("Move column down a workspace"),
++        Action::MoveColumnToWorkspaceUp(_) => String::from("Move column up a workspace"),
++        Action::MoveWindowToWorkspaceDown(_) => String::from("Move window down a workspace"),
++        Action::MoveWindowToWorkspaceUp(_) => String::from("Move window up a workspace"),
++        Action::MoveWindowDown => String::from("Move window down"),
++        Action::MoveWindowUp => String::from("Move window up"),
++        Action::MoveWorkspaceDown => String::from("Move workspace down"),
++        Action::MoveWorkspaceUp => String::from("Move workspace up"),
++        Action::MoveColumnToMonitorLeft => String::from("Move column to monitor left"),
++        Action::MoveColumnToMonitorRight => String::from("Move column to monitor right"),
++        Action::MoveColumnToMonitorDown => String::from("Move column to monitor down"),
++        Action::MoveColumnToMonitorUp => String::from("Move column to monitor up"),
++        Action::MoveWindowToMonitorLeft => String::from("Move window to monitor left"),
++        Action::MoveWindowToMonitorRight => String::from("Move window to monitor right"),
++        Action::MoveWindowToMonitorDown => String::from("Move window to monitor down"),
++        Action::MoveWindowToMonitorUp => String::from("Move window to monitor up"),
++        Action::SwitchPresetColumnWidth => String::from("Cycle column width"),
++        Action::SwitchPresetColumnWidthBack => String::from("Cycle column width back"),
++        Action::SwitchPresetWindowHeight => String::from("Cycle window height"),
++        Action::SwitchPresetWindowHeightBack => String::from("Cycle window height back"),
++        Action::ResetWindowHeight => String::from("Reset window height"),
++        Action::MaximizeColumn => String::from("Maximize column"),
++        Action::MaximizeWindowToEdges => String::from("Maximize window to edges"),
++        Action::CenterColumn => String::from("Center column"),
++        Action::SetColumnWidth(_) => String::from("Resize column"),
++        Action::SetWindowHeight(_) => String::from("Resize window height"),
++        Action::ConsumeOrExpelWindowLeft => String::from("Consume or expel window left"),
++        Action::ConsumeOrExpelWindowRight => String::from("Consume or expel window right"),
++        Action::ConsumeWindowIntoColumn => String::from("Consume window into column"),
++        Action::ExpelWindowFromColumn => String::from("Expel window from column"),
++        Action::ToggleColumnTabbedDisplay => String::from("Stack windows in tabs"),
++        Action::ToggleWindowFloating => String::from("Toggle floating window"),
+         Action::SwitchFocusBetweenFloatingAndTiling => {
+-            String::from("Switch Focus Between Floating and Tiling")
++            String::from("Switch focus between floating and tiled")
+         }
+-        Action::ToggleOverview => String::from("Open the Overview"),
+-        Action::Screenshot(_, _) => String::from("Take a Screenshot"),
++        Action::ToggleOverview => String::from("Toggle overview"),
++        Action::ToggleKeyboardShortcutsInhibit => String::from("Toggle shortcut inhibit"),
++        Action::PowerOffMonitors => String::from("Turn monitors off"),
++        Action::Screenshot(_, _) => String::from("Take a screenshot"),
++        Action::ScreenshotScreen(_, _, _) => String::from("Take a screen screenshot"),
++        Action::ScreenshotWindow(_, _, _) => String::from("Take a window screenshot"),
+         Action::Spawn(args) => format!(
+-            "Spawn <span face='monospace' bgcolor='#000000'>{}</span>",
++            "Run {}",
+             args.first().unwrap_or(&String::new())
+         ),
+         Action::SpawnSh(command) => format!(
+-            "Spawn <span face='monospace' bgcolor='#000000'>{}</span>",
+-            // Fairly crude but should get the job done in most cases.
++            "Run {}",
+             command.split_ascii_whitespace().next().unwrap_or("")
+         ),
+-        _ => String::from("FIXME: Unknown"),
++        _ => String::from("Shortcut"),
+     }
+ }
+ 
+@@ -545,7 +1806,12 @@
+         name.push_str("Mod3 + ");
+     }
+ 
+-    let pretty = match key.trigger {
++    name.push_str(&key_trigger_label(screen_reader, key.trigger));
++    name
++}
++
++fn key_trigger_label(screen_reader: bool, trigger: Trigger) -> String {
++    let pretty = match trigger {
+         Trigger::Keysym(keysym) => prettify_keysym_name(screen_reader, &keysym_get_name(keysym)),
+         Trigger::MouseLeft => String::from("Mouse Left"),
+         Trigger::MouseRight => String::from("Mouse Right"),
+@@ -561,9 +1827,7 @@
+         Trigger::TouchpadScrollLeft => String::from("Touchpad Scroll Left"),
+         Trigger::TouchpadScrollRight => String::from("Touchpad Scroll Right"),
+     };
+-    name.push_str(&pretty);
+-
+-    name
++    pretty
+ }
+ 
+ fn prettify_keysym_name(screen_reader: bool, name: &str) -> String {
+diff -ruN a/src/ui/lock_fade.rs b/src/ui/lock_fade.rs
+--- a/src/ui/lock_fade.rs	1969-12-31 16:00:00.000000000 -0800
++++ b/src/ui/lock_fade.rs	2026-12-30 12:12:43.853204585 -0800
+@@ -0,0 +1,121 @@
++use std::path::{Path, PathBuf};
++use std::time::Duration;
++
++use smithay::backend::renderer::element::Kind;
++use smithay::backend::renderer::gles::GlesTexture;
++use smithay::utils::{Scale, Transform};
++
++use crate::animation::Clock;
++use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
++use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
++use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
++use crate::render_helpers::RenderTarget;
++use crate::ui::fade::{FadeTiming, FADE_DURATION};
++
++/// Signal: fade the whole desktop to black before revealing the lock screen
++/// (or hold black until a logout completes), then fade the lock screen in.
++#[derive(Debug)]
++pub struct LockFade {
++    /// Full-desktop snapshot for each render target.
++    snapshot: [TextureBuffer<GlesTexture>; 3],
++    black: SolidColorBuffer,
++    timing: FadeTiming,
++    cancel_path: Option<PathBuf>,
++}
++
++pub struct LockFadeRender {
++    pub black: SolidColorRenderElement,
++    pub snapshot: Option<PrimaryGpuTextureRenderElement>,
++}
++
++impl LockFade {
++    pub fn new(
++        snapshot: [TextureBuffer<GlesTexture>; 3],
++        duration: Duration,
++        auto_reveal: bool,
++        cancel_path: Option<PathBuf>,
++        clock: Clock,
++    ) -> Self {
++        let start_at = clock.now_unadjusted();
++        let timing = if auto_reveal {
++            FadeTiming::with_reveal_at(start_at, start_at + duration, duration, FADE_DURATION, clock)
++        } else {
++            FadeTiming::new(start_at, duration, FADE_DURATION, clock)
++        };
++        let black = SolidColorBuffer::new(snapshot[0].logical_size(), [0., 0., 0., 1.]);
++        Self {
++            snapshot,
++            black,
++            timing,
++            cancel_path,
++        }
++    }
++
++    pub fn is_cancelable(&self) -> bool {
++        self.cancel_path.is_some()
++    }
++
++    pub fn cancel_path(&self) -> Option<&Path> {
++        self.cancel_path.as_deref()
++    }
++
++    /// Transition a held idle-warning fade into the lock-screen reveal.
++    pub fn begin_reveal(&mut self) {
++        if self.reveal_at().is_some() {
++            return;
++        }
++        self.timing.start_reveal();
++        self.cancel_path = None;
++    }
++
++    fn reveal_at(&self) -> Option<Duration> {
++        self.timing.reveal_at()
++    }
++
++    pub fn is_animating(&self) -> bool {
++        self.timing.is_animating()
++    }
++
++    pub fn is_done(&self) -> bool {
++        self.timing.is_done()
++    }
++
++    pub fn update_render_elements(&mut self, scale: Scale<f64>, transform: Transform) {
++        for buffer in &mut self.snapshot {
++            buffer.set_texture_scale(scale);
++            buffer.set_texture_transform(transform);
++        }
++    }
++
++    pub fn render(&self, target: RenderTarget) -> LockFadeRender {
++        let idx = match target {
++            RenderTarget::Output => 0,
++            RenderTarget::Screencast => 1,
++            RenderTarget::ScreenCapture => 2,
++        };
++
++        let black_alpha = self.timing.black_alpha();
++        let black = SolidColorRenderElement::from_buffer(
++            &self.black,
++            (0., 0.),
++            black_alpha,
++            Kind::Unspecified,
++        );
++        let snapshot = if self.timing.is_revealing() || black_alpha >= 1. {
++            None
++        } else {
++            Some(PrimaryGpuTextureRenderElement(
++                TextureRenderElement::from_texture_buffer(
++                    self.snapshot[idx].clone(),
++                    (0., 0.),
++                    1.,
++                    None,
++                    None,
++                    Kind::Unspecified,
++                ),
++            ))
++        };
++
++        LockFadeRender { black, snapshot }
++    }
++}
+diff -ruN a/src/ui/mod.rs b/src/ui/mod.rs
+--- a/src/ui/mod.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/ui/mod.rs	2026-12-30 12:12:35.780969248 -0800
+@@ -1,6 +1,10 @@
+ pub mod config_error_notification;
+ pub mod exit_confirm_dialog;
++pub mod fade;
+ pub mod hotkey_overlay;
++pub mod lock_fade;
+ pub mod mru;
++pub mod overview_close;
+ pub mod screen_transition;
+ pub mod screenshot_ui;
++pub mod theme_fade;
+diff -ruN a/src/ui/overview_close.rs b/src/ui/overview_close.rs
+--- a/src/ui/overview_close.rs	1969-12-31 16:00:00.000000000 -0800
++++ b/src/ui/overview_close.rs	2026-12-30 10:25:40.066951708 -0800
+@@ -0,0 +1,221 @@
++use std::cell::RefCell;
++use std::collections::HashMap;
++use std::f64::consts::TAU;
++
++use niri_config::Config;
++use pangocairo::cairo::{self, ImageSurface, Operator};
++use smithay::backend::renderer::element::Kind;
++use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
++use smithay::output::{Output, WeakOutput};
++use smithay::reexports::gbm::Format as Fourcc;
++use smithay::utils::{Logical, Point, Rectangle, Scale, Transform};
++
++use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
++use crate::render_helpers::renderer::NiriRenderer;
++use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
++use crate::utils::to_physical_precise_round;
++
++// Signal: theme-derived geometry for the overview window close chips. Reuses
++/// hotkey-overlay metrics (Padding/Spacing/Rounding/colors generated from
++/// theme/theme.conf) so no extra config schema is required.
++pub fn metrics(config: &Config) -> (f64, f64) {
++    let overlay = &config.hotkey_overlay;
++    let padding = overlay.padding.max(0.0);
++    let spacing = overlay.spacing.max(1.0);
++    let size = (padding * 2.0 + spacing).max(24.0);
++    (size, spacing)
++}
++
++struct Textures {
++    style: String,
++    normal: Option<TextureBuffer<GlesTexture>>,
++    hover: Option<TextureBuffer<GlesTexture>>,
++}
++
++pub struct OverviewCloseButtons {
++    cache: RefCell<HashMap<WeakOutput, Textures>>,
++}
++
++impl Default for OverviewCloseButtons {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++impl OverviewCloseButtons {
++    pub fn new() -> Self {
++        Self {
++            cache: RefCell::new(HashMap::new()),
++        }
++    }
++
++    pub fn render<R: NiriRenderer>(
++        &self,
++        renderer: &mut R,
++        output: &Output,
++        buttons: &[(u64, Rectangle<f64, Logical>)],
++        hovered: Option<u64>,
++        config: &Config,
++        push: &mut dyn FnMut(PrimaryGpuTextureRenderElement),
++    ) {
++        if buttons.is_empty() {
++            return;
++        }
++        let scale = output.current_scale().fractional_scale();
++        let (size, _) = metrics(config);
++        let style_key = style_key(config, scale, size);
++
++        let mut cache = self.cache.borrow_mut();
++        cache.retain(|o, _| o.is_alive());
++        let weak = output.downgrade();
++        let entry = cache.entry(weak).or_insert_with(|| Textures {
++            style: String::new(),
++            normal: None,
++            hover: None,
++        });
++        if entry.style != style_key {
++            entry.style = style_key;
++            entry.normal = render_button(renderer.as_gles_renderer(), scale, size, false, config).ok();
++            entry.hover = render_button(renderer.as_gles_renderer(), scale, size, true, config).ok();
++        }
++
++        let pad = shadow_pad(size);
++        for (id, rect) in buttons {
++            let buffer = if hovered == Some(*id) {
++                entry.hover.as_ref()
++            } else {
++                entry.normal.as_ref()
++            };
++            let Some(buffer) = buffer else { continue };
++            let location = Point::<f64, Logical>::from((rect.loc.x - pad, rect.loc.y - pad))
++                .to_physical_precise_round(scale)
++                .to_logical(scale);
++            let elem = TextureRenderElement::from_texture_buffer(
++                buffer.clone(),
++                location,
++                1.0,
++                None,
++                None,
++                Kind::Unspecified,
++            );
++            push(PrimaryGpuTextureRenderElement(elem));
++        }
++    }
++}
++
++fn shadow_pad(size: f64) -> f64 {
++    (size * 0.36).max(10.0)
++}
++
++fn style_key(config: &Config, scale: f64, size: f64) -> String {
++    let o = &config.hotkey_overlay;
++    let accent = config.layout.border.active_color;
++    format!(
++        "{:.3}|{:.3}|{:.3}|{:.3}|{:.3}|{:.3}|{:.3}|{:.3}|{:.3}|{:.3}|{:.3}|{:.3}|{:.3}|{:.3}|{:.3}|{:.3}",
++        scale,
++        size,
++        o.surface_color.r,
++        o.surface_color.g,
++        o.surface_color.b,
++        o.surface_color.a,
++        o.text_color.r,
++        o.text_color.g,
++        o.text_color.b,
++        o.text_color.a,
++        accent.r,
++        accent.g,
++        accent.b,
++        accent.a,
++        o.corner_radius,
++        o.padding,
++    )
++}
++
++fn set_rgba(cr: &cairo::Context, color: niri_config::Color, alpha: f64) {
++    cr.set_source_rgba(
++        color.r.into(),
++        color.g.into(),
++        color.b.into(),
++        f64::from(color.a) * alpha,
++    );
++}
++
++fn render_button(
++    renderer: &mut GlesRenderer,
++    scale: f64,
++    size: f64,
++    hover: bool,
++    config: &Config,
++) -> anyhow::Result<TextureBuffer<GlesTexture>> {
++    let chip_px = to_physical_precise_round::<i32>(scale, size).max(12);
++    let pad_px = to_physical_precise_round::<i32>(scale, shadow_pad(size));
++    let px = chip_px + 2 * pad_px;
++    let surface = ImageSurface::create(cairo::Format::ARgb32, px, px)?;
++    let cr = cairo::Context::new(&surface)?;
++    cr.set_operator(Operator::Clear);
++    cr.paint()?;
++    cr.set_operator(Operator::Over);
++
++    let center = f64::from(px) / 2.0;
++    let ring = (1.0 * scale).max(1.0);
++    let radius = f64::from(chip_px) / 2.0 - ring - scale;
++    let accent = config.layout.border.active_color;
++    let overlay = &config.hotkey_overlay;
++
++    // Layered heavy drop shadow keeps the chip readable over bright wallpapers
++    // and busy window thumbnails.
++    let shadow_cy = center + 2.6 * scale;
++    let blur = 5.5 * scale;
++    for (grow, alpha) in [
++        (blur, 0.08),
++        (blur * 0.72, 0.11),
++        (blur * 0.45, 0.15),
++        (blur * 0.20, 0.20),
++        (0.0, 0.28),
++    ] {
++        cr.set_source_rgba(0.0, 0.0, 0.0, alpha);
++        cr.arc(center, shadow_cy, radius + grow, 0.0, TAU);
++        cr.fill();
++    }
++
++    if hover {
++        set_rgba(&cr, accent, 0.97);
++        cr.arc(center, center, radius, 0.0, TAU);
++        cr.fill();
++    } else {
++        set_rgba(&cr, overlay.surface_color, 0.97);
++        cr.arc(center, center, radius, 0.0, TAU);
++        cr.fill_preserve();
++        set_rgba(&cr, accent, 0.90);
++        cr.set_line_width(ring);
++        cr.stroke();
++    }
++
++    let arm = radius * 0.36;
++    cr.set_line_cap(cairo::LineCap::Round);
++    cr.set_line_width((f64::from(px) * 0.075).max(1.6 * scale));
++    if hover {
++        cr.set_source_rgb(1.0, 0.98, 0.97);
++    } else {
++        set_rgba(&cr, overlay.text_color, 1.0);
++    }
++    cr.move_to(center - arm, center - arm);
++    cr.line_to(center + arm, center + arm);
++    cr.move_to(center + arm, center - arm);
++    cr.line_to(center - arm, center + arm);
++    cr.stroke();
++    drop(cr);
++
++    let data = surface.take_data().unwrap();
++    let buffer = TextureBuffer::from_memory(
++        renderer,
++        &data,
++        Fourcc::Argb8888,
++        (px, px),
++        false,
++        scale,
++        Transform::Normal,
++        Vec::new(),
++    )?;
++    Ok(buffer)
++}
+diff -ruN a/src/ui/screen_transition.rs b/src/ui/screen_transition.rs
+--- a/src/ui/screen_transition.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/ui/screen_transition.rs	2026-12-30 12:12:35.776969130 -0800
+@@ -8,9 +8,10 @@
+ use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
+ use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
+ use crate::render_helpers::RenderTarget;
++use crate::ui::fade::{ease, FADE_DURATION};
+ 
+ pub const DELAY: Duration = Duration::from_millis(250);
+-pub const DURATION: Duration = Duration::from_millis(500);
++pub const DURATION: Duration = FADE_DURATION;
+ 
+ #[derive(Debug)]
+ pub struct ScreenTransition {
+@@ -54,7 +55,7 @@
+         let alpha = if self.start_at + DURATION <= now {
+             0.
+         } else if self.start_at <= now {
+-            1. - (now - self.start_at).as_secs_f32() / DURATION.as_secs_f32()
++            1. - ease((now - self.start_at).as_secs_f32() / DURATION.as_secs_f32())
+         } else {
+             1.
+         };
+diff -ruN a/src/ui/theme_fade.rs b/src/ui/theme_fade.rs
+--- a/src/ui/theme_fade.rs	1969-12-31 16:00:00.000000000 -0800
++++ b/src/ui/theme_fade.rs	2026-12-30 13:08:38.008844508 -0800
+@@ -0,0 +1,100 @@
++use std::time::Duration;
++
++use smithay::backend::renderer::element::Kind;
++use smithay::utils::Size;
++
++use crate::animation::Clock;
++use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
++use crate::ui::fade::{FadeTiming, FADE_DURATION};
++
++/// Signal: a solid black overlay that fades in over the desktop, holds while
++/// a theme/wallpaper change is applied, then fades back out. Equivalent to
++/// fading everything to black and back, but a single animated layer.
++#[derive(Debug)]
++pub struct ThemeFade {
++    black: SolidColorBuffer,
++    timing: FadeTiming,
++    /// Login/unlock hold: wait for a presented frame before revealing.
++    wait_for_present: bool,
++}
++
++impl ThemeFade {
++    pub fn new(size: Size<f64, smithay::utils::Logical>, clock: Clock) -> Self {
++        let start_at = clock.now_unadjusted();
++        Self {
++            black: SolidColorBuffer::new(size, [0., 0., 0., 1.]),
++            timing: FadeTiming::new(start_at, FADE_DURATION, FADE_DURATION, clock),
++            wait_for_present: false,
++        }
++    }
++
++    /// Start already fully black (no fade-out animation), held until fade_in().
++    /// Defers the reveal until a frame has actually been presented so login
++    /// fades in only once the monitor is scanning out.
++    pub fn new_black(size: Size<f64, smithay::utils::Logical>, clock: Clock) -> Self {
++        let start_at = clock.now_unadjusted().saturating_sub(FADE_DURATION);
++        Self {
++            black: SolidColorBuffer::new(size, [0., 0., 0., 1.]),
++            timing: FadeTiming::new(start_at, FADE_DURATION, FADE_DURATION, clock),
++            wait_for_present: true,
++        }
++    }
++
++    /// Start fully black and immediately fading in (login/unlock fade-in).
++    pub fn new_reveal(size: Size<f64, smithay::utils::Logical>, clock: Clock) -> Self {
++        let mut fade = Self::new_black(size, clock);
++        fade.wait_for_present = false;
++        fade.timing.start_reveal();
++        fade
++    }
++
++    pub fn is_waiting_for_present(&self) -> bool {
++        self.wait_for_present
++    }
++
++    pub fn is_animating(&self) -> bool {
++        self.timing.is_animating()
++    }
++
++    pub fn is_done(&self) -> bool {
++        self.timing.is_done()
++    }
++
++    pub fn fade_in(&mut self) -> bool {
++        if self.wait_for_present && !self.timing.is_revealing() {
++            // Will start on the first presented frame (or the safety timer).
++            self.timing.request_reveal();
++            return true;
++        }
++        self.timing.start_reveal()
++    }
++
++    /// Called when a frame was presented on this output. Starts a deferred
++    /// reveal if one was requested since the last presented frame.
++    pub fn on_presented(&mut self) -> bool {
++        if !self.wait_for_present {
++            return false;
++        }
++        if self.timing.reveal_requested() && !self.timing.is_revealing() {
++            self.wait_for_present = false;
++            self.timing.start_reveal();
++            return true;
++        }
++        false
++    }
++
++    /// Force the reveal now (safety timeout if no frame is ever presented).
++    pub fn force_reveal(&mut self) {
++        self.wait_for_present = false;
++        self.timing.start_reveal();
++    }
++
++    pub fn render(&self) -> SolidColorRenderElement {
++        SolidColorRenderElement::from_buffer(
++            &self.black,
++            (0., 0.),
++            self.timing.black_alpha(),
++            Kind::Unspecified,
++        )
++    }
++}

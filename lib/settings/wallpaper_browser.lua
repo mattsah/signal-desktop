@@ -1,0 +1,506 @@
+-- Wallz wallpaper browser window (Settings -> Theme -> Install wallpapers).
+local lgi = require("lgi")
+local cairo = lgi.cairo
+local Gtk = lgi.require("Gtk", "3.0")
+local Gdk = lgi.require("Gdk", "3.0")
+local GLib = lgi.require("GLib", "2.0")
+local GdkPixbuf = lgi.require("GdkPixbuf", "2.0")
+local Pango = lgi.require("Pango", "1.0")
+
+local S = require("signal")
+local U = require("signal.util")
+local T = require("signal.theme")
+local WP = require("signal.wallpapers")
+local Wallz = require("signal.wallz")
+local UIKit = require("signal.uikit")
+
+local M = {}
+
+local set_color = UIKit.set_color
+local rounded_rect = UIKit.rounded_rect
+local make_desc = UIKit.make_desc
+local layout_text = UIKit.layout_text
+local draw_text = UIKit.draw_text
+
+local GRID_W = 960
+local GAP = 18
+local COLS = 3
+local CELL_W = math.floor((GRID_W - GAP * (COLS - 1)) / COLS)
+local THUMB_H = math.floor(CELL_W * 9 / 16 + 0.5)
+local LABEL_H = 24
+local CARD_H = THUMB_H + 8 + LABEL_H
+local ROW_H = CARD_H + GAP
+local HEADER_H = 30
+local THUMB_W = 480
+local THUMB_PIX_H = 270
+
+local function build_layout(groups)
+  local elements = {}
+  local cells = {}
+  local y = 0
+  for _, group in ipairs(groups) do
+    elements[#elements + 1] = {
+      kind = "header", title = group.name, count = #group.images,
+      y = y, h = HEADER_H,
+    }
+    y = y + HEADER_H + 8
+    local images = group.images
+    for i = 1, #images, COLS do
+      for col = 0, COLS - 1 do
+        local image = images[i + col]
+        if image then
+          local cell = {
+            kind = "cell",
+            path = image.path,
+            name = image.name,
+            folder = image.folder,
+            x = col * (CELL_W + GAP),
+            y = y,
+            w = CELL_W,
+            h = CARD_H,
+          }
+          elements[#elements + 1] = cell
+          cells[#cells + 1] = cell
+        end
+      end
+      y = y + ROW_H
+    end
+    y = y + GAP
+  end
+  return elements, cells, math.max(y, 1)
+end
+
+function M.open(opts)
+  opts = opts or {}
+  local parent = opts.parent
+  local t = T.load()
+  local m = UIKit.metrics(t)
+  local spacing = m.spacing
+  local padding = m.padding
+  local corner = m.corner
+  local base = m.base_font
+
+  local all_groups = Wallz.catalog()
+  local installed = {}
+  for _, path in ipairs(WP.list("")) do
+    local base = tostring(path):match("([^/]+)$") or ""
+    local hash = base:match("^([0-9a-fA-F]+)%.[^.]+$")
+    if hash then installed[hash:lower()] = true end
+  end
+  local hashes = Wallz.hash_index()
+  local groups = {}
+  for _, group in ipairs(all_groups) do
+    local kept = {}
+    for _, image in ipairs(group.images) do
+      local hash = hashes[image.rel]
+      if not (hash and installed[hash]) then
+        kept[#kept + 1] = image
+      end
+    end
+    if #kept > 0 then
+      groups[#groups + 1] = { name = group.name, images = kept }
+    end
+  end
+  local source_missing = #all_groups == 0
+  local all_installed = not source_missing and #groups == 0
+  local elements, cells, content_h = build_layout(groups)
+
+  local win = Gtk.Window({
+    title = "Install wallpapers",
+    transient_for = parent,
+    modal = parent ~= nil,
+    default_width = 1024,
+    default_height = 820,
+  })
+  win:set_size_request(900, 640)
+  if parent and parent.get_application then
+    local app = parent:get_application()
+    if app then pcall(function() win:set_application(app) end) end
+  end
+  local hb = Gtk.HeaderBar({ show_close_button = false })
+  local title = Gtk.Label({ label = "Install wallpapers" })
+  title:get_style_context():add_class("sig-title")
+  hb:set_custom_title(title)
+  win:set_titlebar(hb)
+
+  local root = Gtk.Box({ orientation = Gtk.Orientation.VERTICAL, spacing = spacing })
+  root:set_hexpand(true)
+  root:set_vexpand(true)
+  root:set_margin_start(padding)
+  root:set_margin_end(padding)
+  root:set_margin_top(padding)
+  root:set_margin_bottom(padding)
+  win:add(root)
+
+  local intro = Gtk.Label({
+    label = all_installed
+      and "All Wallz wallpapers are already installed."
+      or (source_missing and "Wallz wallpaper collection is not installed."
+        or "Select wallpapers to install into your library."),
+  })
+  intro:set_xalign(0)
+  intro:get_style_context():add_class("sig-help")
+  root:pack_start(intro, false, false, 0)
+
+  local body = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = spacing })
+  body:set_hexpand(true)
+  body:set_vexpand(true)
+  root:pack_start(body, true, true, 0)
+
+  local area = Gtk.DrawingArea()
+  area:set_hexpand(true)
+  area:set_vexpand(true)
+  area:set_can_focus(true)
+  for _, mask in ipairs({
+    "BUTTON_PRESS_MASK", "POINTER_MOTION_MASK", "LEAVE_NOTIFY_MASK",
+    "SCROLL_MASK", "SMOOTH_SCROLL_MASK", "KEY_PRESS_MASK",
+  }) do
+    pcall(function() area:add_events(Gdk.EventMask[mask]) end)
+  end
+  body:pack_start(area, true, true, 0)
+
+  local adj = Gtk.Adjustment({
+    lower = 0,
+    upper = content_h,
+    page_size = 520,
+    step_increment = 80,
+    page_increment = 480,
+    value = 0,
+  })
+  local scroll = Gtk.Scrollbar({
+    orientation = Gtk.Orientation.VERTICAL,
+    adjustment = adj,
+  })
+  scroll:get_style_context():add_class("sig-scrollbar")
+  body:pack_start(scroll, false, false, 0)
+
+  local footer = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = spacing })
+  footer:set_hexpand(true)
+  root:pack_start(footer, false, false, 0)
+
+  local status = Gtk.Label({ label = "Select wallpapers to install" })
+  status:set_xalign(0)
+  status:set_hexpand(true)
+  status:get_style_context():add_class("sig-help")
+  footer:pack_start(status, true, true, 0)
+
+  local close_btn = Gtk.Button({ label = "Close" })
+  close_btn:get_style_context():add_class("sig-action")
+  footer:pack_start(close_btn, false, false, 0)
+
+  local install_btn = Gtk.Button({ label = "Install selected" })
+  install_btn:get_style_context():add_class("sig-action")
+  install_btn:get_style_context():add_class("sig-primary")
+  install_btn:set_sensitive(false)
+  footer:pack_start(install_btn, false, false, 0)
+
+  local desc_header = make_desc(t.font, base * 1.1, true)
+  local desc_label = make_desc(t.font, base * 0.95, false)
+  local desc_empty = make_desc(t.font, base, false)
+
+  local selected = {}
+  local selected_count = 0
+  local thumbs = {}
+  local hit_cells = {}
+  local hover_path = nil
+  local view_h = 520
+  local closing = false
+  local empty = #cells == 0
+
+  local function update_footer()
+    if selected_count == 0 then
+      status:set_text(source_missing and "Wallz wallpaper collection is not available"
+        or (all_installed and "All Wallz wallpapers are already installed"
+          or "Select wallpapers to install"))
+      install_btn:set_label("Install selected")
+      install_btn:set_sensitive(false)
+    else
+      status:set_text(tostring(selected_count) .. " selected")
+      install_btn:set_label("Install selected (" .. tostring(selected_count) .. ")")
+      install_btn:set_sensitive(true)
+    end
+  end
+  update_footer()
+
+  local function load_thumb(path, cache)
+    local ok, pb = pcall(GdkPixbuf.Pixbuf.new_from_file, cache)
+    thumbs[path] = (ok and pb) and pb or false
+    return thumbs[path] or nil
+  end
+
+  local function clamp_scroll(v)
+    local maxv = math.max(0, content_h - view_h)
+    return math.max(0, math.min(maxv, v))
+  end
+
+  local function draw_check(cr, cx, cy, r, fg)
+    cr:new_path()
+    cr:arc(cx, cy, r, 0, 2 * math.pi)
+    set_color(cr, t.accent, 1)
+    cr:fill()
+    cr:new_path()
+    cr:set_line_width(math.max(2, r * 0.25))
+    set_color(cr, fg or t.accent_fg, 1)
+    cr:move_to(cx - r * 0.42, cy + 0.02 * r)
+    cr:line_to(cx - r * 0.10, cy + r * 0.34)
+    cr:line_to(cx + r * 0.46, cy - r * 0.32)
+    cr:stroke()
+  end
+
+  local function draw(_, cr)
+    local alloc = area:get_allocation()
+    local W, H = alloc.width, alloc.height
+    if W <= 0 or H <= 0 then return true end
+    view_h = H
+    local bg_r, bg_g, bg_b = UIKit.hex_rgb(t.bg or "#121315")
+    cr:set_source_rgb(bg_r, bg_g, bg_b)
+    cr:rectangle(0, 0, W, H)
+    cr:fill()
+    hit_cells = {}
+    if empty then
+      local message = source_missing
+        and "Wallz wallpaper collection is not installed.\nRun Update Signal or ./signal update first."
+        or "All Wallz wallpapers are already installed."
+      local layout, ew, eh = layout_text(cr,
+        message, desc_empty, math.max(120, W - 40))
+      draw_text(cr, layout, math.floor((W - ew) / 2),
+        math.floor((H - eh) / 2), t.muted, 1)
+      return true
+    end
+    local view = adj:get_value()
+    local origin_x = math.floor((W - GRID_W) / 2)
+    if origin_x < 0 then origin_x = 0 end
+    for _, el in ipairs(elements) do
+      if el.y + el.h >= view - 24 and el.y <= view + H + 24 then
+        local y = el.y - view
+        if el.kind == "header" then
+          local layout, tw, th = layout_text(cr, el.title, desc_header,
+            GRID_W - 140)
+          draw_text(cr, layout, origin_x, y + math.floor((HEADER_H - th) / 2),
+            t.fg, 1)
+          local count_layout = layout_text(cr,
+            tostring(el.count) .. (el.count == 1 and " wallpaper" or " wallpapers"),
+            desc_label, 120)
+          draw_text(cr, count_layout, origin_x + GRID_W - 120,
+            y + math.floor((HEADER_H - th) / 2), t.muted, 1)
+        else
+          local x = origin_x + el.x
+          local thumb_y = y
+          local is_sel = selected[el.path] == true
+          local is_hover = hover_path == el.path
+          cr:new_path()
+          rounded_rect(cr, x, thumb_y, CELL_W, THUMB_H, corner)
+          set_color(cr, t.surface_alt, 1)
+          cr:fill()
+          local cache = Wallz.thumb_path(el.path, THUMB_W, THUMB_PIX_H)
+          local pb = thumbs[el.path]
+          if pb == nil and U.exists(cache) then
+            pb = load_thumb(el.path, cache)
+          end
+          cr:save()
+          cr:new_path()
+          rounded_rect(cr, x, thumb_y, CELL_W, THUMB_H, corner)
+          cr:clip()
+          if pb then
+            local pw, ph = pb:get_width(), pb:get_height()
+            local sc = math.max(CELL_W / pw, THUMB_H / ph)
+            local dw, dh = pw * sc, ph * sc
+            cr:translate(x + (CELL_W - dw) / 2, thumb_y + (THUMB_H - dh) / 2)
+            cr:scale(sc, sc)
+            Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+            cr:paint()
+          else
+            local loading_layout, lw, lh = layout_text(cr, "No preview", desc_label,
+              CELL_W - 16)
+            draw_text(cr, loading_layout,
+              math.floor(x + (CELL_W - lw) / 2),
+              math.floor(thumb_y + (THUMB_H - lh) / 2), t.muted, 1)
+          end
+          cr:restore()
+          cr:new_path()
+          rounded_rect(cr, x + 0.5, thumb_y + 0.5, CELL_W - 1, THUMB_H - 1, corner)
+          cr:set_line_width(is_sel and 2 or 1)
+          set_color(cr, is_sel and t.accent or (is_hover and t.accent or t.border),
+            is_sel and 1 or (is_hover and 0.75 or 0.55))
+          cr:stroke()
+          if is_sel then
+            draw_check(cr, x + CELL_W - 18, thumb_y + 18, 11)
+          end
+          local label_layout = layout_text(cr,
+            tostring(el.name):gsub("%.[^.]+$", ""), desc_label, CELL_W - 8)
+          draw_text(cr, label_layout, x + 4, thumb_y + THUMB_H + 7,
+            is_sel and t.fg or t.muted, 1)
+          hit_cells[#hit_cells + 1] = {
+            x = x, y = thumb_y, w = CELL_W, h = CARD_H + 4, path = el.path,
+          }
+        end
+      end
+    end
+    return true
+  end
+  area.on_draw = draw
+
+  local install_selected
+  local function refresh()
+    if closing then return end
+    adj:set_upper(math.max(content_h, view_h))
+    adj:set_page_size(math.max(1, view_h))
+    adj:set_value(clamp_scroll(adj:get_value()))
+    area:queue_draw()
+  end
+
+  area.on_size_allocate = function()
+    local alloc = area:get_allocation()
+    if alloc and alloc.height > 0 then
+      view_h = alloc.height
+      refresh()
+    end
+  end
+  adj.on_value_changed = function()
+    if not closing then area:queue_draw() end
+  end
+
+  area.on_button_press_event = function(_, event)
+    area:grab_focus()
+    for _, rect in ipairs(hit_cells) do
+      if event.x >= rect.x and event.x <= rect.x + rect.w and
+         event.y >= rect.y and event.y <= rect.y + rect.h then
+        if selected[rect.path] then
+          selected[rect.path] = nil
+          selected_count = selected_count - 1
+        else
+          selected[rect.path] = true
+          selected_count = selected_count + 1
+        end
+        update_footer()
+        area:queue_draw()
+        return true
+      end
+    end
+    return true
+  end
+
+  area.on_motion_notify_event = function(_, event)
+    local hovered = nil
+    for _, rect in ipairs(hit_cells) do
+      if event.x >= rect.x and event.x <= rect.x + rect.w and
+         event.y >= rect.y and event.y <= rect.y + rect.h then
+        hovered = rect.path
+        break
+      end
+    end
+    if hovered ~= hover_path then
+      hover_path = hovered
+      area:queue_draw()
+    end
+    return false
+  end
+  area.on_leave_notify_event = function()
+    if hover_path then hover_path = nil; area:queue_draw() end
+    return false
+  end
+
+  area.on_scroll_event = function(_, event)
+    local ds = tostring(event.direction)
+    local delta = 0
+    if event.direction == 0 or ds == "UP" then
+      delta = -1
+    elseif event.direction == 1 or ds == "DOWN" then
+      delta = 1
+    elseif event.direction == 4 or ds == "SMOOTH" then
+      delta = tonumber(event.delta_y) or 0
+    end
+    if delta ~= 0 then
+      adj:set_value(clamp_scroll(adj:get_value() + delta * 90))
+      area:queue_draw()
+    end
+    return true
+  end
+
+  install_selected = function()
+    local order = {}
+    for _, cell in ipairs(cells) do
+      if selected[cell.path] then order[#order + 1] = cell.path end
+    end
+    if #order == 0 then return end
+    local installed, errors = {}, {}
+    for _, path in ipairs(order) do
+      local ok, res = WP.add(path)
+      if ok then
+        installed[#installed + 1] = res
+      else
+        errors[#errors + 1] = tostring(res)
+      end
+    end
+    if #errors > 0 then
+      status:set_text("Could not install: " .. errors[1])
+    end
+    if #installed > 0 then
+      if opts.on_installed then
+        local ok_cb, err_cb = pcall(opts.on_installed, #installed, installed)
+        if not ok_cb then
+          io.stderr:write("signal-de-settings: wallpaper install callback: " ..
+            tostring(err_cb) .. "\n")
+        end
+      end
+      win:destroy()
+    end
+  end
+
+  install_btn.on_clicked = function()
+    install_selected()
+  end
+  close_btn.on_clicked = function()
+    win:destroy()
+  end
+
+  win.on_key_press_event = function(_, event)
+    local k = event.keyval
+    if k == Gdk.KEY_Escape then
+      win:destroy()
+      return true
+    elseif k == Gdk.KEY_Return or k == Gdk.KEY_KP_Enter then
+      install_selected()
+      return true
+    elseif k == Gdk.KEY_Page_Down then
+      adj:set_value(clamp_scroll(adj:get_value() + view_h * 0.85))
+      return true
+    elseif k == Gdk.KEY_Page_Up then
+      adj:set_value(clamp_scroll(adj:get_value() - view_h * 0.85))
+      return true
+    elseif k == Gdk.KEY_Home then
+      adj:set_value(0)
+      return true
+    elseif k == Gdk.KEY_End then
+      adj:set_value(clamp_scroll(content_h))
+      return true
+    elseif k == Gdk.KEY_Down then
+      adj:set_value(clamp_scroll(adj:get_value() + 60))
+      return true
+    elseif k == Gdk.KEY_Up then
+      adj:set_value(clamp_scroll(adj:get_value() - 60))
+      return true
+    end
+    return false
+  end
+
+  win.on_destroy = function()
+    closing = true
+    if parent then
+      GLib.idle_add(GLib.PRIORITY_DEFAULT, function()
+        if parent and parent.present then
+          pcall(function() parent:present() end)
+        end
+        return false
+      end)
+    end
+    if opts.on_close then pcall(opts.on_close) end
+  end
+
+  win:show_all()
+  area:grab_focus()
+  refresh()
+  return win
+end
+
+return M

@@ -1,0 +1,11 @@
+#!/usr/bin/env lua5.4
+-- Installer helper: prints the captured sudo password to sudo -A.
+local path = os.getenv("SIGNAL_SUDO_PASSWORD_FILE")
+if not path or path == "" then os.exit(1) end
+local f = io.open(path, "r")
+if not f then os.exit(1) end
+local password = f:read("*a") or ""
+f:close()
+password = password:gsub("[\r\n]+$", "")
+io.write(password, "\n")
+io.flush()

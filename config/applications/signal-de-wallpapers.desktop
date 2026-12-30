@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Wallpapers
+GenericName=Wallpaper Selector
+Comment=Choose and apply desktop wallpapers
+Exec=/usr/local/bin/signal-de-wallpapers
+Icon=preferences-desktop-wallpaper
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=wallpaper;background;desktop;selector;signal;
+StartupNotify=true
+StartupWMClass=signal-de-wallpapers

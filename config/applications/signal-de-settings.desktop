@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Signal Settings
+GenericName=Settings
+Comment=Appearance, fonts, wallpaper, layout and theme settings for Signal Desktop
+Exec=/usr/local/bin/signal-de-settings
+Icon=preferences-system
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=settings;appearance;theme;colors;font;wallpaper;dark;light;signal;
+StartupNotify=true
+StartupWMClass=signal-de-settings

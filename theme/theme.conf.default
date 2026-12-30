@@ -1,0 +1,144 @@
+# Single source of truth for Signal's visual identity.
+# theme_mode=auto derives colors from the wallpaper; theme_mode=manual uses
+# the color variables below. appearance (auto|dark|light) controls how auto
+# colors are generated and how GTK apps are themed; auto picks dark or light
+# from the wallpaper's overall darkness/lightness.
+# Edit this file or use `signal-de-settings`, then `signal-de reload`.
+name=auto
+theme_mode=auto
+appearance=auto
+# Auto palette variant: default (wallpaper-extracted accents), inverted
+# (rotate extracted accent/semantic hues 180° while keeping backgrounds), or
+# complementary (keep the dominant hue as the base and generate a contrasting
+# complementary accent plus standard colours for one-colour wallpapers).
+palette_variant=default
+# Icon theme: signal -> Signal-Candy-Dark/Light (bundled Signal icon theme,
+# default). An installed exact icon theme name can also be selected.
+icon_theme=signal
+
+# Manual palette (used when theme_mode=manual; also fallback for auto).
+bg=#161210
+surface=#251d1b
+surface_alt=#362a26
+fg=#e8e4e3
+muted=#b2a49f
+border=#584741
+accent=#f05a56
+accent_fg=#161313
+urgent=#df6966
+
+# Terminal ANSI palette (0-7 normal, 8-15 bright).
+ansi0=#3e3532
+ansi1=#e06d6a
+ansi2=#73e1ad
+ansi3=#ebb0ae
+ansi4=#71a6e1
+ansi5=#9ec0e7
+ansi6=#a0e7c6
+ansi7=#dfdad8
+ansi8=#85756f
+ansi9=#ec9996
+ansi10=#9fedc8
+ansi11=#f2c6c5
+ansi12=#9dc3ed
+ansi13=#c5daf2
+ansi14=#c5f2dd
+ansi15=#f8f7f7
+
+# Two font roles: UI/application font and terminal (mono) font.
+font=Source Sans Pro
+font_size=12
+mono_font=SauceCodePro Nerd Font Mono
+mono_size=12
+# Shell prompt style (Settings -> Theme -> Shell prompt):
+# one-line-light|one-line-heavy|two-line-light|two-line-heavy.
+prompt_style=one-line-light
+corner_radius=5
+spacing=10
+padding=10
+bar_height=36
+bar_margin=10
+win_opacity=0.95
+win_inactive_opacity=0.65
+# Niri window drop shadow (Settings -> Windows).
+niri_shadow=on
+niri_shadow_softness=24
+niri_shadow_spread=4
+niri_shadow_offset_x=0
+niri_shadow_offset_y=4
+niri_shadow_opacity=0.40
+# Niri built-in window/screen animations (Settings -> Windows).
+# slowdown: "off" or a factor (below 1 is faster).
+niri_animation_slowdown=1.5
+niri_window_open_ms=150
+niri_window_open_curve=ease-out-expo
+niri_window_close_ms=150
+niri_window_close_curve=ease-out-quad
+niri_animation_stiffness=800
+niri_workspace_stiffness=1000
+focus_model=follow
+# Focus the browser window when a link is opened from another app (Flectar, etc.).
+focus_browser_on_open=on
+# Hotkey overlay tuning: scrim opacity (0..1, uses palette background color),
+# helper hold delay/animation timings (ms), and helper text scales.
+overlay_scrim=0.80
+overlay_helper_hold_ms=1250
+overlay_tap_max_ms=350
+overlay_helper_word_anim_ms=180
+overlay_helper_list_anim_ms=150
+overlay_helper_chord_scale=2.6
+overlay_helper_text_scale=1.16
+# Clock, date and calendar display preferences (Date & time in Settings):
+# time_format=24h|12h, date_format=month_day|day_month, week_start=monday|sunday.
+time_format=12h
+date_format=month_day
+week_start=sunday
+wallpaper=
+# Shared login screen (ReGreet + lock) background; Use Desktop mirrors the desktop wallpaper + mode.
+login_use_desktop=1
+login_wallpaper=
+login_wallpaper_mode=fill
+wallpaper_mode=fill
+# Idle screen lock, display and suspend timers in seconds (0 disables).
+# dim_timeout dims the backlight to dim_brightness percent; screen_off_timeout
+# fades the screen to black then turns monitors off. Both restore on activity.
+# Lock defaults to 5 minutes and screen off to 10 minutes; dim stays off.
+# lock_before_suspend=on locks the screen before suspending; off keeps it unlocked.
+lock_timeout=300
+dim_timeout=0
+dim_brightness=30
+screen_off_timeout=600
+suspend_timeout=900
+lock_before_suspend=on
+# Duration of the interruptable fade for idle auto lock and screen off
+# (milliseconds, 0 disables). Explicit lock/logout use the standard 500ms fade.
+lock_fade_ms=2000
+# Desktop notifications (Settings -> Notifications): calendar event reminders,
+# battery low/full alerts (battery hardware only), disk space/inode alerts on
+# local filesystem mounts, memory and CPU temperature alerts, and Signal
+# update/restart/build-drift reminders.
+notifications_calendar=on
+notifications_calendar_lead=15
+notifications_battery=on
+notifications_battery_threshold=20
+notifications_battery_full=on
+notifications_filesystem=on
+notifications_filesystem_threshold=90
+notifications_filesystem_inode_threshold=90
+notifications_memory=on
+notifications_memory_threshold=90
+notifications_thermal=on
+notifications_thermal_threshold=90
+notifications_updates=on
+notifications_reboot=on
+notifications_build=on
+# Resolution-aware default scale for fresh configs (targets 3072x1728 virtual
+# resolution: 4K -> 125%, 5K -> 150%, smaller screens -> 100%). Existing
+# configs without this key keep their previous scale until Auto is chosen.
+default_scale=auto
+# Per-output display overrides (managed by Settings -> Display), keyed by
+# stable monitor identity. Empty means Niri's automatic defaults.
+display_outputs={}
+# Force a modeset when resuming from suspend/TTY switch (Niri workaround for
+# monitors that stay dark after resume).
+display_reset_on_resume=off

@@ -1,0 +1,20 @@
+// Layout, gaps and window sizing for Signal Desktop.
+
+layout {
+    // gaps, corner radius and colors come from ~/.config/signal-de/theme.conf (theme.kdl).
+    // Only center when a workspace has a single column; with two 50% windows
+    // keep them side-by-side and aligned to the edges so sloppy focus and
+    // multi-column layouts don't show background gaps.
+    center-focused-column "never"
+    always-center-single-column
+
+    preset-column-widths {
+        proportion 0.33333
+        proportion 0.5
+        proportion 0.66667
+    }
+
+    default-column-width { proportion 0.5; }
+
+    // Window drop shadows come from ~/.config/signal-de/theme.conf (theme.kdl).
+}

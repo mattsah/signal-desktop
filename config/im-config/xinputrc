@@ -1,0 +1,2 @@
+# Signal Desktop: no global input-method daemon by default (avoids IBus startup notification/env hooks).
+run_im none

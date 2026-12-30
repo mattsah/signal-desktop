@@ -1,0 +1,2288 @@
+-- Safe behavioral/path tests: isolated HOME/XDG, stub installers/binaries, and
+-- dry-run paths. Never triggers a real update, logout, lock, suspend, or apt.
+local H = require("harness")
+local S = require("signal")
+local U = require("signal.util")
+local Json = require("signal.json")
+
+local tests = {}
+
+local function temp_home()
+  local base = os.getenv("TMPDIR") or "/tmp"
+  local p = io.popen("mktemp -d " .. U.shell_quote(base ..
+    "/signal-de-behavior-test-XXXXXX") .. " 2>/dev/null")
+  local path = p and p:read("*l") or nil
+  if p then p:close() end
+  assert(path and path ~= "", "could not create temporary home")
+  U.mkdir(path .. "/.config")
+  U.mkdir(path .. "/.local/share")
+  U.mkdir(path .. "/.cache")
+  U.mkdir(path .. "/.runtime")
+  return path
+end
+
+local function cleanup(path)
+  if path and path ~= "" then
+    U.run("rm -rf " .. U.shell_quote(path), { log = "/dev/null" })
+  end
+end
+
+local function lua_path()
+  return S.ROOT .. "/lib/?.lua;" .. S.ROOT .. "/lib/?/init.lua;;"
+end
+
+local function env_prefix(home, extra)
+  local pieces = {
+    "env", "-u", "NIRI_SOCKET", "-u", "XDG_SESSION_ID",
+    "-u", "SUDO_ASKPASS", "-u", "SIGNAL_SUDO_PASSWORD_FILE",
+    U.shell_quote("HOME=" .. home),
+    U.shell_quote("XDG_CONFIG_HOME=" .. home .. "/.config"),
+    U.shell_quote("XDG_DATA_HOME=" .. home .. "/.local/share"),
+    U.shell_quote("XDG_CACHE_HOME=" .. home .. "/.cache"),
+    U.shell_quote("XDG_RUNTIME_DIR=" .. home .. "/.runtime"),
+  }
+  for _, kv in ipairs(extra or {}) do
+    pieces[#pieces + 1] = U.shell_quote(kv)
+  end
+  return table.concat(pieces, " ")
+end
+
+local function run_isolated(home, command, extra, timeout_sec)
+  local cmd = env_prefix(home, extra) .. " timeout " ..
+    tostring(timeout_sec or 20) .. " " .. command .. " 2>&1"
+  return U.run(cmd, { log = "/dev/null" })
+end
+
+local function write_stub(path, body)
+  local parent = path:match("^(.*)/[^/]+$")
+  if parent then U.mkdir(parent) end
+  assert(U.write(path, "#!/usr/bin/env lua5.4\n" .. body))
+  U.run("chmod +x " .. U.shell_quote(path), { log = "/dev/null" })
+end
+
+local function stub_body(label)
+  return table.concat({
+    "local out = os.getenv('SIGNAL_TEST_STUB_OUT')",
+    "if out and out ~= '' then",
+    "  local f = assert(io.open(out, 'a'))",
+    "  f:write(" .. string.format("%q", label) ..
+      " .. ' ' .. table.concat(arg, ' ') .. ' update=' .. tostring(os.getenv('SIGNAL_UPDATE')) .. ' yes=' .. tostring(os.getenv('SIGNAL_YES')) .. '\\n')",
+    "  f:close()",
+    "end",
+    "os.exit(0)",
+    "",
+  }, "\n")
+end
+
+local function git(args, cwd)
+  local cmd = "git" .. (cwd and (" -C " .. U.shell_quote(cwd)) or "") ..
+    " " .. args
+  local ok, _, out = U.run(cmd, { log = "/dev/null" })
+  if not ok then error("git setup failed: " .. cmd .. "\n" .. tostring(out), 0) end
+  return out
+end
+
+local function commit_file(repo, name, content, message)
+  assert(U.write(repo .. "/" .. name, content))
+  git("add -A", repo)
+  git("commit -q -m " .. U.shell_quote(message), repo)
+end
+
+local function init_repo(repo)
+  U.mkdir(repo)
+  git("init -q -b main", repo)
+  git("config user.name SignalTest", repo)
+  git("config user.email signal@example.invalid", repo)
+  git("config commit.gpgsign false", repo)
+end
+
+local function setup_repo_with_remote(tmp, behind)
+  local remote = tmp .. "/remote.git"
+  local work = tmp .. "/repo"
+  local upstream = tmp .. "/upstream"
+  git("init -q --bare " .. U.shell_quote(remote))
+  init_repo(work)
+  commit_file(work, "README.md", "initial\n", "initial")
+  git("remote add origin " .. U.shell_quote(remote), work)
+  git("push -q -u origin main", work)
+  git("symbolic-ref HEAD refs/heads/main", remote)
+  if behind then
+    git("clone -q " .. U.shell_quote(remote) .. " " .. U.shell_quote(upstream))
+    git("config user.name SignalTest", upstream)
+    git("config user.email signal@example.invalid", upstream)
+    git("config commit.gpgsign false", upstream)
+    commit_file(upstream, "updated.txt", "updated\n", "updated")
+    git("push -q origin main", upstream)
+  end
+  return remote, work
+end
+
+local function update_apply(home, repo, install_cmd, marker, timeout_sec)
+  local code = [[
+    local Update = require("signal.update")
+    local function log(line)
+      io.stdout:write(tostring(line), "\n")
+      io.stdout:flush()
+    end
+    local ok, message, needs_logout = Update.apply(log, {
+      root = os.getenv("SIGNAL_TEST_REPO"),
+      install_cmd = os.getenv("SIGNAL_TEST_INSTALL"),
+      notify = false,
+    })
+    print("RESULT", tostring(ok), tostring(message), tostring(needs_logout))
+    os.exit(ok and 0 or 1)
+  ]]
+  return run_isolated(home, "timeout " .. tostring(timeout_sec or 20) ..
+    " lua5.4 -e " .. U.shell_quote(code), {
+      "LUA_PATH=" .. lua_path(),
+      "SIGNAL_TEST_REPO=" .. repo,
+      "SIGNAL_TEST_INSTALL=" .. install_cmd,
+      "SIGNAL_TEST_STUB_OUT=" .. marker,
+    }, timeout_sec or 20)
+end
+
+tests["update apply local-only fallback uses stub installer without real update"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local remote = tmp .. "/empty.git"
+    local repo = tmp .. "/repo"
+    git("init -q --bare " .. U.shell_quote(remote))
+    init_repo(repo)
+    commit_file(repo, "README.md", "initial\n", "initial")
+    git("remote add origin " .. U.shell_quote(remote), repo)
+    local marker = tmp .. "/stub.out"
+    local stub = tmp .. "/stub-install"
+    write_stub(stub, stub_body("install"))
+
+    local ok, _, out = update_apply(tmp, repo, stub, marker)
+    if not ok then error("update fallback failed:\n" .. tostring(out), 0) end
+    H.contains(out, "RESULT\ttrue", "update apply succeeded")
+    H.contains(out, "Reinstalled from local source", "local-only message")
+    H.contains(out, "No tracked branch on remote", "empty remote fallback")
+    local recorded = U.read(marker)
+    H.ok(recorded ~= nil, "stub installer must run")
+    H.contains(recorded, "update --yes", "installer args")
+    H.contains(recorded, "update=1", "update mode env")
+    H.contains(recorded, "yes=1", "assume yes env")
+    local state = Json.decode(assert(U.read(tmp .. "/.cache/signal-de/update-state.json")))
+    H.eq(state.phase, "done", "final phase")
+    H.eq(state.local_only, true, "local-only state")
+    H.eq(state.last_result, true, "success recorded")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["update apply pulls a clean remote change and invokes stub installer"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local _, repo = setup_repo_with_remote(tmp, true)
+    local marker = tmp .. "/stub.out"
+    local stub = tmp .. "/stub-install"
+    write_stub(stub, stub_body("install"))
+
+    local ok, _, out = update_apply(tmp, repo, stub, marker)
+    if not ok then error("remote update path failed:\n" .. tostring(out), 0) end
+    H.contains(out, "RESULT\ttrue", "update apply succeeded")
+    H.contains(out, "Latest changes pulled", "pull path ran")
+    H.ok(U.exists(repo .. "/updated.txt"), "remote change was pulled")
+    H.ok(U.exists(marker), "stub installer ran")
+    local state = Json.decode(assert(U.read(tmp .. "/.cache/signal-de/update-state.json")))
+    H.eq(state.phase, "done", "final phase")
+    H.eq(state.local_only, false, "remote update state")
+    H.eq(state.behind, 0, "behind cleared")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["installer update pulls upstream only when needed and refuses dirty pulls"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local _, repo = setup_repo_with_remote(tmp, true)
+    local code = [[
+      local Update = require("signal.update")
+      local root = os.getenv("SIGNAL_TEST_REPO")
+      local ok, status, msg = Update.update_working_copy(root, function(line)
+        io.stdout:write("LOG ", tostring(line), "\n")
+      end)
+      print("PULL", tostring(ok), tostring(status), tostring(msg))
+      os.exit(ok and 0 or 1)
+    ]]
+    local function run(repo_path)
+      return run_isolated(tmp, "timeout 20 lua5.4 -e " ..
+        U.shell_quote(code), {
+          "LUA_PATH=" .. lua_path(),
+          "SIGNAL_TEST_REPO=" .. repo_path,
+        }, 20)
+    end
+    local ok1, _, out1 = run(repo)
+    if not ok1 then error("update pull failed:\n" .. tostring(out1), 0) end
+    H.contains(out1, "PULL\ttrue\tpulled", "behind working copy pulled")
+    H.contains(out1, "Pulling 1 upstream change", "pull logged")
+    H.ok(U.exists(repo .. "/updated.txt"), "upstream commit applied")
+    local ok2, _, out2 = run(repo)
+    if not ok2 then error("second update pull failed:\n" .. tostring(out2), 0) end
+    H.contains(out2, "PULL\ttrue\tcurrent", "up-to-date working copy not pulled")
+
+    U.mkdir(tmp .. "/dirty")
+    local _, dirty_repo = setup_repo_with_remote(tmp .. "/dirty", true)
+    assert(U.write(dirty_repo .. "/dirty.txt", "local edit\n"))
+    local ok3, _, out3 = run(dirty_repo)
+    H.ok(not ok3, "dirty behind checkout refuses pull")
+    H.contains(out3, "Local changes present", "dirty guard message")
+    H.ok(not U.exists(dirty_repo .. "/updated.txt"), "dirty checkout not modified")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["update apply refuses dirty checkout before invoking installer"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local _, repo = setup_repo_with_remote(tmp, true)
+    assert(U.write(repo .. "/dirty.txt", "local edit\n"))
+    local marker = tmp .. "/stub.out"
+    local stub = tmp .. "/stub-install"
+    write_stub(stub, stub_body("install"))
+
+    local ok, _, out = update_apply(tmp, repo, stub, marker)
+    H.ok(not ok, "dirty update should fail")
+    H.contains(out, "Local changes present", "dirty guard message")
+    H.ok(not U.exists(marker), "stub installer must not run")
+    local state = Json.decode(assert(U.read(tmp .. "/.cache/signal-de/update-state.json")))
+    H.eq(state.phase, "error", "error phase")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["lock, suspend and idle dry-run paths do not launch session actions"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local marker = tmp .. "/stub.out"
+    local gtklock = tmp .. "/gtklock-stub"
+    local swayidle = tmp .. "/swayidle-stub"
+    write_stub(gtklock, stub_body("gtklock"))
+    write_stub(swayidle, "os.exit(0)\n")
+    local extra = {
+      "SIGNAL_GTKLOCK_BIN=" .. gtklock,
+      "SIGNAL_SWAYIDLE_BIN=" .. swayidle,
+      "SIGNAL_TEST_STUB_OUT=" .. marker,
+    }
+
+    local ok_lock, _, out_lock = run_isolated(tmp,
+      U.shell_quote(S.ROOT .. "/bin/signal-de-lock") .. " --dry-run --no-fade",
+      extra, 20)
+    if not ok_lock then error("lock dry-run failed:\n" .. tostring(out_lock), 0) end
+    H.contains(out_lock, "--layout", "lock layout args")
+    H.contains(out_lock, "--style", "lock style args")
+    H.contains(out_lock, "--time-format", "lock time format")
+    H.contains(out_lock, "--date-format", "lock date format")
+    H.ok(not U.exists(marker), "gtklock must not launch in dry-run")
+    H.ok(not U.exists(tmp .. "/.cache/signal-de/logs/lock.log"),
+      "dry-run must not write lock log")
+
+    local ok_suspend, _, out_suspend = run_isolated(tmp,
+      U.shell_quote(S.ROOT .. "/bin/signal-de-suspend") .. " --dry-run --no-fade",
+      extra, 20)
+    if not ok_suspend then
+      error("suspend dry-run failed:\n" .. tostring(out_suspend), 0)
+    end
+    H.contains(out_suspend, "lock before suspend:", "suspend lock path")
+    H.contains(out_suspend, "suspend: systemctl --no-block suspend", "suspend command")
+    H.ok(not U.exists(marker), "suspend dry-run must not launch lock")
+    H.ok(not U.exists(tmp .. "/.cache/signal-de/logs/suspend.log"),
+      "dry-run must not write suspend log")
+
+    local ok_idle, _, out_idle = run_isolated(tmp,
+      U.shell_quote(S.ROOT .. "/bin/signal-de-idle") .. " --print", extra, 20)
+    if not ok_idle then error("idle print failed:\n" .. tostring(out_idle), 0) end
+    H.contains(out_idle, swayidle, "resolved swayidle binary")
+    H.contains(out_idle, "-w", "swayidle wait flag")
+    H.contains(out_idle, "signal-de-lock --idle", "idle lock handler")
+    H.contains(out_idle, "signal-de-suspend --idle", "idle suspend handler")
+    H.contains(out_idle, "before-sleep", "before-sleep handler")
+    H.contains(out_idle, "signal-de-lock --no-fade", "before-sleep lock handler")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["idle display dim and screen-off timers work independently"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local cfg_dir = tmp .. "/.config/signal-de"
+    U.mkdir(cfg_dir)
+    local theme = assert(U.read(S.THEME_DEFAULT))
+    theme = theme:gsub("lock_timeout=300", "lock_timeout=300")
+      :gsub("dim_timeout=0", "dim_timeout=120")
+      :gsub("dim_brightness=30", "dim_brightness=35")
+      :gsub("screen_off_timeout=0", "screen_off_timeout=600")
+      :gsub("suspend_timeout=900", "suspend_timeout=900")
+      :gsub("lock_fade_ms=2000", "lock_fade_ms=200")
+    assert(U.write(cfg_dir .. "/theme.conf", theme))
+
+    local swayidle = tmp .. "/swayidle-stub"
+    write_stub(swayidle, "os.exit(0)\n")
+    local dim_marker = tmp .. "/brightness.log"
+    local brightness = tmp .. "/brightnessctl-stub"
+    write_stub(brightness, table.concat({
+      "local f = assert(io.open(os.getenv('SCREEN_TEST_BRIGHTNESS_LOG'), 'a'))",
+      "f:write(table.concat(arg, ' ') .. '\\n')",
+      "f:close()",
+      "if arg[#arg] == 'get' then io.stdout:write('500\\n') end",
+      "os.exit(0)",
+    }, "\n") .. "\n")
+    local niri_marker = tmp .. "/niri.log"
+    local niri = tmp .. "/.local/bin/niri-sde"
+    write_stub(niri, table.concat({
+      "local f = assert(io.open(os.getenv('SCREEN_TEST_NIRI_LOG'), 'a'))",
+      "f:write(table.concat(arg, ' ') .. '\\n')",
+      "f:close()",
+      "os.exit(0)",
+    }, "\n") .. "\n")
+    local extra = {
+      "SIGNAL_SWAYIDLE_BIN=" .. swayidle,
+      "SIGNAL_BRIGHTNESSCTL_BIN=" .. brightness,
+      "SCREEN_TEST_BRIGHTNESS_LOG=" .. dim_marker,
+      "SCREEN_TEST_NIRI_LOG=" .. niri_marker,
+      "NIRI_SOCKET=test-socket",
+    }
+
+    local ok_idle, _, out_idle = run_isolated(tmp,
+      U.shell_quote(S.ROOT .. "/bin/signal-de-idle") .. " --print",
+      extra, 20)
+    if not ok_idle then error("idle print failed:\n" .. tostring(out_idle), 0) end
+    H.contains(out_idle, "signal-de-screen --dim",
+      "dim timeout is scheduled")
+    H.contains(out_idle, "signal-de-screen --off",
+      "screen-off timeout is scheduled")
+    H.contains(out_idle, "signal-de-screen --restore",
+      "display timeouts restore on activity")
+    local i_dim = out_idle:find("'timeout' '120'", 1, true)
+    local i_lock = out_idle:find("'timeout' '300'", 1, true)
+    local i_off = out_idle:find("'timeout' '600'", 1, true)
+    H.ok(i_dim and i_lock and i_off and i_dim < i_lock and i_lock < i_off,
+      "idle timeouts are sorted ascending")
+
+    local screen_bin = U.shell_quote(S.ROOT .. "/bin/signal-de-screen")
+    local ok_dim, _, out_dim = run_isolated(tmp,
+      screen_bin .. " --dim", extra, 15)
+    if not ok_dim then error("screen dim failed:\n" .. tostring(out_dim), 0) end
+    local dim_log = U.read(dim_marker) or ""
+    H.contains(dim_log, "-q -m -c backlight get", "reads current brightness")
+    H.contains(dim_log, "-q -c backlight set 35%", "applies configured dim level")
+    local dim_state = tmp .. "/.cache/signal-de/screen-dim.state"
+    H.contains(assert(U.read(dim_state)), "500", "saves original brightness")
+    os.remove(dim_marker)
+    local ok_restore, _, out_restore = run_isolated(tmp,
+      screen_bin .. " --restore", extra, 15)
+    if not ok_restore then
+      error("screen restore failed:\n" .. tostring(out_restore), 0)
+    end
+    H.contains(assert(U.read(dim_marker)), "-q -c backlight set 500",
+      "restores original brightness on activity")
+    H.ok(not U.exists(dim_state), "dim state cleared after restore")
+
+    local pending = tmp .. "/.cache/signal-de/screen-off.pending"
+    local active = tmp .. "/.cache/signal-de/screen-off.active"
+    assert(U.write(pending, "tok1\n"))
+    local ok_off, _, out_off = run_isolated(tmp,
+      screen_bin .. " --off-worker tok1", extra, 15)
+    if not ok_off then error("screen off worker failed:\n" .. tostring(out_off), 0) end
+    local niri_log = U.read(niri_marker) or ""
+    H.contains(niri_log, "signal-fade-to-black --duration-ms 200",
+      "screen-off fades using fade setting")
+    H.contains(niri_log, "power-off-monitors", "screen-off powers off monitors")
+    H.contains(niri_log, "signal-clear-fade", "screen-off clears held fade")
+    H.ok(U.exists(active), "active screen-off state recorded")
+    os.remove(niri_marker)
+    local ok_restore_off = run_isolated(tmp, screen_bin .. " --restore", extra, 15)
+    H.ok(ok_restore_off, "screen-off restore succeeds")
+    H.contains(assert(U.read(niri_marker)), "power-on-monitors",
+      "activity powers monitors back on")
+    H.ok(not U.exists(active), "active screen-off state cleared")
+
+    os.remove(niri_marker)
+    assert(U.write(pending, "tok2\n"))
+    local bg = env_prefix(tmp, extra) .. " " .. screen_bin ..
+      " --off-worker tok2 >/dev/null 2>&1 < /dev/null &"
+    U.run(bg, { log = "/dev/null" })
+    os.execute("sleep 0.06")
+    local ok_cancel = run_isolated(tmp, screen_bin .. " --restore", extra, 15)
+    H.ok(ok_cancel, "activity during fade restores screen")
+    os.execute("sleep 0.35")
+    local cancel_log = U.read(niri_marker) or ""
+    H.ok(not cancel_log:find("power-off-monitors", 1, true),
+      "canceled screen-off must not power off monitors")
+    H.contains(cancel_log, "signal-clear-fade",
+      "activity during fade clears the fade overlay")
+    H.ok(not U.exists(active), "canceled screen-off leaves no active state")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["launcher file search reads a persistent cache refreshed in the background"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    U.mkdir(tmp .. "/Signal")
+    U.mkdir(tmp .. "/.cache/signal-de")
+    U.mkdir(tmp .. "/node_modules")
+    assert(U.write(tmp .. "/Signal/README.md", "# Signal README\n"))
+    assert(U.write(tmp .. "/.cache/signal-de/README.md", "hidden noise\n"))
+    assert(U.write(tmp .. "/node_modules/README.md", "noise\n"))
+    local fixture = tmp .. "/fixture.nul"
+    assert(U.write(fixture, tmp .. "/Signal/README.md\0" ..
+      tmp .. "/.cache/signal-de/README.md\0" ..
+      tmp .. "/node_modules/README.md\0"))
+    local fd_log = tmp .. "/fd.log"
+    local fd = tmp .. "/fd-stub"
+    write_stub(fd, table.concat({
+      "local log = os.getenv('SIGNAL_FD_LOG')",
+      "if log and log ~= '' then",
+      "  local f = assert(io.open(log, 'a'))",
+      "  f:write('scan\\n'); f:close()",
+      "end",
+      "local f = assert(io.open(os.getenv('SIGNAL_FD_FIXTURE'), 'rb'))",
+      "io.write(f:read('*a')); f:close()",
+    }, "\n") .. "\n")
+    local code = [[
+      local FI = require("signal.file_index")
+      local U = require("signal.util")
+      local ok, count = FI.refresh()
+      print("REFRESH", tostring(ok), tostring(count))
+      os.remove(os.getenv("SIGNAL_FD_LOG"))
+      local O = require("cli.overview")
+      local group = O.build_groups("files")[1]
+      local items = group.fetch("Signal README")
+      local found, hidden = false, false
+      for _, item in ipairs(items) do
+        local path = item.action and item.action.path or ""
+        if path:find("/Signal/README.md", 1, true) then found = true end
+        if path:find("/.cache/", 1, true) or path:find("/node_modules/", 1, true) then
+          hidden = true
+        end
+      end
+      print("FOUND", tostring(found), "HIDDEN", tostring(hidden))
+      local spawned = {}
+      U.spawn_detached = function(cmd) spawned[#spawned + 1] = cmd end
+      local fresh = FI.ensure_async()
+      assert(U.write(FI.PID, (U.read("/proc/self/stat"):match("^(%d+)")) .. "\n"))
+      local locked = FI.ensure_async({ max_age = -1 })
+      os.remove(FI.PID)
+      local stale = FI.ensure_async({ max_age = -1 })
+      print("ASYNC", tostring(fresh), tostring(locked), tostring(stale),
+        tostring(#spawned), tostring((spawned[1] or ""):find("--refresh", 1, true) ~= nil))
+    ]]
+    local env = env_prefix(tmp, {
+      "LUA_PATH=" .. lua_path(),
+      "SIGNAL_FD_BIN=" .. fd,
+      "SIGNAL_FD_FIXTURE=" .. fixture,
+      "SIGNAL_FD_LOG=" .. fd_log,
+    })
+    local ok, _, out = U.run(env .. " timeout 20 lua5.4 -e " ..
+      U.shell_quote(code), { log = "/dev/null" })
+    if not ok then
+      error("launcher file search test failed:\n" .. tostring(out), 0)
+    end
+    H.contains(out, "REFRESH\ttrue\t1", "visible index built")
+    H.contains(out, "FOUND\ttrue\tHIDDEN\tfalse", "visible README.md found, hidden excluded")
+    H.contains(out, "ASYNC\tfalse\tfalse\ttrue\t1\ttrue",
+      "background refresh skips fresh/locked caches and spawns when stale")
+    H.ok(not U.exists(fd_log), "fetch reads persistent cache without scanning")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["launcher file search exposes partial cache entries while indexing"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    U.mkdir(tmp .. "/Signal")
+    assert(U.write(tmp .. "/Signal/Partial.md", "one\n"))
+    assert(U.write(tmp .. "/Signal/Incomplete.md", "two\n"))
+    local code = [[
+      local S = require("signal")
+      local U = require("signal.util")
+      local FI = require("signal.file_index")
+      U.mkdir(S.CACHE)
+      local fixture = S.HOME .. "/Signal/Partial.md\n" ..
+        S.HOME .. "/.cache/Partial.md\n" ..
+        S.HOME .. "/Signal/Incomplete"
+      assert(U.write(FI.PARTIAL, fixture))
+      local O = require("cli.overview")
+      local group = O.build_groups("files")[1]
+      local function has(query, needle)
+        for _, item in ipairs(group.fetch(query)) do
+          local path = item.action and item.action.path or ""
+          if path == needle then return true end
+        end
+        return false
+      end
+      local first = has("Partial", S.HOME .. "/Signal/Partial.md")
+      local hidden = has("Partial", S.HOME .. "/.cache/Partial.md")
+      local before = has("Incomplete", S.HOME .. "/Signal/Incomplete.md")
+      local f = assert(io.open(FI.PARTIAL, "ab"))
+      f:write(".md\n")
+      f:close()
+      local after = has("Incomplete", S.HOME .. "/Signal/Incomplete.md")
+      print("PARTIAL", tostring(first), tostring(hidden), tostring(before), tostring(after))
+    ]]
+    local env = env_prefix(tmp, { "LUA_PATH=" .. lua_path() })
+    local ok, _, out = U.run(env .. " timeout 20 lua5.4 -e " ..
+      U.shell_quote(code), { log = "/dev/null" })
+    if not ok then
+      error("launcher partial cache test failed:\n" .. tostring(out), 0)
+    end
+    H.contains(out, "PARTIAL\ttrue\tfalse\tfalse\ttrue",
+      "partial complete records are readable while trailing data is ignored")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["launcher debounces only file search and keeps overlay handoffs alive"] = function()
+  local gui = assert(U.read(S.ROOT .. "/lib/overview/gui.lua"))
+  H.contains(gui, 'local is_files = group.id == "files"',
+    "only the files group is cached/deferred")
+  H.contains(gui, "if is_files and use_cached_files then",
+    "non-file groups always fetch immediately")
+  H.contains(gui, "GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, function()",
+    "file search uses a short debounce")
+  H.contains(gui, "refresh_matches(true)", "non-file filters update immediately")
+  H.contains(gui, "refresh_matches(false)", "files refresh after the debounce")
+  local overview = assert(U.read(S.ROOT .. "/lib/cli/overview.lua"))
+  H.contains(overview, 'local owned = UI.release("overview")',
+    "overlay knows whether it still owns the launcher slot")
+  H.contains(overview, "if owned and query_file then os.remove(query_file) end",
+    "a superseded overlay keeps the newer query buffer")
+  H.contains(overview, "if owned then close_overview() end",
+    "a superseded overlay does not close the compositor overview")
+  local patch = assert(U.read(S.ROOT ..
+    "/patches/niri-26.04-opacity-fade.patch"))
+  H.contains(patch, "+        should_spawn = (stale || !had_file)",
+    "Niri does not spawn duplicate launchers while the query file exists")
+end
+
+tests["notification decisions handle calendar, battery and filesystem thresholds"] = function()
+  local N = require("signal.notifications")
+  local now = 1760000000
+  local timed = {
+    start = now + 600, summary = "Standup", uid = "ev1", account_id = "a",
+  }
+  local all_day_start = os.time({ year = 2026, month = 4, day = 10,
+    hour = 0, min = 0, sec = 0 })
+  local all_day = {
+    start = all_day_start, all_day = true, summary = "Trip", uid = "ev2",
+    account_id = "a",
+  }
+  H.eq(N.calendar_trigger(timed, 900), now - 300, "timed trigger uses lead")
+  local due = N.due_calendar_events({ timed, all_day }, now, 900, {})
+  H.eq(#due, 1, "only the event inside its reminder window is due")
+  H.eq(due[1].event.summary, "Standup", "due event identified")
+  H.eq(#N.due_calendar_events({ timed }, now, 300, {}), 0,
+    "event before lead window is not due")
+  H.eq(#N.due_calendar_events({ timed }, now + 700, 900, {}), 0,
+    "started events are not notified")
+  local notified = { [N.event_key(timed)] = now }
+  H.eq(#N.due_calendar_events({ timed }, now, 900, notified), 0,
+    "already-notified occurrence is suppressed")
+  local day_before_noon = all_day_start - 12 * 3600
+  H.eq(#N.due_calendar_events({ all_day }, day_before_noon, 900, {}), 1,
+    "all-day event reminds the day before at 09:00")
+  H.eq(#N.due_calendar_events({ all_day }, all_day_start - 16 * 3600, 900, {}), 0,
+    "all-day reminder waits until 09:00")
+  local ev_msg = N.format_calendar_event(timed, { time_format = "24h",
+    date_format = "month_day" })
+  H.eq(ev_msg, "Standup", "event notification title")
+
+  local notify, flag, body =
+    N.battery_decision({ discharging = true, capacity = 19 }, 20, false)
+  H.ok(notify and flag, "low discharging battery notifies once")
+  H.contains(body, "19% remaining", "battery body has percent")
+  notify, flag = N.battery_decision({ discharging = true, capacity = 18 }, 20, true)
+  H.ok(not notify and flag, "low battery stays latched")
+  notify, flag = N.battery_decision({ charging = true, capacity = 19 }, 20, true)
+  H.ok(not notify and not flag, "charging re-arms low battery alert")
+  notify, flag = N.battery_decision({ discharging = true, capacity = 25 }, 20, true)
+  H.ok(not notify and not flag, "recovery above threshold plus hysteresis re-arms")
+  notify, flag = N.battery_decision({ discharging = true, capacity = 21 }, 20, false)
+  H.ok(not notify and not flag, "above-threshold battery is quiet")
+  notify, flag, body = N.battery_full_decision(
+    { charging = true, capacity = 100, plugged = true }, false)
+  H.ok(notify and flag, "full charging battery notifies once")
+  H.contains(body, "fully charged", "full battery body")
+  notify, flag = N.battery_full_decision(
+    { charging = true, capacity = 100, plugged = true }, true)
+  H.ok(not notify and flag, "full battery stays latched")
+  notify, flag = N.battery_full_decision(
+    { discharging = true, capacity = 99, plugged = false }, true)
+  H.ok(not notify and not flag, "unplugging re-arms full battery alert")
+
+  local mem = N.parse_meminfo(table.concat({
+    "MemTotal:       16000000 kB",
+    "MemFree:         1000000 kB",
+    "MemAvailable:    4000000 kB",
+    "SwapTotal:       2000000 kB",
+    "SwapFree:        1500000 kB",
+  }, "\n"))
+  H.eq(mem.total_kb, 16000000, "meminfo total")
+  H.eq(mem.available_kb, 4000000, "meminfo uses MemAvailable")
+  H.ok(math.abs(mem.used_percent - 75) < 0.01, "memory used percent")
+  H.ok(math.abs(mem.swap_used_percent - 25) < 0.01, "swap used percent")
+  local s_notify, s_flag, s_since =
+    N.sustained_decision(92, 90, false, nil, now, 60, 5)
+  H.ok(not s_notify and not s_flag and s_since == now,
+    "sustained alert starts its timer")
+  s_notify, s_flag = N.sustained_decision(92, 90, false, now, now + 59, 60, 5)
+  H.ok(not s_notify and not s_flag, "sustained alert waits for duration")
+  s_notify, s_flag = N.sustained_decision(92, 90, false, now, now + 60, 60, 5)
+  H.ok(s_notify and s_flag, "sustained alert fires after duration")
+  s_notify, s_flag, s_since =
+    N.sustained_decision(92, 90, false, now, now + 10, 60, 5)
+  H.ok(not s_notify and s_since == now, "timer persists while above threshold")
+  s_notify, s_flag, s_since =
+    N.sustained_decision(84, 90, true, now, now + 70, 60, 5)
+  H.ok(not s_notify and not s_flag and s_since == nil,
+    "hysteresis re-arms sustained alert")
+  s_notify, s_flag, s_since =
+    N.sustained_decision(88, 90, false, now, now + 70, 60, 5)
+  H.ok(not s_notify and not s_flag and s_since == nil,
+    "dropping below threshold resets pending timer")
+
+  local fs = N.parse_filesystems(table.concat({
+    "Filesystem Type 1-blocks Used Available Capacity Mounted on",
+    "/dev/sda2 ext4 1000 920 80 92% /",
+    "/dev/sda3 ext4 1000 500 500 50% /home",
+    "tmpfs tmpfs 1000 999 1 99% /run",
+    "squashfs squashfs 1000 999 1 99% /snap/app/1",
+  }, "\n"))
+  H.eq(#fs, 2, "pseudo/read-only mounts are ignored")
+  notify, flag, body = N.filesystem_decision(fs[1], 90, false)
+  H.ok(notify and flag, "full filesystem notifies")
+  H.contains(body, "/ is 92% full", "filesystem body names mount and percent")
+  notify, flag = N.filesystem_decision(fs[1], 90, true)
+  H.ok(not notify and flag, "full filesystem stays latched")
+  notify, flag = N.filesystem_decision({ mountpoint = "/", percent = 84 }, 90, true)
+  H.ok(not notify and not flag, "filesystem recovery re-arms with hysteresis")
+  notify, flag = N.filesystem_decision(fs[2], 90, false)
+  H.ok(not notify and not flag, "space below threshold stays quiet")
+
+  local inodes = N.parse_inodes(table.concat({
+    "Filesystem Type Inodes IUsed IFree IUse% Mounted on",
+    "/dev/sda2 ext4 1000 920 80 92% /",
+    "/dev/sda3 ext4 1000 500 500 50% /home",
+    "/dev/sda1 vfat 0 0 0 - /boot/efi",
+    "tmpfs tmpfs 1000 999 1 99% /run",
+  }, "\n"))
+  H.eq(inodes["/"].inode_percent, 92, "inode usage parsed")
+  H.eq(inodes["/boot/efi"], nil, "filesystems without inodes are skipped")
+  H.eq(inodes["/run"], nil, "tmpfs inode usage ignored")
+  notify, flag, body = N.inode_decision({ mountpoint = "/", inode_percent = 92,
+    inodes_avail = 80 }, 90, false)
+  H.ok(notify and flag, "inode exhaustion notifies")
+  H.contains(body, "/ is 92% inodes used", "inode body names mount and percent")
+  notify, flag = N.inode_decision({ mountpoint = "/", inode_percent = 84 }, 90, true)
+  H.ok(not notify and not flag, "inode alert re-arms with hysteresis")
+end
+
+tests["auto appearance uses perceptual lightness, not WCAG luminance"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    -- A bright saturated image has low WCAG relative luminance (the old rule
+    -- made it dark) but a high median HSL lightness -> auto should be light.
+    local light_img = tmp .. "/light.png"
+    local dark_img = tmp .. "/dark.png"
+    local mid_img = tmp .. "/mid.png"
+    assert(U.run("convert -size 64x36 xc:'#7fd3ff' " .. U.shell_quote(light_img)),
+      "create light fixture")
+    assert(U.run("convert -size 64x36 xc:'#101318' " .. U.shell_quote(dark_img)),
+      "create dark fixture")
+    assert(U.run("convert -size 64x36 xc:'#808080' " .. U.shell_quote(mid_img)),
+      "create mid fixture")
+    local code = [[
+      local Auto = require("signal.autotheme")
+      local function auto(path)
+        local pal = assert(Auto.derive(path, "auto"))
+        return pal.appearance, pal.meta.wallpaper_is_dark, pal.meta.median_l
+      end
+      local a1, d1, m1 = auto(os.getenv("TEST_LIGHT"))
+      local a2, d2, m2 = auto(os.getenv("TEST_DARK"))
+      local a3, d3, m3 = auto(os.getenv("TEST_MID"))
+      print(string.format("LIGHT %s %.3f", a1, m1))
+      print(string.format("DARK %s %.3f", a2, m2))
+      print(string.format("MID %s %.3f", a3, m3))
+    ]]
+    local ok, _, out = run_isolated(tmp, "timeout 20 lua5.4 -e " ..
+      U.shell_quote(code), {
+        "LUA_PATH=" .. lua_path(),
+        "TEST_LIGHT=" .. light_img,
+        "TEST_DARK=" .. dark_img,
+        "TEST_MID=" .. mid_img,
+      }, 25)
+    if not ok then
+      error("auto appearance test failed:\n" .. tostring(out), 0)
+    end
+    H.contains(out, "LIGHT light", "bright saturated wallpaper resolves light")
+    H.contains(out, "DARK dark", "dark wallpaper resolves dark")
+    H.contains(out, "MID light", "neutral grey wallpaper resolves light")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["login glass strip uses 20% appearance-matched scrim"] = function()
+  local LoginBg = assert(U.read(S.ROOT .. "/lib/signal/login_bg.lua"))
+  H.contains(LoginBg, "-evaluate multiply 0.75",
+    "glass disc uses a 75% scrim")
+  H.contains(LoginBg, "-blur 0x4 -modulate 100,82,100",
+    "glass disc uses a 15% blur radius")
+  H.contains(LoginBg, "circle ",
+    "glass area is a centered disc")
+  H.contains(LoginBg, "login-glass10-",
+    "login background cache version bumped for the smaller disc")
+  H.contains(LoginBg, "* 0.495 + 0.5",
+    "glass disc is 75% of its former diameter")
+end
+
+tests["login and lock clock, date, and body geometry stay identical"] = function()
+  local regreet_css = assert(U.read(S.ROOT .. "/config/greetd/regreet.css.tmpl"))
+  local lock_css = assert(U.read(S.ROOT .. "/config/gtklock/style.css.tmpl"))
+  local regreet_toml = assert(U.read(S.ROOT .. "/config/greetd/regreet.toml.tmpl"))
+  local lock_ui = assert(U.read(S.ROOT .. "/config/gtklock/layout.ui.tmpl"))
+  -- Clock and date typography must match between the GTK4 greeter and the
+  -- GTK3 locker, plus the space between date and form and between form rows.
+  for _, needle in ipairs({ "font-size: 132px", "font-size: 32px", "margin-top: 4px",
+                            "letter-spacing: -1px" }) do
+    H.contains(regreet_css, needle, "greeter CSS has " .. needle)
+    H.contains(lock_css, needle, "lock CSS has " .. needle)
+  end
+  H.contains(regreet_css, "margin-bottom: 40px",
+    "greeter clock-to-form gap is 40px")
+  H.contains(regreet_toml, 'format = "{{clock_time_pattern}}"',
+    "greeter clock uses shared time pattern")
+  H.contains(regreet_toml, 'date_format = "{{clock_date_long}}"',
+    "greeter date uses shared long date pattern")
+  H.contains(lock_ui, '<property name="spacing">14</property>',
+    "lock body rows use the greeter's 14px spacing")
+  H.contains(lock_ui, '<property name="margin-bottom">40</property>',
+    "lock clock-to-form gap matches the greeter")
+  -- The status labels must sit on the unlock-button row so empty labels add
+  -- no height; otherwise the centered clock/date sit ~16px higher on the lock.
+  local pos_status = assert(lock_ui:find('id="status-row"', 1, true))
+  local pos_warn = assert(lock_ui:find('id="warning-label"', 1, true))
+  local pos_err = assert(lock_ui:find('id="error-label"', 1, true))
+  local pos_unlock = assert(lock_ui:find('id="unlock-button"', 1, true))
+  H.ok(pos_status < pos_warn and pos_warn < pos_err and pos_err < pos_unlock,
+    "warning/error labels and unlock button share the status row")
+  H.eq(select(2, lock_ui:gsub('id="status%-row"', "")), 1,
+    "only one status row exists in the lock layout")
+  -- The greeter runs its own Niri compositor, so it must receive the same
+  -- per-output scale/mode as the session or login renders at a different
+  -- logical resolution than the lock screen on scaled displays.
+  local greeter_niri = assert(U.read(S.ROOT .. "/config/greetd/niri.kdl.tmpl"))
+  H.contains(greeter_niri, "{{greeter_outputs_kdl}}",
+    "greeter Niri config embeds session output blocks")
+  local Display = require("signal.display")
+  local saved_outputs = Display.outputs
+  Display.outputs = function()
+    return { { name = "DP-1", key = "Test Monitor 123",
+               modes = { { width = 3840, height = 2160 } }, current_mode = 0 } }
+  end
+  local ok_blocks, blocks = pcall(Display.render_blocks,
+    { display_outputs = "{}", default_scale = "auto" })
+  Display.outputs = saved_outputs
+  H.ok(ok_blocks, "render_blocks succeeds: " .. tostring(blocks))
+  H.contains(blocks, 'output "Test Monitor 123"', "output block emitted")
+  H.contains(blocks, "scale 1.25", "4K auto scale matches the session scale")
+  local ok_tpl, tpl_err = pcall(function()
+    local U2 = require("signal.util")
+    local rendered = U2.render(greeter_niri .. "\n", {
+      bg = "#000000", login_icon_data_dir = "/tmp",
+      greeter_outputs_kdl = assert(blocks),
+    })
+    H.contains(rendered, "output ", "rendered greeter config has output block")
+    H.not_contains(rendered, "{{", "no unresolved placeholders in greeter config")
+  end)
+  Display.outputs = saved_outputs
+  H.ok(ok_tpl, "greeter niri template renders with output blocks: " ..
+    tostring(tpl_err))
+  -- 1080p gets auto scale 1, so no scale line is emitted (Niri default).
+  Display.outputs = function()
+    return { { name = "DP-1", key = "Small", modes = { { width = 1920, height = 1080 } },
+               current_mode = 0 } }
+  end
+  local hd_blocks = Display.render_blocks({ display_outputs = "{}", default_scale = "auto" })
+  Display.outputs = saved_outputs
+  H.eq(hd_blocks, nil, "auto scale 1 needs no output block")
+end
+
+tests["notification repeat policies, build drift and DND suppression work"] = function()
+  local N = require("signal.notifications")
+  local BuildInfo = require("signal.build_info")
+  local upstream_only = BuildInfo.evaluate({
+    installed_head = "aaaaaaa111", upstream_head = "bbbbbbb222",
+    upstream_ref = "origin/main", upstream_ahead = 2,
+  })
+  H.ok(not upstream_only.stale,
+    "upstream commits alone belong to the update notice, not build drift")
+  local local_drift = BuildInfo.evaluate({
+    installed_head = "aaaaaaa111", local_head = "ccccccc333",
+    local_ahead = 1,
+  })
+  H.ok(local_drift.stale, "local checkout divergence detected")
+  H.contains(table.concat(local_drift.reasons, " "),
+    "local checkout has 1 commit since the installed build",
+    "local commit drift reason")
+  H.ok(not BuildInfo.evaluate({
+    installed_head = "same", local_head = "same", local_ahead = 0,
+  }).stale, "matching local build is current")
+  local patch_drift = BuildInfo.evaluate({
+    installed_head = "same", local_head = "same", local_ahead = 0,
+    niri_matches = false,
+  })
+  H.ok(patch_drift.stale, "patched-Niri binary drift detected")
+  H.contains(table.concat(patch_drift.reasons, " "), "Niri patch changed",
+    "Niri patch drift reason")
+  H.ok(not BuildInfo.evaluate({
+    installed_head = "same", local_head = "same", local_ahead = 0,
+    niri_matches = true,
+  }).stale, "matching Niri patch is current")
+
+  local settings = N.settings({})
+  local build_state = {}
+  local sent_count = 0
+  local function send()
+    sent_count = sent_count + 1
+    return true
+  end
+  local stale_build = { stale = true, reasons = { "checkout changed" } }
+  H.ok(N.check_build(100, settings, build_state, {
+    build_info = stale_build, send = send, session = "session-a",
+  }), "stale build notifies")
+  H.ok(not N.check_build(101, settings, build_state, {
+    build_info = stale_build, send = send, session = "session-a",
+  }), "stale build stays quiet in the same login session")
+  H.ok(N.check_build(102, settings, build_state, {
+    build_info = stale_build, send = send, session = "session-b",
+  }), "stale build re-notifies next login")
+  H.ok(not N.check_build(103, settings, build_state, {
+    build_info = { stale = false }, send = send, session = "session-b",
+  }), "fresh build clears session latch")
+  H.eq(build_state.build_notified_session, nil, "build latch cleared")
+
+  local fs_state = {}
+  local fs_list = { {
+    mountpoint = "/", percent = 95, avail = 1000, inode_percent = 50,
+  } }
+  local t = 1000
+  H.eq(N.check_filesystem(t, settings, fs_state, {
+    filesystems = fs_list, send = send,
+  }), 1, "persistent disk alert initially notifies")
+  H.eq(N.check_filesystem(t + 10, settings, fs_state, {
+    filesystems = fs_list, send = send,
+  }), 0, "persistent disk alert stays quiet immediately")
+  H.eq(N.check_filesystem(t + N.REPEAT_SECONDS.filesystem + 1, settings,
+    fs_state, { filesystems = fs_list, send = send }), 1,
+    "persistent disk alert reappears after cooldown")
+
+  local mem_state = {}
+  local memory = {
+    used_percent = 95, total_kb = 1000, available_kb = 50, used_kb = 950,
+    swap_total_kb = 0, swap_used_percent = 0,
+  }
+  H.ok(not N.check_memory(t, settings, mem_state, {
+    memory = memory, send = send,
+  }), "memory alert waits for sustain window")
+  H.ok(N.check_memory(t + 60, settings, mem_state, {
+    memory = memory, send = send,
+  }), "memory alert fires after sustain window")
+  H.ok(not N.check_memory(t + 100, settings, mem_state, {
+    memory = memory, send = send,
+  }), "memory alert stays quiet immediately")
+  H.ok(N.check_memory(t + 60 + N.REPEAT_SECONDS.memory + 1, settings,
+    mem_state, { memory = memory, send = send }),
+    "memory alert reappears after cooldown")
+
+  local batt_state = {}
+  local low_battery = { discharging = true, capacity = 19, plugged = false }
+  H.ok(N.check_battery(t, settings, batt_state, {
+    summary = low_battery, send = send,
+  }), "low battery starts alert")
+  H.ok(not N.check_battery(t + 10, settings, batt_state, {
+    summary = low_battery, send = send,
+  }), "low battery stays quiet immediately")
+  H.ok(N.check_battery(t + N.REPEAT_SECONDS.battery_low + 1, settings,
+    batt_state, { summary = low_battery, send = send }),
+    "low battery reappears after cooldown")
+
+  local dnd_state = {}
+  local dnd_sends = 0
+  local original_dnd = N.dnd_enabled
+  N.dnd_enabled = function() return true end
+  local ok_tick = pcall(function()
+    local before = sent_count
+    N.tick(t, {
+      raw = {},
+      state = dnd_state,
+      events = {},
+      summary = low_battery,
+      filesystems = fs_list,
+      memory = memory,
+      sensors = { { name = "cpu", temp_c = 99 } },
+      update_state = { available = true, remote_head = "abc" },
+      build_info = stale_build,
+      send = function() dnd_sends = dnd_sends + 1; return true end,
+    })
+    H.eq(dnd_sends, 0, "DND suppresses every notification")
+    H.eq(sent_count, before, "other senders untouched")
+  end)
+  N.dnd_enabled = original_dnd
+  if not ok_tick then error("DND test failed", 0) end
+  H.eq(next(dnd_state), nil, "DND does not advance notification latches")
+end
+
+tests["notifications daemon check sends once and persists dedupe state"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local config = tmp .. "/.config/signal-de"
+    U.mkdir(config)
+    local now = os.time()
+    local start = now + 600
+    local ics_path = tmp .. "/calendar.ics"
+    assert(U.write(ics_path, table.concat({
+      "BEGIN:VCALENDAR",
+      "BEGIN:VEVENT",
+      "UID:local-event-1",
+      "SUMMARY:Team sync",
+      "DTSTART:" .. os.date("%Y%m%dT%H%M%S", start),
+      "DTEND:" .. os.date("%Y%m%dT%H%M%S", start + 1800),
+      "END:VEVENT",
+      "END:VCALENDAR",
+      "",
+    }, "\n")))
+    assert(U.write(config .. "/accounts.json", Json.encode({
+      accounts = { {
+        id = "local", name = "Local", calendar_type = "local",
+        calendar_url = "file://" .. ics_path,
+      } },
+    }) .. "\n"))
+
+    local batt = tmp .. "/battery"
+    U.mkdir(batt .. "/BAT0")
+    assert(U.write(batt .. "/BAT0/type", "Battery\n"))
+    assert(U.write(batt .. "/BAT0/capacity", "19\n"))
+    assert(U.write(batt .. "/BAT0/status", "Discharging\n"))
+
+    local meminfo = tmp .. "/meminfo"
+    assert(U.write(meminfo, table.concat({
+      "MemTotal:        1000000 kB",
+      "MemFree:           10000 kB",
+      "MemAvailable:      50000 kB",
+      "SwapTotal:        100000 kB",
+      "SwapFree:          50000 kB",
+    }, "\n") .. "\n"))
+
+    local thermal = tmp .. "/thermal"
+    U.mkdir(thermal .. "/hwmon/hwmon0")
+    U.mkdir(thermal .. "/thermal")
+    assert(U.write(thermal .. "/hwmon/hwmon0/name", "k10temp\n"))
+    assert(U.write(thermal .. "/hwmon/hwmon0/temp1_input", "95000\n"))
+
+    local reboot_required = tmp .. "/reboot-required"
+    assert(U.write(reboot_required, "*** System restart required ***\n"))
+    U.mkdir(tmp .. "/.cache/signal-de")
+    assert(U.write(tmp .. "/.cache/signal-de/update-state.json",
+      Json.encode({
+        phase = "idle", available = true, remote_head = "abc123",
+        message = "2 updates available", checked_at = now,
+      }) .. "\n"))
+    local ok_head, _, head_out = U.run(
+      "git -C " .. U.shell_quote(S.ROOT) .. " rev-parse HEAD 2>/dev/null",
+      { log = "/dev/null" })
+    assert(ok_head, "git fixture required")
+    assert(U.write(tmp .. "/.cache/signal-de/installed-build.json",
+      Json.encode({ head = U.trim(head_out) }) .. "\n"))
+    assert(U.write(tmp .. "/.cache/signal-de/notifications-state.json",
+      Json.encode({
+        calendar_notified = {}, filesystem_notified = {}, inode_notified = {},
+        memory_high_since = now - 120, thermal_high_since = now - 120,
+      }) .. "\n"))
+
+    local stub_dir = tmp .. "/stub"
+    U.mkdir(stub_dir)
+    local notify_log = tmp .. "/notify.log"
+    write_stub(stub_dir .. "/notify-send", table.concat({
+      "local f = assert(io.open(os.getenv('SIGNAL_NOTIFY_LOG'), 'a'))",
+      "f:write(table.concat(arg, ' ') .. '\\n'); f:close()",
+      "os.exit(0)",
+    }, "\n") .. "\n")
+    local df = tmp .. "/df-stub"
+    write_stub(df, table.concat({
+      "local inodes = false",
+      "for _, a in ipairs(arg) do if a == '-i' then inodes = true end end",
+      "if inodes then",
+      "  print('Filesystem Type Inodes IUsed IFree IUse% Mounted on')",
+      "  print('/dev/sda2 ext4 1000 950 50 95% /home')",
+      "  print('/dev/sda1 vfat 0 0 0 - /boot/efi')",
+      "  print('tmpfs tmpfs 1000 999 1 99% /run')",
+      "else",
+      "  print('Filesystem Type 1-blocks Used Available Capacity Mounted on')",
+      "  print('/dev/sda2 ext4 100000000000 95000000000 5000000000 95% /home')",
+      "  print('/dev/sda1 vfat 1000000000 960000000 40000000 96% /boot/efi')",
+      "  print('tmpfs tmpfs 100000000000 99000000000 1000000000 99% /run')",
+      "end",
+    }, "\n") .. "\n")
+    local env = env_prefix(tmp, {
+      "LUA_PATH=" .. lua_path(),
+      "SIGNAL_BATTERY_ROOT=" .. batt,
+      "SIGNAL_MEMINFO_PATH=" .. meminfo,
+      "SIGNAL_THERMAL_ROOT=" .. thermal,
+      "SIGNAL_REBOOT_REQUIRED=" .. reboot_required,
+      "SIGNAL_DF_BIN=" .. df,
+      "SIGNAL_NOTIFY_LOG=" .. notify_log,
+      "SIGNAL_NOTIFICATIONS_IGNORE_DND=1",
+      "PATH=" .. stub_dir .. ":" .. (os.getenv("PATH") or "/usr/bin:/bin"),
+    })
+    local bin = U.shell_quote(S.ROOT .. "/bin/signal-de-notifications")
+    local ok1, _, out1 = U.run(env .. " timeout 20 " .. bin .. " --check",
+      { log = "/dev/null" })
+    if not ok1 then
+      error("notification check failed:\n" .. tostring(out1), 0)
+    end
+    H.contains(out1, "calendar notifications: 1", "calendar reminder sent")
+    H.contains(out1, "battery notification: true", "battery alert sent")
+    H.contains(out1, "filesystem notifications: 3",
+      "space and inode alerts sent for real mounts")
+    H.contains(out1, "memory notification: true", "memory alert sent")
+    H.contains(out1, "thermal notification: true", "thermal alert sent")
+    H.contains(out1, "update notification: true", "update alert sent")
+    H.contains(out1, "restart notification: true", "restart alert sent")
+    H.contains(out1, "build notification: false", "fresh build fixture quiet")
+    local log1 = assert(U.read(notify_log))
+    H.contains(log1, "Team sync", "event title sent")
+    H.contains(log1, "Battery low", "battery alert title sent")
+    H.contains(log1, "19% remaining", "battery percentage sent")
+    H.contains(log1, "/home is 95% full", "home disk alert sent")
+    H.contains(log1, "/boot/efi is 96% full", "efi disk alert sent")
+    H.contains(log1, "/home is 95% inodes used", "home inode alert sent")
+    H.contains(log1, "High memory usage", "memory alert title sent")
+    H.contains(log1, "95% used", "memory percentage sent")
+    H.contains(log1, "High CPU temperature", "thermal alert title sent")
+    H.contains(log1, "95°C on k10temp", "thermal sensor reading sent")
+    H.contains(log1, "Signal update available", "update alert title sent")
+    H.contains(log1, "2 updates available", "update details sent")
+    H.contains(log1, "Restart required", "restart alert title sent")
+    H.not_contains(log1, "/run is 99% full", "tmpfs mount ignored")
+    local lines1 = 0
+    for _ in log1:gmatch("[^\n]+") do lines1 = lines1 + 1 end
+    H.eq(lines1, 9, "one notification per alert type/mount")
+
+    local ok2, _, out2 = U.run(env .. " timeout 20 " .. bin .. " --check",
+      { log = "/dev/null" })
+    if not ok2 then
+      error("second notification check failed:\n" .. tostring(out2), 0)
+    end
+    H.contains(out2, "calendar notifications: 0", "calendar deduped")
+    H.contains(out2, "battery notification: false", "battery deduped")
+    H.contains(out2, "filesystem notifications: 0", "filesystems deduped")
+    H.contains(out2, "memory notification: false", "memory deduped")
+    H.contains(out2, "thermal notification: false", "thermal deduped")
+    H.contains(out2, "update notification: false", "update deduped")
+    H.contains(out2, "restart notification: false", "restart deduped")
+    H.contains(out2, "build notification: false", "build quiet")
+    local log2 = assert(U.read(notify_log))
+    local lines2 = 0
+    for _ in log2:gmatch("[^\n]+") do lines2 = lines2 + 1 end
+    H.eq(lines2, lines1, "second check sends no duplicates")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["wallpaper library copies hashed files and never scans its directory"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local src = S.ROOT .. "/assets/screenshots/hero-desktop.webp"
+    assert(U.exists(src), "fixture screenshot missing")
+    local code = [[
+      local S = require("signal")
+      local U = require("signal.util")
+      local T = require("signal.theme")
+      local WP = require("signal.wallpapers")
+      WP.spawn_prepare_path = function() end
+      local src = os.getenv("TEST_WP_SRC")
+      local ok, dest = WP.add(src)
+      assert(ok, tostring(dest))
+      assert(dest ~= src, "add must copy the file")
+      assert(dest:sub(1, #WP.DIR + 1) == WP.DIR .. "/", "copy lives in hidden library")
+      assert(U.exists(dest), "copied file exists")
+      local ok2, dest2 = WP.add(src)
+      assert(ok2 and dest2 == dest, "same source reuses hash-named copy")
+      local list = WP.list("")
+      assert(#list == 1 and list[1] == dest, "manifest lists one copy")
+      local stray = WP.DIR .. "/stray.png"
+      assert(U.write(stray, "not listed"))
+      list = WP.list("")
+      assert(#list == 1, "unlisted directory files are not scanned")
+      local spec = {
+        card_px_w = 100, card_px_h = 50, screen_px_w = 400,
+        mode = "fill", bg = "#112233",
+      }
+      assert(not WP.card_thumbnails_ready(dest, spec),
+        "card variants start missing")
+      for _, factor in ipairs(WP.CARD_MIP_FACTORS) do
+        local p = assert(WP.card_thumbnail_path(dest, spec, factor))
+        assert(U.write(p, "x"), "seed card variant")
+      end
+      assert(WP.card_thumbnails_ready(dest, spec),
+        "all selector card variants detected")
+      assert(WP.remove(dest), "remove succeeds")
+      assert(not U.exists(dest), "removed file deleted")
+      assert(#WP.list("") == 0, "manifest emptied")
+      assert(not WP.remove(dest), "removing missing entry fails")
+      print("LIBRARY_OK")
+    ]]
+    local env = env_prefix(tmp, {
+      "LUA_PATH=" .. lua_path(),
+      "TEST_WP_SRC=" .. src,
+    })
+    local ok, _, out = U.run(env .. " timeout 20 lua5.4 -e " ..
+      U.shell_quote(code), { log = "/dev/null" })
+    if not ok then error("wallpaper library test failed:\n" .. tostring(out), 0) end
+    H.contains(out, "LIBRARY_OK", "library copy/list/remove contract")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["cache cleanup removes orphaned wallpaper, theme, icon, and login caches"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local asset1 = S.ROOT .. "/assets/screenshots/hero-desktop.webp"
+    local asset2 = S.ROOT .. "/assets/screenshots/launcher-search.webp"
+    local code = [[
+      local S = require("signal")
+      local U = require("signal.util")
+      local T = require("signal.theme")
+      local WP = require("signal.wallpapers")
+      local Auto = require("signal.autotheme")
+      local IconDyn = require("signal.icon_theme_dynamic")
+      local Cleanup = require("signal.cleanup")
+      WP.spawn_prepare_path = function() end
+      local T_ = require("signal.theme")
+      T_.conf_path()
+      local ok1, live = WP.add(os.getenv("TEST_WP_SRC1"))
+      local ok2, gone = WP.add(os.getenv("TEST_WP_SRC2"))
+      assert(ok1 and ok2, "add fixtures")
+      local live_sha = WP.sha1(live)
+      local gone_sha = WP.sha1(gone)
+      T_.set_many({ wallpaper = live, theme_mode = "manual" })
+      -- Simulate manual deletion from the wallpaper library (manifest stale).
+      assert(U.exists(gone))
+      os.remove(gone)
+      local orphan_sha = string.rep("a", 40)
+      local wrap = S.CACHE .. "/wallpapers"
+      local live_dir = wrap .. "/" .. live_sha
+      local gone_dir = wrap .. "/" .. gone_sha
+      local orphan_dir = wrap .. "/" .. orphan_sha
+      U.mkdir(live_dir); U.mkdir(gone_dir); U.mkdir(orphan_dir)
+      U.mkdir(live_dir .. "/theme-cache-bad")
+      U.mkdir(live_dir .. "/theme-cache-good")
+      assert(U.write(live_dir .. "/theme-cache-good/.ready", "ok\n"))
+      assert(U.write(gone_dir .. "/palette-dark-default.conf", "x"))
+      assert(U.write(orphan_dir .. "/display.jpg", "x"))
+      -- Login backgrounds: one valid, one orphan.
+      local lb = S.HOME .. "/.signal-de-login-bg"
+      U.mkdir(lb)
+      local live_prefix = live_sha:sub(1, 12)
+      local orphan_prefix = orphan_sha:sub(1, 12)
+      assert(U.write(lb .. "/login-glass10-" .. live_prefix ..
+        "-fill-100x100-111111-dark.jpg", "x"))
+      assert(U.write(lb .. "/login-glass10-" .. orphan_prefix ..
+        "-fill-100x100-111111-dark.jpg", "x"))
+      -- Dynamic icon theme caches: active signature plus orphan/stale child.
+      T = require("signal.theme")
+      local t = T.load()
+      local appearance = t.appearance == "light" and "light" or "dark"
+      local _, sig = IconDyn.cache_dir(appearance,
+        IconDyn.palette_from_theme(t))
+      local sig_dir = S.CACHE .. "/icon-themes/" .. sig
+      local want_theme = IconDyn.NAMES[appearance]
+      U.mkdir(sig_dir .. "/" .. want_theme)
+      assert(U.write(sig_dir .. "/" .. want_theme .. "/index.theme", "x"))
+      U.mkdir(sig_dir .. "/Signal-Dynamic-Stale")
+      U.mkdir(S.CACHE .. "/icon-themes/deadbeef/Signal-Dynamic-Dark")
+      -- Stale worker pid and missing-manifest marker.
+      assert(U.write(S.CACHE .. "/prepare-" .. gone_sha .. ".pid", "999999\n"))
+      assert(U.write(S.CACHE .. "/wallpaper-preview.done", "x"))
+      os.execute("touch -d '2 hours ago' " ..
+        U.shell_quote(S.CACHE .. "/wallpaper-preview.done"))
+      -- Optional outputs: remove when the app is unavailable, keep otherwise.
+      local Features = require("signal.features")
+      Features.register("flectar-mail", function() return false end)
+      Features.register("firefox", function() return true end)
+      local flectar_path = S.USER_CONFIG .. "/flectar-theme.conf"
+      assert(U.write(flectar_path,
+        "# Generated by signal-de-theme from ~/.config/signal-de/theme.conf; do not edit.\n"))
+      local firefox_path = S.USER_CONFIG .. "/firefox/userChrome.css"
+      U.mkdir(S.USER_CONFIG .. "/firefox")
+      assert(U.write(firefox_path,
+        "/* Generated by signal-de-theme — edit theme.conf */\n"))
+      -- Dry run must not delete anything.
+      local dry_logs = {}
+      Cleanup.run(function(line) dry_logs[#dry_logs + 1] = line end,
+        { dry_run = true })
+      assert(U.exists(gone_dir), "dry run keeps orphan cache")
+      assert(U.exists(sig_dir .. "/Signal-Dynamic-Stale"),
+        "dry run keeps stale child")
+      -- Real cleanup.
+      local logs = {}
+      local ok, total = Cleanup.run(function(line)
+        logs[#logs + 1] = line
+      end, { dry_run = false })
+      assert(ok and total > 0, "cleanup ran")
+      assert(U.exists(live_dir), "live wallpaper cache kept")
+      assert(U.exists(live_dir .. "/theme-cache-good/.ready"))
+      assert(not U.exists(live_dir .. "/theme-cache-bad"),
+        "incomplete theme cache removed")
+      assert(not U.exists(gone_dir), "manually deleted wallpaper cache removed")
+      assert(not U.exists(orphan_dir), "orphan hash cache removed")
+      assert(U.exists(lb .. "/login-glass10-" .. live_prefix ..
+        "-fill-100x100-111111-dark.jpg"), "valid login background kept")
+      assert(not U.exists(lb .. "/login-glass10-" .. orphan_prefix ..
+        "-fill-100x100-111111-dark.jpg"), "orphan login background removed")
+      assert(U.exists(sig_dir .. "/" .. want_theme .. "/index.theme"),
+        "active icon theme cache kept")
+      assert(not U.exists(sig_dir .. "/Signal-Dynamic-Stale"),
+        "unexpected icon theme entry removed")
+      assert(not U.exists(S.CACHE .. "/icon-themes/deadbeef"),
+        "orphan icon theme cache removed")
+      assert(not U.exists(S.CACHE .. "/prepare-" .. gone_sha .. ".pid"),
+        "orphan prepare pid removed")
+      assert(not U.exists(S.CACHE .. "/wallpaper-preview.done"),
+        "stale preview marker removed")
+      assert(not U.exists(flectar_path),
+        "generated output removed for unavailable optional app")
+      assert(U.exists(firefox_path),
+        "generated output kept when optional app is available")
+      local list = WP.list("")
+      assert(#list == 1 and list[1] == live,
+        "manifest pruned to existing wallpaper")
+      local text = table.concat(logs, "\n")
+      assert(text:find("cache cleanup:", 1, true), "cleanup summary logged")
+      print("CLEANUP_OK")
+    ]]
+    local env = env_prefix(tmp, {
+      "LUA_PATH=" .. lua_path(),
+      "TEST_WP_SRC1=" .. asset1,
+      "TEST_WP_SRC2=" .. asset2,
+    })
+    local ok, _, out = U.run(env .. " timeout 30 lua5.4 -e " ..
+      U.shell_quote(code), { log = "/dev/null" })
+    if not ok then error("cleanup test failed:\n" .. tostring(out), 0) end
+    H.contains(out, "CLEANUP_OK", "orphan cache cleanup contract")
+    local installer = assert(U.read(S.ROOT .. "/lib/installer/main.lua"))
+    H.contains(installer, 'require("signal.cleanup").run(print',
+      "installer update runs cache cleanup")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["first install bootstraps three random Wallz wallpapers with palettes"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local asset1 = S.ROOT .. "/assets/screenshots/hero-desktop.webp"
+    local asset2 = S.ROOT .. "/assets/screenshots/launcher-search.webp"
+    local asset3 = S.ROOT .. "/assets/screenshots/settings-theme.webp"
+    local code = [[
+      local U = require("signal.util")
+      local T = require("signal.theme")
+      local WP = require("signal.wallpapers")
+      local Wallz = require("signal.wallz")
+      WP.spawn_prepare_path = function() end
+      local picks = {
+        os.getenv("TEST_WP_SRC1"),
+        os.getenv("TEST_WP_SRC2"),
+        os.getenv("TEST_WP_SRC3"),
+      }
+      Wallz.available = function() return true end
+      Wallz.random_paths = function(n)
+        local out = {}
+        for i = 1, math.min(n, #picks) do out[i] = picks[i] end
+        return out
+      end
+      local ok, first = WP.install_defaults(function() end, { first_install = true })
+      assert(ok, tostring(first))
+      local list = WP.list("")
+      assert(#list == 3, "three wallpapers installed: " .. tostring(#list))
+      for _, p in ipairs(list) do
+        assert(p:sub(1, #WP.DIR + 1) == WP.DIR .. "/", "inside hidden library")
+        assert(U.exists(p), "wallpaper copied")
+      end
+      assert(T.load_raw().wallpaper == list[1], "first random wallpaper selected")
+      assert(WP.install_defaults(function() end, { first_install = false }))
+      assert(#WP.list("") == 3, "later installs do not add more random wallpapers")
+      print("BOOTSTRAP_OK")
+    ]]
+    local env = env_prefix(tmp, {
+      "LUA_PATH=" .. lua_path(),
+      "TEST_WP_SRC1=" .. asset1,
+      "TEST_WP_SRC2=" .. asset2,
+      "TEST_WP_SRC3=" .. asset3,
+    })
+    local ok, _, out = U.run(env .. " timeout 20 lua5.4 -e " ..
+      U.shell_quote(code), { log = "/dev/null" })
+    if not ok then error("wallpaper bootstrap test failed:\n" .. tostring(out), 0) end
+    H.contains(out, "BOOTSTRAP_OK", "three random copies and selection")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["Wallz catalog groups folders and the browser/minus controls are wired"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local fake = tmp .. "/wallz"
+    U.mkdir(fake .. "/Synth Wave")
+    U.mkdir(fake .. "/Sci-fi")
+    U.mkdir(fake .. "/.hidden")
+    assert(U.write(fake .. "/Synth Wave/02. Synth Wave.png", "x"))
+    assert(U.write(fake .. "/Synth Wave/01. Synth Wave.jpg", "x"))
+    assert(U.write(fake .. "/Sci-fi/01. Sci-fi.jpg", "x"))
+    assert(U.write(fake .. "/.hidden/ignore.png", "x"))
+    assert(U.write(fake .. "/wallz.jpg", "x"))
+    local code = [[
+      local Wallz = require("signal.wallz")
+      Wallz.DIR = os.getenv("TEST_WALLZ_DIR")
+      local groups = Wallz.catalog()
+      assert(#groups == 2, "two visible folders")
+      assert(groups[1].name == "Sci-fi" and groups[2].name == "Synth Wave",
+        "folders sorted")
+      assert(#groups[2].images == 2, "folder images collected")
+      assert(groups[2].images[1].name == "01. Synth Wave.jpg", "images sorted")
+      local picks = Wallz.random_paths(2)
+      assert(#picks == 2 and picks[1] ~= picks[2], "random picks unique")
+      local S = require("signal")
+      local U = require("signal.util")
+      local old = S.CACHE .. "/wallz-thumbs/old-version"
+      local cur = S.CACHE .. "/wallz-thumbs/" .. Wallz.version()
+      U.mkdir(old); U.mkdir(cur)
+      assert(U.write(old .. "/stale.jpg", "x"))
+      assert(U.write(cur .. "/keep.jpg", "x"))
+      Wallz.prune_thumbnails()
+      assert(not U.exists(old), "old thumbnail version pruned")
+      assert(U.exists(cur .. "/keep.jpg"), "current thumbnails kept")
+      print("WALLZ_OK")
+    ]]
+    local env = env_prefix(tmp, {
+      "LUA_PATH=" .. lua_path(),
+      "TEST_WALLZ_DIR=" .. fake,
+    })
+    local ok, _, out = U.run(env .. " timeout 20 lua5.4 -e " ..
+      U.shell_quote(code), { log = "/dev/null" })
+    if not ok then error("Wallz catalog test failed:\n" .. tostring(out), 0) end
+    H.contains(out, "WALLZ_OK", "catalog parser")
+    local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+    H.contains(gui, '"Install wallpapers…"', "Settings has install wallpapers button")
+    H.contains(gui, 'require, "settings.wallpaper_browser"',
+      "Settings opens wallpaper browser")
+    local browser = assert(U.read(S.ROOT ..
+      "/lib/settings/wallpaper_browser.lua"))
+    H.contains(browser, "COLS = 3", "browser uses three preview columns")
+    H.contains(browser, "Install selected", "browser has install button")
+    H.contains(browser, "Wallz.hash_index()",
+      "browser filters installed wallpapers using hashes")
+    H.contains(browser, "installed[hash]", "browser skips installed hashes")
+    H.contains(browser, "All Wallz wallpapers are already installed",
+      "browser handles fully installed catalog")
+    local wp = assert(U.read(S.ROOT .. "/lib/signal/wallpapers.lua"))
+    H.contains(wp, 'base:match("^([0-9a-fA-F]+)%.[^.]+$")',
+      "library hash filenames avoid re-hashing")
+    H.contains(wp, "CARD_HEIGHT_RATIO = 0.26", "wallpaper cards are smaller")
+    H.contains(wp, "CARD_MIP_FACTORS = { 1.0, 0.95, 0.9, 0.85, 0.8 }",
+      "card mip factors include half-step hover sizes")
+    H.contains(wp, "M.prepare_card_thumbnails(src, card_spec)",
+      "wallpaper prepare pre-generates selector cards")
+    H.contains(wp, "local have_cards = M.card_thumbnails_ready(p, card_spec)",
+      "pending prepare checks selector card variants")
+    local sel = assert(U.read(S.ROOT .. "/lib/wallpaper_selector/gui.lua"))
+    H.contains(sel, "TARGET_ZOOM_FRAMES = 15",
+      "selector zoom targets 15 frames at 60 Hz")
+    H.contains(sel, "load_thumb(wallpapers[entry.i])",
+      "selector loads only visible thumbnails")
+    H.contains(sel, "card_px_w", "selector requests device-resolution cards")
+    H.contains(sel, "device_scale", "selector accounts for GTK scale factor")
+    H.contains(sel, "WP.CARD_HEIGHT_RATIO", "selector uses shared card sizing")
+    H.contains(sel, "WP.card_thumbnail_path(path, card_spec, factor)",
+      "selector loads pre-generated neighbor thumbnails from cache")
+    assert(not sel:find("local dim = math.min", 1, true),
+      "selector removed per-card dim overlay")
+    assert(not sel:find("absd < 0.06", 1, true),
+      "selector removed per-card border strokes")
+    H.contains(sel, "MAX_VISIBLE_CARDS = 5",
+      "selector shows five wallpapers at once")
+    H.contains(sel, "card_step = card_w * 0.60",
+      "five-card deck fits across the screen")
+    H.contains(sel, "local scale = 1.0",
+      "selector uses discrete position-based card sizes")
+    H.contains(sel, "if mips and mips[scale] then",
+      "selector blits the exact cached card size without zoom resampling")
+    H.contains(sel, "next half-step cached size up",
+      "hover increases card size by a half step without intermediate frames")
+    H.contains(sel, "if i ~= selected then scale = 0.8 end",
+      "two-wallpaper mode skips the carousel")
+    H.contains(sel, "for i = 1, n do slots[i] = i - selected end",
+      "deck uses linear order without wrapping")
+    H.contains(sel, "math.max(1, math.min(n, selected + delta))",
+      "selection stops at the ends instead of wrapping")
+    H.contains(sel, 'kind == "die"', "selector has a random die button")
+    H.contains(sel, "select_random", "selector supports random selection")
+    H.contains(sel, "random_hit", "selector wires random button clicks")
+    H.contains(sel, "if preview_loading then",
+      "selector hides controls as soon as preview loading starts")
+    H.contains(sel, "apply_preview_theme_early(path)",
+      "selector previews target accent on the loading indicator early")
+    H.contains(sel, "Preparing theme…",
+      "selector names background theme generation under the spinner")
+    H.contains(sel, "close_keep_selection = apply_selected",
+      "Escape and outside click keep the selected wallpaper")
+    local sel_cli = assert(U.read(S.ROOT .. "/lib/cli/wallpaper_selector.lua"))
+    assert(not sel_cli:find("restore the original", 1, true),
+      "selector CLI no longer restores the original wallpaper")
+    assert(not sel_cli:find("wait_restore", 1, true),
+      "selector CLI drops cancel-restore path")
+    H.contains(sel, "local a_sel, b_sel = a.i == selected, b.i == selected",
+      "active wallpaper is drawn on top of neighbors")
+    H.contains(sel, "PREVIEW_SETTLE_MS = 600",
+      "selector debounces wallpaper/theme preview loads")
+    assert(not sel:find("WP.spawn_prepare_path", 1, true),
+      "flying through cards does not spawn full wallpaper prepares")
+    local selector = assert(U.read(S.ROOT ..
+      "/lib/wallpaper_selector/gui.lua"))
+    H.contains(selector, "remove_selected", "selector has remove action")
+    H.contains(selector, "minus_hit", "selector draws minus control")
+    H.contains(selector, "WP.remove(path)", "selector removes library wallpaper")
+    H.contains(selector, "bin/signal-de-file-picker",
+      "selector launches external file picker")
+    H.contains(selector, "--result-file", "selector reads picker result file")
+    assert(not selector:find("draw_picker", 1, true),
+      "selector no longer embeds picker drawing")
+    local picker_bin = assert(U.read(S.ROOT .. "/bin/signal-de-file-picker"))
+    H.contains(picker_bin, 'cli = "file_picker"', "file picker bin delegates to CLI")
+    local picker_cli = assert(U.read(S.ROOT .. "/lib/cli/file_picker.lua"))
+    H.contains(picker_cli, "result_file", "picker CLI supports result file")
+    H.contains(picker_cli, "start = S.HOME", "picker defaults to home directory")
+    local picker_gui = assert(U.read(S.ROOT .. "/lib/file_picker/gui.lua"))
+    H.contains(picker_gui, "function M.run(opts)", "picker GUI module exists")
+    H.contains(picker_gui, 'namespace = "signal-de-file-picker"',
+      "picker uses its own layer surface")
+    H.contains(picker_gui, "file-picker-thumbs",
+      "picker caches previews outside wallpaper caches")
+    H.contains(picker_gui, "schedule_thumb_debounced",
+      "picker debounces thumbnail loading while navigating")
+    H.contains(picker_gui, "visible_thumb_keys",
+      "picker drops stale offscreen thumbnail jobs")
+    H.contains(picker_gui, "normalize_start", "picker validates start directory")
+    local session = assert(U.read(S.ROOT .. "/lib/signal/session.lua"))
+    H.contains(session, "signal-de-file-picker",
+      "session installs file picker command link")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["Wireless settings controls mirror Bluetooth radio and scan buttons"] = function()
+  local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+  local net_start = assert(gui:find("local function build_network", 1, true))
+  local bt_start = assert(gui:find("local function build_bluetooth", 1, true))
+  local net = gui:sub(net_start, bt_start - 1)
+  H.contains(net, 'styled_button(wifi_st.enabled and "Turn off" or "Turn on"',
+    "wireless page has Wi-Fi power toggle")
+  H.contains(net, 'styled_button("Scan"', "wireless page has Scan button")
+  H.contains(net, "N.rescan_async()", "Scan triggers Wi-Fi rescan")
+  H.contains(net, "N.set_wifi(want)", "Wi-Fi power toggle changes radio")
+  H.contains(net, 'require("signal.quick").clear_airplane()',
+    "Wi-Fi power toggle clears temporary airplane override")
+  H.contains(net, 'row("Controls", controls)', "wireless controls grouped like Bluetooth")
+  local account_start = assert(gui:find("local function account_summary", 1, true))
+  local bt = gui:sub(bt_start, account_start - 1)
+  H.contains(bt, 'styled_button(st.powered and "Turn off" or "Turn on"',
+    "Bluetooth page has radio toggle")
+  H.contains(bt, 'styled_button("Scan"', "Bluetooth page has Scan")
+  H.not_contains(bt, 'styled_button("Refresh"',
+    "Bluetooth page relies on polling rather than a Refresh button")
+end
+
+tests["Notifications settings page exposes calendar, battery and disk controls"] = function()
+  local defaults = assert(U.read(S.THEME_DEFAULT))
+  for _, key in ipairs({
+    "notifications_calendar=on", "notifications_calendar_lead=15",
+    "notifications_battery=on", "notifications_battery_threshold=20",
+    "notifications_battery_full=on",
+    "notifications_filesystem=on", "notifications_filesystem_threshold=90",
+    "notifications_filesystem_inode_threshold=90",
+    "notifications_memory=on", "notifications_memory_threshold=90",
+    "notifications_thermal=on", "notifications_thermal_threshold=90",
+    "notifications_updates=on", "notifications_reboot=on",
+    "notifications_build=on",
+  }) do
+    H.contains(defaults, key, "theme default includes " .. key)
+  end
+  local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+  H.contains(gui, '{ id = "notifications", label = "Notifications" }',
+    "Settings sidebar has Notifications")
+  H.contains(gui, "local function build_notifications",
+    "Settings builds Notifications page")
+  H.contains(gui, "if Battery.available() then",
+    "battery controls hidden when no battery exists")
+  H.contains(gui, '#NotificationCore.thermal_sensors() > 0',
+    "temperature controls hidden when no sensors exist")
+  H.contains(gui, '"High memory"', "memory controls present")
+  H.contains(gui, '"Inodes at"', "inode threshold is part of disk card")
+  H.contains(gui, '"Updates available"', "update controls present")
+  H.contains(gui, '"Build out of date"', "build drift control present")
+  H.contains(gui, '"Restart required"', "restart controls present")
+  H.not_contains(defaults, "notifications_dnd",
+    "DND remains a session-only quick toggle")
+  H.contains(gui, 'build_notifications(state.content_box)',
+    "Notifications page is routed")
+  local autostart = assert(U.read(S.ROOT .. "/config/niri/autostart.kdl"))
+  H.contains(autostart, "signal-de-notifications", "notification daemon autostarts")
+  -- Regression: INVOCATION_ID is set for niri launched via niri-session too,
+  -- so it made autostart spawn a second Waybar alongside waybar.service.
+  local active_lines = {}
+  for line in autostart:gmatch("[^\n]+") do
+    if not line:match("^%s*//") then active_lines[#active_lines + 1] = line end
+  end
+  local active = table.concat(active_lines, "\n")
+  H.not_contains(active, "INVOCATION_ID",
+    "autostart must not use INVOCATION_ID to detect manual sessions")
+  H.contains(active, "SIGNAL_DE_NIRI_SESSION",
+    "autostart skips systemd-managed units via the session marker")
+  H.contains(active, '[ -n \\"$SIGNAL_DE_NIRI_SESSION\\" ] ||',
+    "systemd-owned units are only spawned without the session marker")
+  local Build = require("signal.build")
+  local session_text = Build.niri_resource_text("niri-session",
+    "if hash systemctl >/dev/null 2>&1; then\n    # Import the login manager environment.\n    systemctl --user import-environment\n    systemctl --user --wait start niri.service\nfi\n")
+  H.contains(session_text, "systemctl --user set-environment SIGNAL_DE_NIRI_SESSION=1",
+    "niri-session sets the session marker for niri autostart")
+  H.contains(session_text, "niri-sde", "niri-session is rewritten for niri-sde")
+  H.contains(Build.niri_resource_text("niri-session", session_text),
+    "systemctl --user set-environment SIGNAL_DE_NIRI_SESSION=1",
+    "session marker transform is idempotent")
+  H.not_contains(Build.niri_resource_text("niri.service", "ExecStart=niri --session\n"),
+    "SIGNAL_DE_NIRI_SESSION", "marker only goes into the session script")
+  local service_text = Build.niri_resource_text("niri.service",
+    "[Service]\nType=notify\nExecStart=niri --session\n")
+  H.contains(service_text, "ExecStart=/usr/local/bin/niri-sde --session",
+    "niri.service pins the absolute compositor path so PATH cannot pick a stale binary")
+end
+
+tests["theme render rejects an invalid generated Niri config"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local stub = tmp .. "/niri-stub"
+    write_stub(stub, table.concat({
+      "local log = os.getenv('SIGNAL_TEST_STUB_OUT')",
+      "if log then local f = io.open(log, 'a'); f:write(table.concat(arg, ' ') .. '\\n'); f:close() end",
+      "if arg[1] == 'validate' then",
+      "  io.stderr:write('unexpected node `ignore-client-resize`\\n')",
+      "  os.exit(1)",
+      "end",
+      "os.exit(0)",
+    }, "\n") .. "\n")
+    local marker = tmp .. "/niri-calls"
+    local code = [[
+      local S = require("signal")
+      local U = require("signal.util")
+      local T = require("signal.theme")
+      local D = require("signal.deps")
+      require("signal.config_layout")
+      local stub = os.getenv("TEST_NIRI_STUB")
+      D.NIRI_BIN = stub
+      -- Render into an isolated config tree: re-require modules after env.
+      local logs = {}
+      local ok, err = pcall(T.render, { log = function(line) logs[#logs + 1] = line end })
+      print("RESULT", tostring(ok), tostring(err))
+      print("LOG", table.concat(logs, " | "))
+      local cache = io.popen("find " .. U.shell_quote(S.CACHE .. "/wallpapers") ..
+        " -name 'theme-cache-*' -type d 2>/dev/null"):read("*a") or ""
+      local count = select(2, cache:gsub("theme%-cache%-", ""))
+      print("CACHE", tostring(count))
+    ]]
+    local ok, _, out = run_isolated(tmp, "timeout 30 lua5.4 -e " ..
+      U.shell_quote(code), {
+        "LUA_PATH=" .. lua_path(),
+        "TEST_NIRI_STUB=" .. stub,
+        "SIGNAL_TEST_STUB_OUT=" .. marker,
+      }, 35)
+    if not ok then error("render validation test failed:\n" .. tostring(out), 0) end
+    H.contains(out, "RESULT\tfalse", "invalid Niri config fails theme render")
+    H.contains(out, "niri validate failed", "failed validation is reported")
+    H.contains(out, "failed validation", "render error names validation")
+    H.contains(assert(U.read(marker) or ""), "validate",
+      "niri validate was actually invoked")
+    H.contains(out, "CACHE\t0", "failed render does not leave a theme cache")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["Waybar dropdown section titles use foreground labels, not accents"] = function()
+  local cases = {
+    { "lib/wifi/gui.lua", { "L.title", "L.net_label" } },
+    { "lib/bluetooth/gui.lua", { "L.title", "L.dev_label" } },
+    { "lib/media/gui.lua", { "L.now", "L.output", "L.volume" } },
+    { "lib/power/gui.lua", { "L.title" } },
+    { "lib/calendar/gui.lua", { "L.title", "L.upcoming", "L.mail_label" } },
+    { "lib/quick/gui.lua", { "L.title" } },
+    { "lib/battery/gui.lua", { "L.title" } },
+  }
+  for _, case in ipairs(cases) do
+    local text = assert(U.read(S.ROOT .. "/" .. case[1]), "read " .. case[1])
+    for _, key in ipairs(case[2]) do
+      local found = nil
+      for line in text:gmatch("[^\n]+") do
+        if line:find(key .. ".layout", 1, true) and line:find("draw_text", 1, true) then
+          found = line
+          break
+        end
+      end
+      H.ok(found ~= nil, case[1] .. " draws " .. key)
+      H.contains(found, "t.fg", case[1] .. " " .. key .. " uses foreground")
+      H.not_contains(found, "t.accent", case[1] .. " " .. key .. " avoids accent")
+    end
+  end
+  local overview = assert(U.read(S.ROOT .. "/lib/overview/gui.lua"))
+  local header_line = nil
+  for line in overview:gmatch("[^\n]+") do
+    if line:find("el.title_layout", 1, true) and line:find("draw_text", 1, true) then
+      header_line = line
+      break
+    end
+  end
+  H.ok(header_line ~= nil, "overview draws group header")
+  H.contains(header_line, "t.fg", "launcher group header uses foreground")
+  H.not_contains(header_line, "t.accent", "launcher group header avoids accent")
+end
+
+tests["quick settings session overrides and waybar module are wired"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local stub_dir = tmp .. "/stub"
+    U.mkdir(stub_dir)
+    local log_path = tmp .. "/quick.log"
+    local wifi_state = tmp .. "/wifi.state"
+    local bt_state = tmp .. "/bt.state"
+    local dnd_state = tmp .. "/dnd.state"
+    assert(U.write(wifi_state, "on\n"))
+    assert(U.write(bt_state, "on\n"))
+    local function stub(name, body)
+      local path = stub_dir .. "/" .. name
+      write_stub(path, body)
+    end
+    stub("nmcli", table.concat({
+      "local f = assert(io.open(os.getenv('QUICK_TEST_LOG'), 'a'))",
+      "f:write('nmcli ' .. table.concat(arg, ' ') .. '\\n'); f:close()",
+      "local cmd = table.concat(arg, ' ')",
+      "local sf = os.getenv('QUICK_TEST_WIFI_STATE')",
+      "local function set(v) local h = assert(io.open(sf, 'w')); h:write(v .. '\\n'); h:close() end",
+      "if cmd:find('radio wifi off', 1, true) then set('off'); os.exit(0) end",
+      "if cmd:find('radio wifi on', 1, true) then set('on'); os.exit(0) end",
+      "if cmd:find('-f WIFI,WIFI-HW radio', 1, true) then",
+      "  local h = assert(io.open(sf, 'r')); local v = h:read('*l'); h:close()",
+      "  io.stdout:write((v == 'on' and 'enabled' or 'disabled') .. ':enabled\\n')",
+      "end",
+      "os.exit(0)",
+    }, "\n") .. "\n")
+    stub("bluetoothctl", table.concat({
+      "local f = assert(io.open(os.getenv('QUICK_TEST_LOG'), 'a'))",
+      "f:write('bluetoothctl ' .. table.concat(arg, ' ') .. '\\n'); f:close()",
+      "local cmd = table.concat(arg, ' ')",
+      "local sf = os.getenv('QUICK_TEST_BT_STATE')",
+      "local function set(v) local h = assert(io.open(sf, 'w')); h:write(v .. '\\n'); h:close() end",
+      "if cmd:find('power off', 1, true) then set('off'); print('Changing power off succeeded'); os.exit(0) end",
+      "if cmd:find('power on', 1, true) then set('on'); print('Changing power on succeeded'); os.exit(0) end",
+      "if cmd:find('show', 1, true) then",
+      "  local h = assert(io.open(sf, 'r')); local v = h:read('*l'); h:close()",
+      "  print('Controller 00:11:22:33:44:55 (public)')",
+      "  print('Alias: testhost')",
+      "  print('Powered: ' .. (v == 'on' and 'yes' or 'no'))",
+      "  os.exit(0)",
+      "end",
+      "os.exit(0)",
+    }, "\n") .. "\n")
+    stub("makoctl", table.concat({
+      "local df = os.getenv('QUICK_TEST_DND_STATE')",
+      "local function read() local h = io.open(df, 'r'); if not h then return '' end local v = h:read('*l') or ''; h:close(); return v end",
+      "local function write(v) local h = assert(io.open(df, 'w')); h:write(v); h:close() end",
+      "local cmd = table.concat(arg, ' ')",
+      "if cmd == 'mode' then",
+      "  print('default')",
+      "  if read() == 'on' then print('do-not-disturb') end",
+      "  os.exit(0)",
+      "elseif cmd == 'mode -a do-not-disturb' then write('on')",
+      "elseif cmd == 'mode -r do-not-disturb' then write('off') end",
+      "os.exit(0)",
+    }, "\n") .. "\n")
+    stub("systemctl", "os.exit(1)\n")
+    stub("pgrep", "os.exit(1)\n")
+    stub("udevadm", "print('E: ID_INPUT_TOUCHPAD=1')\nos.exit(0)\n")
+    local swayidle = tmp .. "/swayidle-stub"
+    write_stub(swayidle, "os.exit(0)\n")
+
+    local code = [[
+      local Quick = require("signal.quick")
+      local Idle = require("signal.idle")
+      local T = require("signal.theme")
+      local U = require("signal.util")
+      local N = require("signal.network")
+      local B = require("signal.bluetooth")
+      local raw = T.load_raw()
+      print("DEFAULTS", raw.screen_off_timeout, raw.dim_timeout, raw.lock_fade_ms)
+      local _, idle_ok = Quick.set_keep_awake(true)
+      local keep_args = table.concat(Idle.args(raw), " ")
+      print("KEEP", tostring(Quick.keep_awake()),
+        tostring(keep_args:find("timeout", 1, true) ~= nil))
+      Quick.set_keep_awake(false)
+      local awake_args = table.concat(Idle.args(raw), " ")
+      print("AWAKE", tostring(Quick.keep_awake()),
+        tostring(awake_args:find("timeout", 1, true) ~= nil))
+      local ok_a, err_a = Quick.set_airplane(true)
+      print("AIRPLANE_ON", tostring(ok_a), tostring(err_a), tostring(Quick.airplane()))
+      local ok_b, err_b = Quick.set_airplane(false)
+      print("AIRPLANE_OFF", tostring(ok_b), tostring(err_b), tostring(Quick.airplane()))
+      print("RESTORED", tostring(N.status().enabled), tostring(B.status().powered))
+      print("DND_AVAILABLE", tostring(Quick.dnd_available()))
+      local ok_d = Quick.set_dnd(true)
+      print("DND_ON", tostring(ok_d), tostring(Quick.dnd_enabled()))
+      Quick.set_dnd(false)
+      print("DND_OFF", tostring(Quick.dnd_enabled()))
+      local Touchpad = require("signal.touchpad")
+      print("TOUCHPAD_AVAILABLE", tostring(Touchpad.available()))
+      local ok_t1 = Quick.set_touchpad_disabled(true)
+      print("TOUCHPAD_ON", tostring(ok_t1), tostring(Quick.touchpad_disabled()),
+        tostring(Touchpad.target_path()), tostring(U.is_link(Touchpad.link_path())))
+      local ok_t2 = Quick.set_touchpad_disabled(false)
+      print("TOUCHPAD_OFF", tostring(ok_t2), tostring(Quick.touchpad_disabled()),
+        tostring(U.exists(Touchpad.target_path())), tostring(U.is_link(Touchpad.link_path())))
+      Quick.save({ keep_awake = true })
+      local path = Quick.state_path()
+      local text = assert(U.read(path))
+      U.write(path, text:gsub('"session":"[^"]*"', '"session":"old-session"'))
+      print("RESET", tostring(Quick.keep_awake()))
+    ]]
+    local env = env_prefix(tmp, {
+      "LUA_PATH=" .. lua_path(),
+      "PATH=" .. stub_dir .. ":" .. (os.getenv("PATH") or "/usr/bin:/bin"),
+      "QUICK_TEST_LOG=" .. log_path,
+      "QUICK_TEST_WIFI_STATE=" .. wifi_state,
+      "QUICK_TEST_BT_STATE=" .. bt_state,
+      "QUICK_TEST_DND_STATE=" .. dnd_state,
+      "SIGNAL_SWAYIDLE_BIN=" .. swayidle,
+    })
+    local ok, _, out = U.run(env .. " timeout 20 lua5.4 -e " ..
+      U.shell_quote(code), { log = "/dev/null" })
+    if not ok then error("quick settings test failed:\n" .. tostring(out), 0) end
+    H.contains(out, "DEFAULTS\t600\t0\t2000", "idle display defaults")
+    H.contains(out, "KEEP\ttrue\tfalse", "keep awake disables idle timers")
+    H.contains(out, "AWAKE\tfalse\ttrue", "timers return when keep awake is off")
+    H.contains(out, "AIRPLANE_ON\ttrue", "airplane mode toggles on")
+    H.contains(out, "AIRPLANE_OFF\ttrue", "airplane mode toggles off")
+    H.contains(out, "RESTORED\ttrue\ttrue", "airplane mode restores radios")
+    H.contains(out, "DND_AVAILABLE\ttrue", "makoctl detected")
+    H.contains(out, "DND_ON\ttrue\ttrue", "do-not-disturb enables")
+    H.contains(out, "DND_OFF\tfalse", "do-not-disturb disables")
+    H.contains(out, "TOUCHPAD_AVAILABLE\ttrue", "touchpad detection")
+    H.contains(out, "TOUCHPAD_ON\ttrue\ttrue", "touchpad disable writes runtime include")
+    H.contains(out, "TOUCHPAD_OFF\ttrue\tfalse\tfalse\tfalse",
+      "touchpad enable removes runtime override")
+    H.contains(out, "RESET\tfalse", "session token resets overrides")
+    local calls = U.read(log_path) or ""
+    H.contains(calls, "nmcli radio wifi off", "airplane disables Wi-Fi")
+    H.contains(calls, "nmcli radio wifi on", "airplane restores Wi-Fi")
+    H.contains(calls, "bluetoothctl power off", "airplane disables Bluetooth")
+    H.contains(calls, "bluetoothctl power on", "airplane restores Bluetooth")
+
+    local wb = assert(U.read(S.ROOT .. "/config/waybar/config.jsonc.tmpl"))
+    H.contains(wb, '"custom/quick"', "Waybar quick module registered")
+    H.contains(wb, "signal-de-quick", "Waybar quick click handler")
+    H.contains(wb, "\\ueb9b", "Waybar quick rocket icon")
+    H.contains(wb, '"custom/battery"', "Waybar battery module registered")
+    H.contains(wb, "signal-de-waybar-battery", "Waybar battery emitter")
+    local style = assert(U.read(S.ROOT .. "/config/waybar/style.css.tmpl"))
+    H.contains(style, "#custom-quick", "Waybar quick styles present")
+    H.contains(style, "#custom-battery", "Waybar battery styles present")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["lock launch path uses resolved binary without locking the live session"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local marker = tmp .. "/stub.out"
+    local gtklock = tmp .. "/gtklock-stub"
+    local shimdir = tmp .. "/shim"
+    local src = tmp .. "/wallpaper.png"
+    write_stub(gtklock, stub_body("gtklock"))
+    write_stub(shimdir .. "/pgrep", "os.exit(1)\n")
+    U.run("convert -size 32x18 xc:'#224466' " .. U.shell_quote(src),
+      { log = "/dev/null" })
+    local code = [[
+      local U = require("signal.util")
+      local T = require("signal.theme")
+      local Lock = require("signal.lock")
+      local src = os.getenv("TEST_WALLPAPER")
+      T.set_many({ wallpaper = src, theme_mode = "manual", appearance = "dark" })
+      local ok = Lock.run(function(line) io.stdout:write(line, "\n") end,
+        { no_fade = true, wait = false })
+      print("RESULT", tostring(ok))
+      os.exit(ok and 0 or 1)
+    ]]
+    local ok, _, out = run_isolated(tmp, "timeout 10 lua5.4 -e " ..
+      U.shell_quote(code), {
+        "LUA_PATH=" .. lua_path(),
+        "PATH=" .. shimdir .. ":" .. (os.getenv("PATH") or "/usr/bin:/bin"),
+        "SIGNAL_GTKLOCK_BIN=" .. gtklock,
+        "SIGNAL_TEST_STUB_OUT=" .. marker,
+        "TEST_WALLPAPER=" .. src,
+      }, 15)
+    if not ok then error("lock launch path failed:\n" .. tostring(out), 0) end
+    H.contains(out, "RESULT\ttrue", "lock run returned true")
+    for _ = 1, 40 do
+      if U.exists(marker) then break end
+      os.execute("sleep 0.05")
+    end
+    local recorded = U.read(marker)
+    H.ok(recorded ~= nil, "stub gtklock must be launched")
+    H.contains(recorded, "--layout", "launched layout arg")
+    H.contains(recorded, "--style", "launched style arg")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["lock launch prepares composed background before starting animation"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local marker = tmp .. "/stub.out"
+    local gtklock = tmp .. "/gtklock-stub"
+    local shimdir = tmp .. "/shim"
+    local src = tmp .. "/wallpaper.png"
+    write_stub(gtklock, stub_body("gtklock"))
+    write_stub(shimdir .. "/pgrep", "os.exit(1)\n")
+    U.run("convert -size 32x18 xc:'#224466' " .. U.shell_quote(src),
+      { log = "/dev/null" })
+    local code = [[
+      local U = require("signal.util")
+      local T = require("signal.theme")
+      local LoginBg = require("signal.login_bg")
+      local Lock = require("signal.lock")
+      local src = os.getenv("TEST_WALLPAPER")
+      assert(src and U.exists(src), "wallpaper fixture")
+      local raw = T.load_raw()
+      raw.wallpaper = src
+      raw.theme_mode = "manual"
+      raw.appearance = "dark"
+      T.set_many({ wallpaper = src, theme_mode = "manual", appearance = "dark" })
+      local expected = assert(LoginBg.prepare(raw, function(line)
+        io.stdout:write("LOG ", line, "\n")
+      end), "composed background")
+      os.remove(expected)
+      local ok = Lock.run(function(line) io.stdout:write(line, "\n") end,
+        { no_fade = true, wait = false })
+      print("RESULT", tostring(ok), tostring(expected), U.exists(expected))
+      os.exit(ok and 0 or 1)
+    ]]
+    local ok, _, out = run_isolated(tmp, "timeout 10 lua5.4 -e " ..
+      U.shell_quote(code), {
+        "LUA_PATH=" .. lua_path(),
+        "PATH=" .. shimdir .. ":" .. (os.getenv("PATH") or "/usr/bin:/bin"),
+        "SIGNAL_GTKLOCK_BIN=" .. gtklock,
+        "SIGNAL_TEST_STUB_OUT=" .. marker,
+        "TEST_WALLPAPER=" .. src,
+      }, 15)
+    if not ok then error("lock background prep failed:\n" .. tostring(out), 0) end
+    H.contains(out, "RESULT\ttrue\t", "lock run returned true")
+    H.contains(out, "\ttrue", "composed background exists at launch")
+    for _ = 1, 40 do
+      if U.exists(marker) then break end
+      os.execute("sleep 0.05")
+    end
+    local recorded = assert(U.read(marker), "stub gtklock must be launched")
+    H.contains(recorded, "--background", "launched background arg")
+    H.contains(recorded, "login-glass10-", "launched composed login background")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["lock refuses gtklock when the composed background cannot be made"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local marker = tmp .. "/stub.out"
+    local gtklock = tmp .. "/gtklock-stub"
+    local shimdir = tmp .. "/shim"
+    write_stub(gtklock, stub_body("gtklock"))
+    write_stub(shimdir .. "/pgrep", "os.exit(1)\n")
+    local code = [[
+      local T = require("signal.theme")
+      local Lock = require("signal.lock")
+      local LoginBg = require("signal.login_bg")
+      T.set_many({ wallpaper = "/missing/wallpaper.jpg", theme_mode = "manual" })
+      LoginBg.prepare = function() return nil end
+      local ok = Lock.run(function(line) io.stdout:write(line, "\n") end,
+        { no_fade = true, wait = false })
+      print("RESULT", tostring(ok))
+      os.exit(0)
+    ]]
+    local ok, _, out = run_isolated(tmp, "timeout 10 lua5.4 -e " ..
+      U.shell_quote(code), {
+        "LUA_PATH=" .. lua_path(),
+        "PATH=" .. shimdir .. ":" .. (os.getenv("PATH") or "/usr/bin:/bin"),
+        "SIGNAL_GTKLOCK_BIN=" .. gtklock,
+        "SIGNAL_TEST_STUB_OUT=" .. marker,
+      }, 15)
+    if not ok then error("lock refusal path failed:\n" .. tostring(out), 0) end
+    H.contains(out, "RESULT\tfalse", "lock run refuses to launch without assets")
+    H.contains(out, "lock background unavailable before launch",
+      "asset preparation failure is logged")
+    os.execute("sleep 0.2")
+    H.ok(not U.exists(marker), "gtklock must not launch without background")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["installed manifest removes managed config and preserves overlays unless purged"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local managed = tmp .. "/.config/waybar/signal-de/config.jsonc"
+    local user = tmp .. "/.config/waybar/config.jsonc"
+    U.mkdir(managed:match("^(.*)/[^/]+$"))
+    assert(U.write(managed, "managed\n"))
+    assert(U.write(user, "user\n"))
+    local manifest_path = tmp .. "/.config/signal-de/installed.json"
+    U.mkdir(tmp .. "/.config/signal-de")
+    local function write_manifest()
+      local manifest = {
+        version = 1,
+        components = {
+          config = {
+            kind = "config",
+            name = "Signal user configs",
+            version = "test",
+            files = { managed },
+            dirs = {},
+            user_files = { user },
+            user_dirs = {},
+          },
+        },
+      }
+      assert(U.write(manifest_path, Json.encode(manifest) .. "\n"))
+    end
+    local function uninstall(purge)
+      local code = [[
+        local Installed = require("signal.installed")
+        local ok, removed = Installed.uninstall(function(line)
+          io.stdout:write(tostring(line), "\n")
+        end, { purge = os.getenv("TEST_PURGE") == "1" })
+        print("RESULT", tostring(ok), tostring(removed))
+        os.exit(ok and 0 or 1)
+      ]]
+      return run_isolated(tmp, "timeout 10 lua5.4 -e " .. U.shell_quote(code), {
+        "LUA_PATH=" .. lua_path(),
+        "TEST_PURGE=" .. (purge and "1" or "0"),
+      }, 15)
+    end
+    write_manifest()
+    local ok1, _, out1 = uninstall(false)
+    if not ok1 then error("manifest uninstall failed:\n" .. tostring(out1), 0) end
+    H.ok(not U.exists(managed), "managed config file removed")
+    H.ok(U.exists(user), "user overlay preserved without --purge")
+    H.ok(not U.exists(manifest_path), "manifest removed")
+    write_manifest()
+    local ok2, _, out2 = uninstall(true)
+    if not ok2 then error("purge uninstall failed:\n" .. tostring(out2), 0) end
+    H.ok(not U.exists(managed), "managed config removed with purge")
+    H.ok(not U.exists(user), "user overlay removed with purge")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["launcher cache builds icon aliases separately from theme icon generation"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local base = tmp .. "/.local/share/icons/Signal-Candy-Dark"
+    local scalable = base .. "/apps/scalable"
+    U.mkdir(scalable)
+    assert(U.write(base .. "/index.theme", table.concat({
+      "[Icon Theme]",
+      "Name=Signal-Candy-Dark",
+      "Directories=apps/scalable",
+      "",
+      "[apps/scalable]",
+      "Size=48",
+      "Type=Scalable",
+      "",
+    }, "\n")))
+    for _, name in ipairs({ "accessories-text-editor", "applications-utilities" }) do
+      assert(U.write(scalable .. "/" .. name .. ".svg",
+        '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"></svg>\n'))
+    end
+    U.mkdir(tmp .. "/.local/share/applications")
+    assert(U.write(tmp .. "/.local/share/applications/my-editor.desktop", table.concat({
+      "[Desktop Entry]",
+      "Type=Application",
+      "Name=My Editor",
+      "Exec=my-editor",
+      "Icon=my-custom-editor",
+      "Categories=TextEditor;",
+      "",
+    }, "\n")))
+    local code = [[
+      local Apps = require("signal.apps")
+      local U = require("signal.util")
+      Apps.visible_entries()
+      local aliases = require("signal.icon_aliases").load()
+      print("ALIAS", tostring(aliases and aliases.aliases["my-custom-editor"]))
+      local IDyn = require("signal.icon_theme_dynamic")
+      local t = {
+        appearance = "dark", bg = "#000000", surface = "#111111",
+        surface_alt = "#222222", fg = "#ffffff", muted = "#888888",
+        border = "#333333", accent = "#ff0000", accent_fg = "#000000",
+        urgent = "#aa0000", ansi1 = "#aa0000", ansi2 = "#00aa00",
+        ansi3 = "#aaaa00", ansi4 = "#0000aa", ansi5 = "#aa00aa",
+        ansi6 = "#00aaaa",
+      }
+      local pal = IDyn.palette_from_theme(t)
+      local dir = IDyn.generate("dark", pal)
+      print("CACHE_HAS_ALIAS",
+        tostring(U.exists(dir .. "/apps/scalable/my-custom-editor.svg")))
+      IDyn.ensure_active(t)
+      print("INSTALLED_HAS_ALIAS", tostring(U.is_link(
+        os.getenv("HOME") .. "/.local/share/icons/Signal-Dynamic-Dark/apps/scalable/my-custom-editor.svg")))
+    ]]
+    local ok, _, out = run_isolated(tmp, "timeout 20 lua5.4 -e " ..
+      U.shell_quote(code), { "LUA_PATH=" .. lua_path() }, 25)
+    if not ok then
+      error("icon alias cache test failed:\n" .. tostring(out), 0)
+    end
+    H.contains(out, "ALIAS\taccessories-text-editor", "custom app icon alias")
+    H.contains(out, "CACHE_HAS_ALIAS\tfalse",
+      "recoloured icon cache must not bake aliases")
+    H.contains(out, "INSTALLED_HAS_ALIAS\ttrue",
+      "installed theme applies cached aliases")
+    H.ok(U.exists(tmp .. "/.local/share/icons/Signal-Dynamic-Dark/apps/scalable/my-custom-editor.svg"),
+      "installed alias symlink exists")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["sudo cleanup only removes passfiles owned or explicitly passed"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local runtime = tmp .. "/.runtime"
+    local path = runtime .. "/signal-de-sudo-password"
+    U.mkdir(runtime)
+    assert(U.write(path, "secret\n"))
+    local code = [[
+      local Sudo = require("signal.sudo")
+      local U = require("signal.util")
+      local path = os.getenv("TEST_PASSFILE")
+      local before = U.exists(path)
+      Sudo.cleanup()
+      local after_unowned = U.exists(path)
+      local created = Sudo.write_password("pw")
+      Sudo.cleanup()
+      local after_owned = U.exists(created)
+      assert(U.write(path, "again\n"))
+      Sudo.cleanup(path)
+      local after_explicit = U.exists(path)
+      print("RESULT", tostring(before), tostring(after_unowned),
+        tostring(after_owned), tostring(after_explicit))
+    ]]
+    local ok, _, out = run_isolated(tmp, "timeout 10 lua5.4 -e " ..
+      U.shell_quote(code), {
+        "LUA_PATH=" .. lua_path(),
+        "TEST_PASSFILE=" .. path,
+      }, 15)
+    if not ok then error("sudo cleanup test failed:\n" .. tostring(out), 0) end
+    H.contains(out, "RESULT\ttrue\ttrue\tfalse\tfalse",
+      "unowned passfile kept; owned/explicit passfiles removed")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["pinned source build reuse requires matching ref, patch, binary and no rebuild"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local Rec = require("signal.recommended_apps")
+    local repo = tmp .. "/repo"
+    init_repo(repo)
+    commit_file(repo, "file.txt", "v1\n", "v1")
+    git("tag v1", repo)
+    local binary = tmp .. "/app-binary"
+    assert(U.write(binary, "stub\n"))
+    local app = {
+      name = "Test App", git_ref = "v1", cargo_bin = "app-binary",
+      binary = binary,
+    }
+    H.eq(Rec.source_build_can_reuse(app, repo, {}), true, "matching ref reuses build")
+    H.eq(Rec.source_build_can_reuse(app, repo, { rebuild = true }), false,
+      "--rebuild forces build")
+    os.remove(binary)
+    H.eq(Rec.source_build_can_reuse(app, repo, {}), false,
+      "missing binary forces build")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["logout dry-run and stubbed quit path avoid a real logout"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local marker = tmp .. "/stub.out"
+    local niri = tmp .. "/.local/bin/niri-sde"
+    write_stub(niri, stub_body("niri"))
+    local extra = {
+      "LUA_PATH=" .. lua_path(),
+      "SIGNAL_TEST_STUB_OUT=" .. marker,
+    }
+
+    local ok_dry, _, out_dry = run_isolated(tmp,
+      U.shell_quote(S.ROOT .. "/bin/signal-de-logout") .. " --dry-run",
+      extra, 20)
+    if not ok_dry then error("logout dry-run failed:\n" .. tostring(out_dry), 0) end
+    H.contains(out_dry, "fade to black:", "logout fade plan")
+    H.contains(out_dry, "msg action quit --skip-confirmation", "logout quit command")
+    H.ok(not U.exists(marker), "dry-run must not invoke compositor")
+
+    local code = [[
+      local Logout = require("signal.logout")
+      local ok = Logout.perform(function(line) io.stdout:write(line, "\n") end)
+      print("RESULT", tostring(ok))
+      os.exit(ok and 0 or 1)
+    ]]
+    local ok_perform, _, out_perform = run_isolated(tmp,
+      "timeout 10 lua5.4 -e " .. U.shell_quote(code), extra, 15)
+    if not ok_perform then
+      error("logout perform path failed:\n" .. tostring(out_perform), 0)
+    end
+    H.contains(out_perform, "RESULT\ttrue", "logout perform returned true")
+    local recorded = U.read(marker)
+    H.ok(recorded ~= nil, "stub niri must be invoked")
+    H.contains(recorded, "niri msg action quit --skip-confirmation",
+      "compositor quit args")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["explicit lock and logout use the uniform fade; fade setting only affects idle fades"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local marker = tmp .. "/stub.out"
+    local niri = tmp .. "/.local/bin/niri-sde"
+    local gtklock = tmp .. "/gtklock-stub"
+    write_stub(niri, stub_body("niri"))
+    write_stub(gtklock, stub_body("gtklock"))
+    -- Isolate host session state: without these, the live session being
+    -- locked (gtklock/LockedHint) would short-circuit Lock.run.
+    local stub_bin = tmp .. "/stubbin"
+    U.mkdir(stub_bin)
+    write_stub(stub_bin .. "/pgrep", "os.exit(1)\n")
+    write_stub(stub_bin .. "/loginctl", "print('no')\nos.exit(0)\n")
+    local extra = {
+      "LUA_PATH=" .. lua_path(),
+      "SIGNAL_TEST_STUB_OUT=" .. marker,
+      "SIGNAL_GTKLOCK_BIN=" .. gtklock,
+      "NIRI_SOCKET=test-socket",
+      "PATH=" .. stub_bin .. ":" .. (os.getenv("PATH") or "/usr/bin:/bin"),
+      "XDG_SESSION_ID=signal-de-test-session",
+    }
+    local conf_dir = tmp .. "/.config/signal-de"
+    U.mkdir(conf_dir)
+    local default_conf = assert(U.read(S.ROOT .. "/theme/theme.conf.default"))
+    local wallpaper = tmp .. "/wallpaper.png"
+    U.run("magick -size 16x9 xc:blue " .. U.shell_quote(wallpaper) ..
+      " 2>/dev/null || convert -size 16x9 xc:blue " .. U.shell_quote(wallpaper), { log = "/dev/null" })
+    H.ok(U.exists(wallpaper), "test wallpaper generated")
+    assert(U.write(conf_dir .. "/theme.conf",
+      default_conf:gsub("lock_fade_ms=2000", "lock_fade_ms=3000")
+        :gsub("wallpaper=[^\n]*", "wallpaper=" .. wallpaper)))
+
+    local ok_lock, _, out_lock = run_isolated(tmp,
+      U.shell_quote(S.ROOT .. "/bin/signal-de-lock") .. " --dry-run",
+      extra, 20)
+    if not ok_lock then error("explicit lock dry-run failed:\n" .. tostring(out_lock), 0) end
+    H.contains(out_lock, "signal-lock-fade --duration-ms 500",
+      "explicit lock uses the uniform 500ms fade, not the fade setting")
+
+    local ok_idle, _, out_idle = run_isolated(tmp,
+      U.shell_quote(S.ROOT .. "/bin/signal-de-lock") .. " --dry-run --idle",
+      extra, 20)
+    if not ok_idle then error("idle lock dry-run failed:\n" .. tostring(out_idle), 0) end
+    H.contains(out_idle, "signal-idle-lock-fade --duration-ms 3000",
+      "idle lock fade still uses the fade setting")
+
+    local ok_logout, _, out_logout = run_isolated(tmp,
+      U.shell_quote(S.ROOT .. "/bin/signal-de-logout") .. " --dry-run",
+      extra, 20)
+    if not ok_logout then error("logout dry-run failed:\n" .. tostring(out_logout), 0) end
+    H.contains(out_logout, "fade to black: 500 ms",
+      "explicit logout uses the uniform 500ms fade, not the fade setting")
+
+    local code = [[
+      local Fade = require("signal.fade")
+      local Lock = require("signal.lock")
+      local Logout = require("signal.logout")
+      local stderr = io.stderr
+      local quiet = function() end
+      local lock_bin, lock_lib = Lock.resolve_bin()
+
+      local info = select(2, Lock.run(quiet, { wait = true, timeout = 1 }))
+
+      print("LOCK_MS", tostring(info and info.fade_ms))
+      Logout.perform(quiet, {})
+      print("STANDARD_MS", tostring(Fade.standard_ms()))
+      os.exit(0)
+    ]]
+    local ok_run, _, out_run = run_isolated(tmp,
+      "timeout 15 lua5.4 -e " .. U.shell_quote(code), extra, 20)
+    if not ok_run then error("lock/logout fade run failed:\n" .. tostring(out_run), 0) end
+    H.contains(out_run, "LOCK_MS\t500", "live explicit lock fade duration is 500ms")
+    H.contains(out_run, "STANDARD_MS\t500", "standard fade duration is 500ms")
+    local recorded = U.read(marker) or ""
+    H.contains(recorded, "signal-lock-fade --duration-ms 500",
+      "explicit lock invokes compositor fade at 500ms")
+    H.contains(recorded, "signal-fade-to-black --duration-ms 500",
+      "explicit logout invokes compositor fade at 500ms")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["metapackage version advances past a higher installed version with an epoch"] = function()
+  local Meta = require("signal.meta_package")
+  H.eq(Meta.next_version("", { base = "0.1.0", timestamp = "100" }),
+    "0.1.0+100", "fresh metapackage version")
+  H.eq(Meta.next_version("0.2.0+999", { base = "0.1.0", timestamp = "100" }),
+    "1:0.1.0+100", "higher installed version gets an epoch bump")
+  H.eq(Meta.next_version("0.1.0+100", { base = "0.1.0", timestamp = "100" }),
+    "0.1.0+100.1", "same-second collision uses a suffix")
+  H.eq(Meta.next_version("1:0.1.0+100", { base = "0.1.0", timestamp = "101" }),
+    "1:0.1.0+101", "existing epoch is preserved")
+  H.eq(Meta.next_version("1:0.2.0+999", { base = "0.1.0", timestamp = "100" }),
+    "2:0.1.0+100", "existing epoch bumps when base version moved backwards")
+end
+
+return tests

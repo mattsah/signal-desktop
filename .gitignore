@@ -1,0 +1,16 @@
+# Editor/OS noise
+.DS_Store
+*~
+*.swp
+*.swo
+
+# Local scratch, logs, and generated build output
+# (runtime state belongs under XDG directories, never the source tree)
+*.log
+*.tmp
+*.bak
+*.orig
+*.rej
+.cache/
+/target/
+__pycache__/

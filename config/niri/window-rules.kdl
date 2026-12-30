@@ -1,0 +1,78 @@
+// Window rules: floating exceptions and screen-capture privacy.
+// Rounded corners, borders and opacity are generated in theme.kdl.
+
+// Show the muted/blurred wallpaper copy as Niri's overview backdrop.
+layer-rule {
+    match namespace="^signal-de-backdrop$"
+    place-within-backdrop true
+}
+
+// Wallpaper selector glass backdrop: blur the real desktop (windows included,
+// matching the shortcut helper's framebuffer blur) behind its backdrop surface;
+// that surface paints the 75% appearance-matched scrim and fades with the
+// compositor theme fade.
+layer-rule {
+    match namespace="^signal-de-wallpapers-backdrop$"
+    background-effect {
+        blur true
+        xray false
+    }
+}
+
+// Wallpaper selector cards stay above the theme fade.
+layer-rule {
+    match namespace="^signal-de-wallpapers$"
+    keep-above-fade true
+}
+
+// Signal Settings is a centered fixed-size floating window.
+window-rule {
+    match app-id=r#"^signal-de-settings$"#
+    open-floating true
+    opacity 1.0
+    default-column-width { fixed 1024; }
+    default-window-height { fixed 820; }
+    min-width 1024
+    max-width 1024
+    min-height 820
+    max-height 820
+}
+
+// DaVinci Resolve requests fullscreen on XWayland; GIMP opens maximized to
+// edges from its saved state. Keep both as gap-respecting maximized columns.
+window-rule {
+    match app-id=r#"^(resolve|gimp|gimp-3\.0)$"#
+    open-fullscreen false
+    open-maximized-to-edges false
+    open-maximized true
+}
+
+
+// Picture-in-picture and small utility dialogs float by default.
+window-rule {
+    match app-id=r#"firefox$"# title="^Picture-in-Picture$"
+    open-floating true
+}
+
+window-rule {
+    match app-id=r#"^(pavucontrol|org\.gnome\.Calculator)$"#
+    open-floating true
+}
+
+// Showtime keeps its layout-assigned column size when a video loads via the
+// signal-de-showtime LD_PRELOAD shim (config/showtime/no-resize.c), which
+// blocks the client's fit-to-video size changes. Do not add an unknown
+// window-rule keyword here: Niri rejects the whole config on an unknown node
+// and falls back to built-in defaults, dropping every Signal theme rule.
+
+// Work around WezTerm's initial configure quirk.
+window-rule {
+    match app-id=r#"^org\.wezfurlong\.wezterm$"#
+    default-column-width {}
+}
+
+// Never leak password-manager windows into screenshots or screencasts.
+window-rule {
+    match app-id=r#"(keepassxc|1password|bitwarden|org\.gnome\.World\.Secrets)"#
+    block-out-from "screen-capture"
+}

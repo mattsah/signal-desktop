@@ -1,0 +1,18 @@
+#!/usr/bin/env lua5.4
+-- Signal Desktop — calendar dropdown (Lua 5.3 + lua-lgi + layer shell).
+local root = os.getenv("SIGNAL_ROOT")
+if not root then
+  local p = io.popen("readlink -f " .. "'" .. tostring(arg[0]):gsub("'", "'\\''") .. "'")
+  local abs = p and p:read("*l")
+  if p then p:close() end
+  root = (abs or ""):match("^(.*)/bin/[^/]+$") or "."
+end
+package.path = root .. "/lib/?.lua;" .. root .. "/lib/?/init.lua;" .. package.path
+require("signal.gtk_launcher").run({
+  root = root,
+  cmd = "signal-de-calendar",
+  cli = "calendar",
+  label = "Calendar menu",
+  log = "calendar.log",
+  args = arg,
+})

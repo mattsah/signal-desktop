@@ -1,0 +1,15 @@
+[Unit]
+Description=Signal idle screen lock and suspend
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+
+[Service]
+Type=simple
+ExecCondition=/bin/sh -c '[ -n "$WAYLAND_DISPLAY" ] && { command -v swayidle >/dev/null 2>&1 || [ -x "$HOME/.cache/signal-de/swayidle/usr/bin/swayidle" ]; }'
+ExecStart=/usr/local/bin/signal-de-idle
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

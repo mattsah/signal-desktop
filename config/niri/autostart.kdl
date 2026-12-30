@@ -1,0 +1,28 @@
+// Session services. Guarded so `signal-de reload` or nested sessions don't duplicate them.
+
+spawn-sh-at-startup "pgrep -x swaybg >/dev/null || exec \"$HOME/.local/bin/signal-de-wallpaper\""
+spawn-sh-at-startup "exec \"$HOME/.local/bin/signal-de-media\" --volume-daemon"
+spawn-sh-at-startup "exec \"$HOME/.local/bin/signal-de-bluetooth\" --daemon"
+spawn-sh-at-startup "exec \"$HOME/.local/bin/signal-de-notifications\" --daemon"
+// Under niri-session (systemd), graphical-session.target starts
+// waybar.service, mako.service and signal-de-idle.service (and
+// xdg-desktop-autostart starts lxpolkit). niri itself always runs inside
+// niri-sde.service when launched by niri-session, so INVOCATION_ID cannot tell
+// the two launch paths apart. /usr/local/bin/niri-session-sde sets the
+// SIGNAL_DE_NIRI_SESSION marker in the user manager environment; when present
+// systemd owns these units, otherwise (niri started manually) we spawn them.
+spawn-sh-at-startup "[ -n \"$SIGNAL_DE_NIRI_SESSION\" ] || { pgrep -x waybar >/dev/null || exec env LD_PRELOAD=\"$HOME/.local/lib/signal-de/waybar-center-tooltip.so\" SIGNAL_TOOLTIP_MARGIN=36 waybar; }"
+spawn-sh-at-startup "[ -n \"$SIGNAL_DE_NIRI_SESSION\" ] || { pgrep -x mako >/dev/null || exec mako; }"
+spawn-sh-at-startup "[ -n \"$SIGNAL_DE_NIRI_SESSION\" ] || [ -f /etc/xdg/autostart/lxpolkit.desktop ] || { pgrep -x lxpolkit >/dev/null || exec lxpolkit; }"
+spawn-sh-at-startup "[ -n \"$SIGNAL_DE_NIRI_SESSION\" ] || { pgrep -x swayidle >/dev/null || exec \"$HOME/.local/bin/signal-de-idle\"; }"
+spawn-sh-at-startup "setsid \"$HOME/.local/bin/signal-de-wallpaper\" --prewarm >> \"$HOME/.cache/signal-de/logs/prewarm.log\" 2>&1 < /dev/null &"
+// Signal: a session compositor starts with a black overlay over the desktop
+// (fade-hold is applied to outputs that connect afterwards), then fades the
+// desktop in once the wallpaper and Waybar layers have mapped (or after a
+// short timeout) so login fades in from black. This also applies when niri
+// is started directly without --session (fade-hold handles both orders).
+spawn-sh-at-startup "niri-sde msg action signal-fade-hold"
+spawn-sh-at-startup "setsid sh -c 'i=0; while [ $i -lt 100 ]; do s=$(niri-sde msg --json layers 2>/dev/null); case \"$s\" in *\"waybar\"*\"wallpaper\"*|*\"wallpaper\"*\"waybar\"*) break;; esac; i=$((i+1)); sleep 0.05; done; sleep 0.05; niri-sde msg action signal-fade-in' >/dev/null 2>&1 < /dev/null &"
+// Signal: keep the login fade-in alive even if a layer app stalls during
+// startup; reveal after 2.5s at the latest.
+spawn-sh-at-startup "setsid sh -c 'sleep 2.5; niri-sde msg action signal-fade-in' >/dev/null 2>&1 < /dev/null &"

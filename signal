@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Signal Desktop — bootstrap + clean terminal installer / manager.
+# Bash is used ONLY for this entry point; all helpers and commands are Lua.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+export SIGNAL_ROOT="$ROOT"
+export LUA_PATH="$ROOT/lib/?.lua;$ROOT/lib/?/init.lua;;"
+CACHE="${HOME}/.cache/signal-de"
+mkdir -p "${CACHE}/logs"
+export PATH="${HOME}/.cargo/bin:${PATH}"
+
+usage() {
+  cat <<USAGEEOF
+Signal Desktop
+
+Usage: ./signal <command> [options]
+
+Commands:
+  install       Install Signal Desktop, or rebuild an existing install in place
+  update        Fast-forward the checkout from its upstream branch, keep saved
+                choices, rebuild changed components, and reload the session
+  remove        Remove Signal components, packages, and caches (keeps user
+                settings and configs)
+  purge         Remove Signal components, packages, caches, and also user
+                settings and configs
+  reload        Render theme and hot-reload the live session (no download or sudo)
+  check         Print session diagnostics
+
+Options:
+  --dry-run     Show the plan and step through without making changes
+  --yes, -y     Assume yes for prompts
+  --no-color    Disable colored output
+  --help        Show this help
+
+Install/update options:
+  --rebuild     Force building dependencies from downloaded sources
+  --skip-niri   Do not download/build niri (config + packages only)
+  --from-source Build Debian packages from their downloaded sources
+  --no-browser-integration
+                Skip browser theme and media-control integration
+
+Remove/purge options:
+  --keep-packages  Leave the signal-de Debian metapackage and dependencies
+
+Re-running ./signal install or ./signal update is idempotent and hot-reloads
+an active Signal session.
+USAGEEOF
+}
+
+CMD="${1:-}"
+case "$CMD" in
+  -h|--help|"") usage; exit 0 ;;
+  install|update|remove|purge|reload|check) shift ;;
+  *) printf 'signal: unknown command %s\n\n' "$CMD" >&2; usage >&2; exit 2 ;;
+esac
+ARGS=("$@")
+
+if [ "$CMD" != "remove" ] && [ "$CMD" != "purge" ]; then
+  for arg in "${ARGS[@]}"; do
+    if [ "$arg" = "--help" ] || [ "$arg" = "-h" ]; then usage; exit 0; fi
+  done
+fi
+
+# Minimal prerequisites needed to run the Lua installer and download sources.
+needed=(lua5.4)
+case "$CMD" in
+  install|update) needed=(lua5.4 curl git) ;;
+esac
+missing=()
+for cmd in "${needed[@]}"; do
+  command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+done
+if [ "${#missing[@]}" -gt 0 ]; then
+  printf '  Installing minimal prerequisites: %s\n' "${missing[*]}"
+  SUDO_PASS=""
+  if ! sudo -n true 2>/dev/null; then
+    if [ -t 0 ]; then
+      accent=$'\033[38;5;208m'
+      red=$'\033[31m'
+      reset=$'\033[0m'
+      if [ -n "${NO_COLOR:-}" ]; then accent=""; red=""; reset=""; fi
+      for _attempt in 1 2 3; do
+        printf '  %s?%s Sudo password for %s: ' "$accent" "$reset" "${USER:-$(id -un)}"
+        if ! IFS= read -r -s SUDO_PASS; then SUDO_PASS=""; fi
+        printf '\n'
+        [ -n "$SUDO_PASS" ] || break
+        if printf '%s\n' "$SUDO_PASS" | sudo -S -v >/dev/null 2>&1; then
+          break
+        fi
+        printf '  %s✗%s Incorrect password. Try again.\n' "$red" "$reset" >&2
+        SUDO_PASS=""
+      done
+    else
+      sudo -v
+    fi
+    if [ -z "$SUDO_PASS" ] && ! sudo -n true 2>/dev/null; then
+      printf '  Sudo authentication failed.\n' >&2
+      exit 1
+    fi
+  fi
+  if [ -n "$SUDO_PASS" ]; then
+    printf '%s\n' "$SUDO_PASS" | sudo -S env DEBIAN_FRONTEND=noninteractive apt-get update -qq
+    printf '%s\n' "$SUDO_PASS" | sudo -S env DEBIAN_FRONTEND=noninteractive \
+      apt-get install -y --no-install-recommends "${missing[@]}" ca-certificates
+    unset SUDO_PASS
+  else
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      "${missing[@]}" ca-certificates
+  fi
+fi
+
+# Remove / purge run the uninstaller with its own plan and prompts.
+if [ "$CMD" = "remove" ] || [ "$CMD" = "purge" ]; then
+  uninst_args=("${ARGS[@]}")
+  if [ "$CMD" = "purge" ]; then
+    uninst_args=(--purge "${uninst_args[@]}")
+  fi
+  exec lua5.4 -e 'require("installer.uninstall").main(arg)' signal "${uninst_args[@]}"
+fi
+
+# Fast paths that do not need the full installer.
+if [ "$CMD" = "check" ]; then
+  exec lua5.4 -e 'require("signal.check").print()'
+fi
+if [ "$CMD" = "reload" ]; then
+  exec "${ROOT}/bin/signal-de-reload"
+fi
+for arg in "${ARGS[@]}"; do
+  if [ "$arg" = "--check" ]; then
+    exec lua5.4 -e 'require("signal.check").print()'
+  fi
+done
+for arg in "${ARGS[@]}"; do
+  if [ "$arg" = "--reload" ]; then
+    exec "${ROOT}/bin/signal-de-reload"
+  fi
+done
+
+if [ "$CMD" = "update" ]; then
+  export SIGNAL_UPDATE=1
+fi
+for arg in "${ARGS[@]}"; do
+  case "$arg" in
+    --help|-h) usage; exit 0 ;;
+    --dry-run) export SIGNAL_DRY_RUN=1 ;;
+    --rebuild) export SIGNAL_REBUILD=1 ;;
+    --skip-niri) export SIGNAL_SKIP_NIRI=1 ;;
+    --from-source) export SIGNAL_FROM_SOURCE=1 ;;
+    --yes|-y) export SIGNAL_YES=1 ;;
+    --no-browser-integration) export SIGNAL_BROWSER_INTEGRATION=0 ;;
+    --no-color) export NO_COLOR=1 ;;
+  esac
+done
+
+exec lua5.4 "${ROOT}/lib/installer/main.lua" "${ARGS[@]}"
