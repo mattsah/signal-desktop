@@ -102,10 +102,9 @@ function M.run(opts)
   local desc_icon = Icons.desc(math.floor(base_font * 96 / 72 * 1.5 + 0.5))
   local desc_icon_small = Icons.desc(math.floor(base_font * 96 / 72 * 1.2 + 0.5))
 
-  -- The calendar dropdown stays centered under the centered Waybar clock.
-  -- Slightly narrower than other dropdowns so the month grid reads as an
-  -- evenly spaced square calendar rather than a wide strip.
-  local panel_w = math.min(420, math.max(340, math.floor(SW * 0.17)))
+  -- The calendar dropdown stays centered under the centered Waybar clock and
+  -- uses the same shared width formula as every other dropdown panel.
+  local panel_w = UIKit.dropdown_width(m, SW)
   local panel_x = math.floor((SW - panel_w) / 2)
   local panel_top = bar_h + gap
   local max_panel_h = math.max(220, SH - panel_top - (padding + gap))

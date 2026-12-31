@@ -52,7 +52,7 @@ function M.run()
   local desc_icon_big = Icons.desc(math.floor(base_font * 96 / 72 * 2.1 + 0.5))
   local desc_art_placeholder = Icons.desc(math.floor(base_font * 96 / 72 * 3.6 + 0.5))
 
-  local panel_w = math.min(420, math.max(320, math.floor(SW * 0.15)))
+  local panel_w = UIKit.dropdown_width(m, SW)
   local panel_x, panel_top = UIKit.dropdown_geometry(m, SW, SH, panel_w)
 
   local state = {

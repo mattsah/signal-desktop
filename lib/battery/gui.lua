@@ -45,7 +45,7 @@ function M.run()
   local desc_sub = make_desc(t.font, base_font, false)
   local desc_icon = Icons.desc(math.floor(base_font * 96 / 72 * 1.35 + 0.5))
 
-  local panel_w = math.min(380, math.max(320, math.floor(SW * 0.17)))
+  local panel_w = UIKit.dropdown_width(m, SW)
   local panel_x, panel_top = UIKit.dropdown_geometry(m, SW, SH, panel_w)
 
   local state = {
