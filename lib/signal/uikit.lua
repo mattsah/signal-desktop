@@ -124,14 +124,10 @@ function M.dropdown_geometry(m, SW, SH, panel_w)
 end
 
 -- Shared width for the right-anchored floating dropdown panels (Wi-Fi,
--- Bluetooth, media, battery, power, quick settings, calendar). One formula:
--- ~420px at a 1920 logical width (ratio 0.21875), scaling with both the
--- interface font size and the screen width, with no arbitrary cap. A 420px
--- minimum keeps every panel wide enough to show its content without overflow.
+-- Bluetooth, media, battery, power, quick settings, calendar); see
+-- signal.ui.dropdown_width for the formula and min/max bounds.
 function M.dropdown_width(m, SW)
-  local scale = (tonumber(m.base_font) or 12) / 12
-  local min_w = math.floor(420 * scale + 0.5)
-  return math.max(min_w, math.floor(SW * 0.21875 * scale))
+  return UI.dropdown_width(m.base_font, SW)
 end
 
 function M.draw_panel(cr, x, y, w, h, corner, t, fill_hex)

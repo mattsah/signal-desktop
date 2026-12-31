@@ -161,6 +161,19 @@ function M.on_close(fn)
   GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, 2, handler)
 end
 
+-- Shared width for the right-anchored floating dropdown panels (Wi-Fi,
+-- Bluetooth, media, battery, power, quick settings, calendar). screen_w is the
+-- logical (virtual) screen width in CSS px, not the physical mode width.
+-- ~420px at a 1920 logical width (ratio 0.21875), scaling with the interface
+-- font size, with a 420px minimum and a flat 480px maximum so large logical
+-- resolutions don't get overly wide panels.
+function M.dropdown_width(base_font, screen_w)
+  local scale = (tonumber(base_font) or 12) / 12
+  local min_w = math.floor(420 * scale + 0.5)
+  local max_w = math.floor(480 * scale + 0.5)
+  return math.max(min_w, math.min(max_w, math.floor((tonumber(screen_w) or 0) * 0.21875 * scale)))
+end
+
 -- Keep the Waybar strip clickable while a full-screen dropdown is open: the
 -- overlay's input region starts below the bar, so clicking another Waybar
 -- module reaches Waybar directly and switches dropdowns in one click.

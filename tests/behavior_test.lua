@@ -2417,6 +2417,23 @@ tests["explicit lock and logout use the uniform fade; fade setting only affects 
   if not ok_call then error(err, 0) end
 end
 
+tests["Waybar dropdown width scales with virtual resolution and caps at 480px"] = function()
+  local UI = require("signal.ui")
+  -- Driven by the logical (virtual) screen width, not the physical output mode:
+  -- 1920 logical keeps the 420px minimum; wider virtual screens cap at 480px.
+  H.eq(UI.dropdown_width(12, 1920), 420, "1920 logical width stays at the minimum")
+  H.eq(UI.dropdown_width(12, 2560), 480, "2560 logical width caps at 480px")
+  H.eq(UI.dropdown_width(12, 3072), 480, "3072 logical width caps at 480px")
+  H.eq(UI.dropdown_width(12, 3840), 480, "wider virtual widths stay capped")
+  H.eq(UI.dropdown_width(12, 5120), 480, "5K virtual width stays capped")
+  H.eq(UI.dropdown_width(12, 2194), 479, "just below the cap follows the formula")
+  H.eq(UI.dropdown_width(18, 3072), 720, "larger interface font scales the cap")
+  H.eq(UI.dropdown_width(nil, 3072), 480, "missing font size falls back to 12pt")
+  local uikit = assert(U.read(S.ROOT .. "/lib/signal/uikit.lua"))
+  H.contains(uikit, "return UI.dropdown_width(m.base_font, SW)",
+    "uikit dropdown_width delegates to the shared formula")
+end
+
 tests["metapackage version advances past a higher installed version with an epoch"] = function()
   local Meta = require("signal.meta_package")
   H.eq(Meta.next_version("", { base = "0.1.0", timestamp = "100" }),
