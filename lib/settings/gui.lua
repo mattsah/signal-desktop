@@ -181,7 +181,10 @@ end
 local GUI_CSS = [=[
 * { font-family: "{{font}}"; font-size: {{font_size}}pt; }
 window, .background { background-color: {{bg}}; color: {{fg}}; }
-window.csd, window.solid-csd { border-radius: {{corner_radius}}px; }
+/* The window CSS node is the content area under the headerbar; rounding all
+   four corners cuts a rounded notch into the top of the right pane. Round only
+   the bottom corners here; the headerbar rounds the top outer corners. */
+window.csd, window.solid-csd { border-radius: 0 0 {{corner_radius}}px {{corner_radius}}px; }
 decoration { border-radius: {{corner_radius}}px; box-shadow: none; margin: 0; }
 headerbar { background-image: none; background-color: {{bg}}; border: none; border-radius: {{corner_radius}}px {{corner_radius}}px 0 0; box-shadow: none; min-height: {{titlebar_height}}px; padding: 0 {{window_padding}}px; }
 headerbar button { background-image: none; background-color: transparent; border: none; border-radius: 999px; box-shadow: none; color: {{fg}}; text-shadow: none; -gtk-icon-shadow: none; min-width: {{titlebutton_min}}px; min-height: {{titlebutton_min}}px; padding: {{titlebutton_pad}}px; margin: 0 {{spacing}}px; }

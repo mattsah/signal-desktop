@@ -2417,6 +2417,31 @@ tests["explicit lock and logout use the uniform fade; fade setting only affects 
   if not ok_call then error(err, 0) end
 end
 
+tests["Settings window CSS rounds only the headerbar top and content bottom corners"] = function()
+  local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+  local window_rule = nil
+  for line in gui:gmatch("[^\n]+") do
+    if line:find("window.csd, window.solid-csd", 1, true) then
+      window_rule = line
+      break
+    end
+  end
+  H.ok(window_rule ~= nil, "Settings has a window.csd radius rule")
+  H.contains(window_rule, "border-radius: 0 0 {{corner_radius}}px {{corner_radius}}px",
+    "window.csd rounds only the bottom (content) corners")
+  local header_rule = nil
+  for line in gui:gmatch("[^\n]+") do
+    if line:find("headerbar {", 1, true) and line:find("border-radius", 1, true) then
+      header_rule = line
+      break
+    end
+  end
+  H.ok(header_rule ~= nil, "Settings has a headerbar radius rule")
+  H.contains(header_rule,
+    "border-radius: {{corner_radius}}px {{corner_radius}}px 0 0",
+    "headerbar rounds only the top (outer) corners")
+end
+
 tests["Waybar dropdown width scales with virtual resolution and caps at 480px"] = function()
   local UI = require("signal.ui")
   -- Driven by the logical (virtual) screen width, not the physical output mode:
