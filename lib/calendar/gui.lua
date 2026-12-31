@@ -458,17 +458,8 @@ function M.run(opts)
 
     if L.advanced then
       local b = L.advanced
-      local hover = UIKit.point_in(b, state.pointer.x, state.pointer.y)
-      cr:new_path()
-      UIKit.rounded_rect(cr, b.x, b.y, b.w, b.h, corner)
-      UIKit.set_color(cr, hover and t.surface or t.surface_alt, 1)
-      cr:fill_preserve()
-      cr:set_line_width(1)
-      UIKit.set_color(cr, hover and t.accent or t.border, 1)
-      cr:stroke()
-      local lw, lh = b.layout:get_pixel_size()
-      UIKit.draw_text(cr, b.layout, math.floor(b.x + (b.w - lw) / 2),
-        math.floor(b.y + (b.h - lh) / 2), hover and t.accent or t.fg, 1)
+      UIKit.draw_button(cr, b, b.layout, t, corner,
+        UIKit.point_in(b, state.pointer.x, state.pointer.y))
     end
     return true
   end

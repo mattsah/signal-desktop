@@ -178,4 +178,25 @@ function M.set_dnd(enabled)
   return true
 end
 
+-- Number of currently undismissed notifications.
+function M.notification_count()
+  if not M.dnd_available() then return 0 end
+  local ok, _, out = U.run("makoctl list 2>/dev/null", { log = "/dev/null" })
+  if not ok then return 0 end
+  local count = 0
+  for line in (out or ""):gmatch("[^\r\n]+") do
+    if line:match("^Notification %d+:") then count = count + 1 end
+  end
+  return count
+end
+
+function M.dismiss_all_notifications()
+  if not M.dnd_available() then
+    return false, "makoctl is not available"
+  end
+  local ok, _, out = U.run("makoctl dismiss --all 2>&1", { log = "/dev/null" })
+  if not ok then return false, U.trim(out or "makoctl failed") end
+  return true
+end
+
 return M

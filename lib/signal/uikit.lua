@@ -148,6 +148,25 @@ function M.draw_divider(cr, x1, x2, y, t, alpha)
   cr:stroke()
 end
 
+-- Draw a secondary surface button: a rounded rect with a subtle surface
+-- background that lights up with an accent border + text on hover. This is the
+-- single component behind the Wi-Fi/bluetooth/calendar "Advanced…" buttons and
+-- the quick settings actions, so every secondary button stays consistent.
+function M.draw_button(cr, rect, layout, t, corner, hover)
+  cr:new_path()
+  M.rounded_rect(cr, rect.x, rect.y, rect.w, rect.h, corner)
+  M.set_color(cr, hover and t.surface or t.surface_alt, 1)
+  cr:fill_preserve()
+  cr:set_line_width(1)
+  M.set_color(cr, hover and t.accent or t.border, 1)
+  cr:stroke()
+  local lw, lh = layout:get_pixel_size()
+  M.draw_text(cr, layout,
+    math.floor(rect.x + (rect.w - lw) / 2),
+    math.floor(rect.y + (rect.h - lh) / 2),
+    hover and t.accent or t.fg, 1)
+end
+
 function M.draw_row_highlight(cr, row, t, corner)
   cr:new_path()
   M.rounded_rect(cr, row.x, row.y, row.w, row.h, math.max(2, corner / 2))

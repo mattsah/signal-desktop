@@ -2013,6 +2013,17 @@ local function format_notification_lead(minutes)
   return tostring(minutes) .. " minute" .. (minutes == 1 and "" or "s")
 end
 
+local function format_notification_timeout(ms)
+  ms = tonumber(ms)
+  if not ms or ms <= 0 then return "Until dismissed" end
+  if ms >= 60000 and ms % 60000 == 0 then
+    local n = ms / 60000
+    return tostring(n) .. " minute" .. (n == 1 and "" or "s")
+  end
+  local n = ms / 1000
+  return tostring(n) .. " second" .. (n == 1 and "" or "s")
+end
+
 local function build_notifications(box)
   local raw = state.raw
   local function add_toggle(target, label_text, key, default, status_prefix)
@@ -2039,6 +2050,38 @@ local function build_notifications(box)
         set_status(status_prefix .. " at " .. text .. "%")
       end, { placeholder = placeholder, height = 190 }), false, false, 0)
   end
+  local timeout = tonumber(raw.notifications_timeout) or 0
+  local timeout_options, seen_timeout = {}, {}
+  for _, ms in ipairs({ 0, 3000, 5000, 8000, 10000, 15000, 30000 }) do
+    seen_timeout[ms] = true
+    local label = format_notification_timeout(ms)
+    timeout_options[#timeout_options + 1] = {
+      label = label, value = tostring(ms),
+      search = label .. " notification duration timeout",
+    }
+  end
+  if not seen_timeout[timeout] then
+    local label = format_notification_timeout(timeout)
+    timeout_options[#timeout_options + 1] = {
+      label = label, value = tostring(timeout),
+      search = label .. " notification duration timeout",
+    }
+    table.sort(timeout_options, function(a, b)
+      return tonumber(a.value) < tonumber(b.value)
+    end)
+  end
+  local timing_card = card(box, "Timing")
+  timing_card:pack_start(setting_row("Duration", timeout_options,
+    format_notification_timeout(timeout), function(value)
+      if state.refreshing then return end
+      local text = tostring(value)
+      if tostring(T.load_raw().notifications_timeout or "0") == text then return end
+      T.set_many({ notifications_timeout = text })
+      state.raw = T.load_raw()
+      set_status("Notification duration: " .. format_notification_timeout(tonumber(value)))
+    end, { placeholder = "Search durations…", height = 190 }),
+    false, false, 0)
+
   local cal_card = card(box, "Calendar")
   cal_card:pack_start(toggle_row("Event reminders",
     raw.notifications_calendar ~= "off", function(active)

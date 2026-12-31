@@ -4,13 +4,13 @@ font={{font}} {{font_size}}
 background-color={{bg_alpha}}
 text-color={{fg_alpha}}
 border-size=1
-border-color={{border_alpha}}
+border-color={{accent_alpha}}
 border-radius={{corner_radius}}
-width=340
+width={{mako_width}}
 height=120
-outer-margin={{padding}}
+outer-margin={{mako_outer_margin}}
 margin={{spacing}}
-padding={{padding}},{{padding}}
+padding={{mako_padding}},{{mako_padding}}
 progress-color=over {{accent_alpha}}
 icons=1
 max-icon-size=40
@@ -18,12 +18,14 @@ icon-path={{mako_icon_path}}
 actions=1
 history=1
 max-history=10
-default-timeout=5000
-# Normal notifications always clear after 5s even if an app asks for longer;
-# critical notifications still stay until dismissed via the urgency section.
+default-timeout={{notification_timeout}}
+# Normal notifications always clear after their timeout even if an app asks
+# for longer; critical notifications still stay until dismissed via the
+# urgency section.
 ignore-timeout=1
 max-visible=5
-anchor=top-right
+anchor=bottom-right
+output={{mako_output}}
 layer=top
 format=<b>%s</b>\n%b
 # Group repeated notifications from the same app/summary (e.g. repeated
@@ -36,7 +38,9 @@ on-button-left=invoke-default-action
 on-button-middle=none
 on-button-right=dismiss
 [actionable]
-on-button-right=exec makoctl menu -n "$id" fuzzel --dmenu --prompt 'Select action: '
+on-button-right=exec makoctl menu -n "$id" -- fuzzel --dmenu --prompt 'Select action: '
+# Signal which notifications offer extra actions.
+format=<b>%s</b>\n%b\n<span foreground="{{accent}}">right-click for actions</span>
 
 [urgency=critical]
 border-color={{urgent_alpha}}

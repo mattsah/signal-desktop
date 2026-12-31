@@ -1901,7 +1901,14 @@ tests["quick settings session overrides and waybar module are wired"] = function
       "  if read() == 'on' then print('do-not-disturb') end",
       "  os.exit(0)",
       "elseif cmd == 'mode -a do-not-disturb' then write('on')",
-      "elseif cmd == 'mode -r do-not-disturb' then write('off') end",
+      "elseif cmd == 'mode -r do-not-disturb' then write('off')",
+      "elseif cmd == 'list' then",
+      "  print('Notification 1: First')",
+      "  print('  App name: test')",
+      "  print('')",
+      "  print('Notification 2: Second')",
+      "  print('  App name: test')",
+      "end",
       "os.exit(0)",
     }, "\n") .. "\n")
     stub("systemctl", "os.exit(1)\n")
@@ -1937,6 +1944,8 @@ tests["quick settings session overrides and waybar module are wired"] = function
       print("DND_ON", tostring(ok_d), tostring(Quick.dnd_enabled()))
       Quick.set_dnd(false)
       print("DND_OFF", tostring(Quick.dnd_enabled()))
+      print("COUNT", tostring(Quick.notification_count()))
+      print("DISMISS", tostring(Quick.dismiss_all_notifications()))
       local Touchpad = require("signal.touchpad")
       print("TOUCHPAD_AVAILABLE", tostring(Touchpad.available()))
       local ok_t1 = Quick.set_touchpad_disabled(true)
@@ -1972,6 +1981,8 @@ tests["quick settings session overrides and waybar module are wired"] = function
     H.contains(out, "DND_AVAILABLE\ttrue", "makoctl detected")
     H.contains(out, "DND_ON\ttrue\ttrue", "do-not-disturb enables")
     H.contains(out, "DND_OFF\tfalse", "do-not-disturb disables")
+    H.contains(out, "COUNT\t2", "notification count parses makoctl list")
+    H.contains(out, "DISMISS\ttrue", "dismiss all runs makoctl")
     H.contains(out, "TOUCHPAD_AVAILABLE\ttrue", "touchpad detection")
     H.contains(out, "TOUCHPAD_ON\ttrue\ttrue", "touchpad disable writes runtime include")
     H.contains(out, "TOUCHPAD_OFF\ttrue\tfalse\tfalse\tfalse",

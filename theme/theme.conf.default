@@ -132,6 +132,9 @@ notifications_thermal_threshold=90
 notifications_updates=on
 notifications_reboot=on
 notifications_build=on
+# How long a normal notification stays on screen, in milliseconds. 0 keeps it
+# until dismissed (critical notifications stay until dismissed regardless).
+notifications_timeout=0
 # Resolution-aware default scale for fresh configs (targets 3072x1728 virtual
 # resolution: 4K -> 125%, 5K -> 150%, smaller screens -> 100%). Existing
 # configs without this key keep their previous scale until Auto is chosen.

@@ -37,6 +37,7 @@ function M.run()
 
   local m = UIKit.metrics(t)
   local padding, button_padding = m.padding, m.button_padding
+  local button_padding_v = m.button_padding_v
   local corner, base_font = m.corner, m.base_font
   local gap, tight, bar_h = m.gap, m.tight, m.bar_h
 
@@ -55,6 +56,7 @@ function M.run()
     hits = {},
     panel = nil,
     error = "",
+    notifications = 0,
   }
 
   local function refresh_items()
@@ -92,6 +94,11 @@ function M.run()
     state.items = items
   end
   refresh_items()
+
+  local function refresh_notifications()
+    state.notifications = Quick.notification_count()
+  end
+  refresh_notifications()
 
   local closing = false
   local function finish()
@@ -132,6 +139,31 @@ function M.run()
     local inner_w = panel_w - 2 * padding
     local x = panel_x + padding
     local y = panel_top + padding
+
+    -- Notifications section (only while there are undismissed notifications).
+    if state.notifications > 0 then
+      local n_title_layout, _, n_title_h =
+        layout_text(cr, "Notifications", desc_label, inner_w)
+      L.notif_title = { layout = n_title_layout, x = x, y = y, h = n_title_h }
+      y = y + n_title_h + gap
+
+      local btn_text = state.notifications == 1 and "Dismiss notification"
+        or ("Dismiss all (" .. state.notifications .. ")")
+      local btn_layout =
+        layout_text(cr, btn_text, desc_label, math.max(20, inner_w - 2 * button_padding))
+      local btn_box_h = math.max(30, math.floor(button_padding_v * 2 +
+        base_font * 96 / 72 * 1.25))
+      local rect = {
+        x = x, y = y, w = inner_w, h = btn_box_h,
+        kind = "dismiss", layout = btn_layout,
+      }
+      L.hits[#L.hits + 1] = rect
+      L.notif_button = rect
+      y = y + btn_box_h + gap
+
+      L.notif_divider_y = y
+      y = y + gap
+    end
 
     local title_layout, _, title_h = layout_text(cr, "Quick settings", desc_label, inner_w)
     L.title = { layout = title_layout, x = x, y = y, h = title_h }
@@ -213,6 +245,15 @@ function M.run()
     state.hits = L.hits
 
     UIKit.draw_panel(cr, L.x, L.panel_rect.y, L.panel_rect.w, L.panel_rect.h, corner, t)
+
+    if L.notif_title then
+      draw_text(cr, L.notif_title.layout, L.notif_title.x, L.notif_title.y, t.fg, 1)
+      local b = L.notif_button
+      local hover = point_in(b, state.pointer.x, state.pointer.y)
+      UIKit.draw_button(cr, b, b.layout, t, corner, hover)
+      UIKit.draw_divider(cr, L.x, panel_x + panel_w - padding, L.notif_divider_y, t)
+    end
+
     draw_text(cr, L.title.layout, L.title.x, L.title.y, t.fg, 1)
     draw_text(cr, L.subtitle.layout, L.subtitle.x, L.subtitle.y, t.muted, 1)
     UIKit.draw_divider(cr, L.x, panel_x + panel_w - padding, L.divider_y, t)
@@ -260,6 +301,10 @@ function M.run()
     local hit = hit_at(x, y)
     if hit and hit.kind == "toggle" then
       toggle_item(hit.item)
+    elseif hit and hit.kind == "dismiss" then
+      Quick.dismiss_all_notifications()
+      refresh_notifications()
+      area:queue_draw()
     end
     return true
   end

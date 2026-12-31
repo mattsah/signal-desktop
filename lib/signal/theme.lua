@@ -489,6 +489,8 @@ function M.mapping(t, lock_palette)
   -- windows/cards use 2x Padding; buttons/controls/rows use 1.5x Padding.
   m.window_padding = format_num(padding_num * 2)
   m.button_padding = format_num(padding_num * 1.5)
+  -- Mako notification inner padding matches button/row controls (1.5x padding).
+  m.mako_padding = format_num(padding_num * 1.5)
   -- Buttons/inputs are wide but compact vertically: half the 1.5x button pad.
   m.button_padding_half = format_num(math.floor(padding_num * 0.75 + 0.5))
   m.scrollbar_thickness = format_num(math.max(2, math.floor(spacing_num / 4 + 0.5)))
@@ -580,6 +582,20 @@ function M.mapping(t, lock_palette)
   add_icon_path(S.HOME .. "/.local/share/pixmaps")
   add_icon_path("/usr/share/pixmaps")
   m.mako_icon_path = table.concat(icon_paths, ":")
+  m.notification_timeout = tostring(tonumber(t.notifications_timeout) or 0)
+  -- Notifications match the right-anchored dropdown panels: same width, shown
+  -- only on the primary output, and positioned below the Waybar strip.
+  do
+    local UI = require("signal.ui")
+    local Display = require("signal.display")
+    local primary = Display.primary_output(t)
+    local pw = primary and Display.logical_size(primary) or nil
+    m.mako_width = tostring(UI.dropdown_width(font_size_num, pw or 1920))
+    m.mako_output = primary and primary.name and primary.name ~= "" and primary.name or ""
+    -- Mako adds `margin` on top of `outer-margin`, so outer-margin stays 0 and
+    -- margin supplies the bottom/right gap for the bottom-right anchor.
+    m.mako_outer_margin = "0"
+  end
   local LoginBg = require("signal.login_bg")
   local lock_theme = lock_palette or t
   local greeter_wp = LoginBg.prepare(t, nil, lock_theme) or ""
