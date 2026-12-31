@@ -79,7 +79,19 @@ function M.run()
   end
 
   local function battery_detail(battery)
-    local text = B.status_text(battery.status)
+    local text
+    if battery.charging then
+      text = "Charging"
+    elseif battery.discharging then
+      text = "Discharging"
+    elseif battery.charged then
+      text = "Full"
+      if battery.health and battery.health < 100 then
+        text = text .. " · " .. tostring(battery.health) .. "% health"
+      end
+    else
+      text = B.status_text(battery.status)
+    end
     local eta = eta_text(battery)
     if eta then text = text .. " · " .. eta end
     return text
@@ -111,8 +123,14 @@ function M.run()
       elseif summary.discharging then
         local eta = eta_text(summary)
         parts[#parts + 1] = "On battery" .. (eta and (" · " .. eta) or "")
-      elseif summary.full or status == "full" then
-        parts[#parts + 1] = "Full"
+      elseif summary.charged then
+        -- Full or "not charging" at the charge limit: show Full and, when the
+        -- battery has worn below design capacity, its health.
+        local label = "Full"
+        if summary.health and summary.health < 100 then
+          label = label .. " · " .. tostring(summary.health) .. "% health"
+        end
+        parts[#parts + 1] = label
       else
         parts[#parts + 1] = B.status_text(summary.status)
       end

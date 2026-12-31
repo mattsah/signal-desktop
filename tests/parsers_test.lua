@@ -548,6 +548,19 @@ tests["battery sysfs parsing and Waybar payload handle charging and desktops"] =
     local full_payload = WB.payload(full_summary, -100)
     H.contains(full_payload.text, WB.GLYPHS.charging, "lightning icon at 100% while plugged")
     H.contains(full_payload.text, "100%", "percent still shown at full")
+
+    -- "Not charging" while plugged (at a charge limit) reports as Full, with
+    -- the battery health when it has worn below design capacity.
+    write("BAT0/capacity", "98")
+    write("BAT0/status", "Not charging")
+    write("BAT0/energy_full_design", "57000000")
+    local worn_summary = B.summary(B.batteries(root))
+    H.eq(worn_summary.charged, true, "not-charging battery is charged")
+    H.eq(worn_summary.health, 88, "health = current full / design full")
+    local worn_payload = WB.payload(worn_summary, -100)
+    H.contains(worn_payload.tooltip, "Full", "not charging shows Full")
+    H.contains(worn_payload.tooltip, "88% health", "worn battery reports health")
+
     -- Restore the charging state for the dual-battery assertions below.
     write("BAT0/capacity", "40")
     write("BAT0/status", "Charging")

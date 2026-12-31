@@ -67,10 +67,12 @@ function M.payload(summary, rise)
   elseif summary.discharging then
     lines[#lines + 1] = tostring(pct) .. "% · On battery" ..
       (eta and (" · " .. eta) or "")
-  elseif summary.full or status == "full" then
-    lines[#lines + 1] = tostring(pct) .. "% · Full"
-  elseif status == "not charging" then
-    lines[#lines + 1] = tostring(pct) .. "% · Plugged in, not charging"
+  elseif summary.charged then
+    local label = tostring(pct) .. "% · Full"
+    if summary.health and summary.health < 100 then
+      label = label .. " · " .. tostring(summary.health) .. "% health"
+    end
+    lines[#lines + 1] = label
   else
     lines[#lines + 1] = tostring(pct) .. "% · " .. Battery.status_text(status)
   end

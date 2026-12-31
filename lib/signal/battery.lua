@@ -43,6 +43,8 @@ local function read_battery(root, name)
   local energy_full = read_num(dir .. "/energy_full")
   local charge_now = read_num(dir .. "/charge_now")
   local charge_full = read_num(dir .. "/charge_full")
+  local energy_full_design = read_num(dir .. "/energy_full_design")
+  local charge_full_design = read_num(dir .. "/charge_full_design")
   local current_now = read_num(dir .. "/current_now")
   local voltage_now = read_num(dir .. "/voltage_now")
   local power_now = read_num(dir .. "/power_now")
@@ -64,11 +66,22 @@ local function read_battery(root, name)
   end
   capacity = math.max(0, math.min(100, math.floor(capacity + 0.5)))
 
+  -- Battery health: current full capacity as a percentage of design capacity,
+  -- so a worn battery reports below 100% even while "full".
+  local health = nil
+  if energy_full and energy_full_design and energy_full_design > 0 then
+    health = energy_full / energy_full_design * 100
+  elseif charge_full and charge_full_design and charge_full_design > 0 then
+    health = charge_full / charge_full_design * 100
+  end
+  if health then health = math.max(0, math.min(100, math.floor(health + 0.5))) end
+
   local status = read_text(dir .. "/status") or "Unknown"
   local lower = status:lower()
   local charging = lower == "charging"
   local discharging = lower == "discharging"
   local full = lower == "full"
+  local not_charging = lower == "not charging"
 
   local eta_seconds, eta_kind = nil, nil
   if charging then
@@ -104,7 +117,10 @@ local function read_battery(root, name)
     charging = charging,
     discharging = discharging,
     full = full,
-    plugged = charging or full or lower == "not charging",
+    not_charging = not_charging,
+    charged = full or not_charging,
+    health = health,
+    plugged = charging or full or not_charging,
     energy_now = energy_now,
     energy_full = energy_full,
     charge_now = charge_now,
@@ -140,6 +156,9 @@ function M.summary(list)
       charging = b.charging,
       discharging = b.discharging,
       full = b.full,
+      not_charging = b.not_charging,
+      charged = b.charged,
+      health = b.health,
       plugged = b.plugged,
       eta_seconds = b.eta_seconds,
       eta_kind = b.eta_kind,
@@ -154,6 +173,7 @@ function M.summary(list)
   end
   local total_weight, weighted_capacity = 0, 0
   local any_charging, any_discharging, all_full = false, false, true
+  local all_charged = true
   local eta_sum, eta_count = 0, 0
   for _, b in ipairs(list) do
     local weight = all_energy and b.energy_full or
@@ -163,6 +183,7 @@ function M.summary(list)
     if b.charging then any_charging = true end
     if b.discharging then any_discharging = true end
     if not b.full and not b.charging then all_full = false end
+    if not b.charged then all_charged = false end
     if b.eta_seconds then
       eta_sum = eta_sum + b.eta_seconds
       eta_count = eta_count + 1
@@ -189,6 +210,8 @@ function M.summary(list)
     charging = any_charging,
     discharging = any_discharging,
     full = all_full,
+    charged = all_charged,
+    health = list[1].health,
     plugged = any_charging or all_full or
       (list[1].plugged == true),
     eta_seconds = eta_seconds,
