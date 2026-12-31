@@ -1,6 +1,6 @@
 diff -ruN a/src/gui/component.rs b/src/gui/component.rs
---- a/src/gui/component.rs	2026-07-17 11:33:05.000000000 -0700
-+++ b/src/gui/component.rs	2026-12-28 09:13:49.468187999 -0800
+--- a/src/gui/component.rs	2026-12-30 19:10:20.111550151 -0800
++++ b/src/gui/component.rs	2026-12-30 19:10:59.971726691 -0800
 @@ -59,6 +59,30 @@
      };
  }
@@ -165,8 +165,8 @@ diff -ruN a/src/gui/component.rs b/src/gui/component.rs
          AsyncComponentParts { model, widgets }
      }
 diff -ruN a/src/gui/model.rs b/src/gui/model.rs
---- a/src/gui/model.rs	2026-07-17 11:33:05.000000000 -0700
-+++ b/src/gui/model.rs	2026-12-27 19:04:52.229179494 -0800
+--- a/src/gui/model.rs	2026-12-30 19:10:20.111550151 -0800
++++ b/src/gui/model.rs	2026-12-30 19:10:59.971726691 -0800
 @@ -322,14 +322,8 @@
                  auth_message,
                  auth_message_type,
@@ -184,9 +184,33 @@ diff -ruN a/src/gui/model.rs b/src/gui/model.rs
  
                  match auth_message_type {
                      AuthMessageType::Secret => {
+@@ -383,16 +377,20 @@
+                 description,
+                 error_type,
+             } => {
+-                // some general response error. This can be an authentication failure or a general error
++                // Keep the message short and uniform with the lock screen, and
++                // leave the password field visible so the user can retry.
+                 self.display_error(
+                     sender,
+-                    &format!("Login failed: {}", capitalize(&description)),
++                    "Login failed",
+                     &format!("Error from greetd: {description}"),
+                 );
+ 
+                 // In case this is an authentication error (e.g. wrong password), the session should be cancelled.
+                 if let ErrorType::AuthError = error_type {
+-                    self.cancel_click_handler().await
++                    self.cancel_click_handler().await;
++                    // Keep the secret entry in place for an immediate retry
++                    // instead of collapsing the login form.
++                    self.updates.set_input_mode(InputMode::Secret);
+                 }
+                 return;
+             }
 diff -ruN a/src/gui/templates.rs b/src/gui/templates.rs
---- a/src/gui/templates.rs	2026-07-17 11:33:05.000000000 -0700
-+++ b/src/gui/templates.rs	2026-12-28 10:25:52.894052542 -0800
+--- a/src/gui/templates.rs	2026-12-30 19:10:20.111550151 -0800
++++ b/src/gui/templates.rs	2026-12-30 19:10:59.975726709 -0800
 @@ -15,6 +15,7 @@
          gtk::Button {
              set_focusable: true,
@@ -206,7 +230,7 @@ diff -ruN a/src/gui/templates.rs b/src/gui/templates.rs
                  set_valign: gtk::Align::Center,
                  add_css_class: "background",
 +                add_css_class: "login-center",
-+                add_css_class: "signal-regreet-clean-login-v7",
++                add_css_class: "signal-regreet-clean-login-v8",
  
 -                gtk::Grid {
 -                    set_column_spacing: 15,
@@ -502,8 +526,8 @@ diff -ruN a/src/gui/templates.rs b/src/gui/templates.rs
              },
          }
 diff -ruN a/src/gui/widget/clock.rs b/src/gui/widget/clock.rs
---- a/src/gui/widget/clock.rs	2026-07-17 11:33:05.000000000 -0700
-+++ b/src/gui/widget/clock.rs	2026-12-27 19:09:55.941018734 -0800
+--- a/src/gui/widget/clock.rs	2026-12-30 19:10:20.111550151 -0800
++++ b/src/gui/widget/clock.rs	2026-12-30 19:10:59.971726691 -0800
 @@ -25,6 +25,10 @@
      #[serde(alias = "fmt", default = "weekday_and_24h_time")]
      pub format: String,

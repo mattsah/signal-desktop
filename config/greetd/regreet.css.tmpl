@@ -214,6 +214,15 @@ infobar.login-notif {
   box-shadow: none;
 }
 
+/* Hide the default message-type icon so failures read as a clean label. */
+infobar.login-notif image {
+  -gtk-icon-source: none;
+  background-image: none;
+  min-width: 0;
+  margin-right: 0;
+  padding: 0;
+}
+
 infobar.login-notif label {
   color: {{fg}};
   font-size: 13px;

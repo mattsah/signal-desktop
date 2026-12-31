@@ -769,14 +769,14 @@ tests["login and lock clock, date, and body geometry stay identical"] = function
     "lock body rows use the greeter's 14px spacing")
   H.contains(lock_ui, '<property name="margin-bottom">40</property>',
     "lock clock-to-form gap matches the greeter")
-  -- The status labels must sit on the unlock-button row so empty labels add
-  -- no height; otherwise the centered clock/date sit ~16px higher on the lock.
+  -- The unlock button sits above the caps-lock/error labels, so a failed
+  -- unlock reads "below the button" like the login screen.
   local pos_status = assert(lock_ui:find('id="status-row"', 1, true))
   local pos_warn = assert(lock_ui:find('id="warning-label"', 1, true))
   local pos_err = assert(lock_ui:find('id="error-label"', 1, true))
   local pos_unlock = assert(lock_ui:find('id="unlock-button"', 1, true))
-  H.ok(pos_status < pos_warn and pos_warn < pos_err and pos_err < pos_unlock,
-    "warning/error labels and unlock button share the status row")
+  H.ok(pos_status < pos_unlock and pos_unlock < pos_warn and pos_warn < pos_err,
+    "unlock button sits above the warning/error labels")
   H.eq(select(2, lock_ui:gsub('id="status%-row"', "")), 1,
     "only one status row exists in the lock layout")
   -- The greeter runs its own Niri compositor, so it must receive the same

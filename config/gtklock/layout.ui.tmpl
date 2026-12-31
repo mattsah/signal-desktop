@@ -156,34 +156,15 @@
             </child>
 
             <child>
-              <!-- Keep the caps-lock / login-error labels on the unlock button
-                   row (like gtklock's own layout) so empty labels add no
-                   height. The body then measures exactly like the login form
-                   and the clock/date stay in the same place on both screens. -->
+              <!-- The unlock button sits above the caps-lock / login-error
+                   labels, so a failed unlock reads "below the button" like the
+                   login screen. -->
               <object class="GtkBox" id="status-row">
                 <property name="name">status-row</property>
-                <property name="orientation">horizontal</property>
+                <property name="orientation">vertical</property>
                 <property name="halign">center</property>
                 <property name="valign">center</property>
                 <property name="spacing">10</property>
-                <child>
-                  <object class="GtkLabel" id="warning-label">
-                    <property name="name">warning-label</property>
-                    <property name="valign">center</property>
-                    <style>
-                      <class name="lock-warning"/>
-                    </style>
-                  </object>
-                </child>
-                <child>
-                  <object class="GtkLabel" id="error-label">
-                    <property name="name">error-label</property>
-                    <property name="valign">center</property>
-                    <style>
-                      <class name="lock-error"/>
-                    </style>
-                  </object>
-                </child>
                 <child>
                   <object class="GtkButton" id="unlock-button">
                     <property name="name">unlock-button</property>
@@ -196,6 +177,26 @@
                     <signal name="clicked" handler="window_pw_check"/>
                     <style>
                       <class name="login-button"/>
+                    </style>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkLabel" id="warning-label">
+                    <property name="name">warning-label</property>
+                    <property name="halign">center</property>
+                    <property name="valign">center</property>
+                    <style>
+                      <class name="lock-warning"/>
+                    </style>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkLabel" id="error-label">
+                    <property name="name">error-label</property>
+                    <property name="halign">center</property>
+                    <property name="valign">center</property>
+                    <style>
+                      <class name="lock-error"/>
                     </style>
                   </object>
                 </child>
