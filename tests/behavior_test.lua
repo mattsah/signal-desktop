@@ -921,14 +921,15 @@ tests["login and lock clock, date, and body geometry stay identical"] = function
   Display.outputs = saved_outputs
   H.ok(ok_tpl, "greeter niri template renders with output blocks: " ..
     tostring(tpl_err))
-  -- 1080p gets auto scale 1, so no scale line is emitted (Niri default).
+  -- 1080p auto-resolves to 100%, and the scale line is still emitted so Niri
+  -- uses our formula instead of its own DPI-derived default (which can be 125%).
   Display.outputs = function()
     return { { name = "DP-1", key = "Small", modes = { { width = 1920, height = 1080 } },
                current_mode = 0 } }
   end
   local hd_blocks = Display.render_blocks({ display_outputs = "{}", default_scale = "auto" })
   Display.outputs = saved_outputs
-  H.eq(hd_blocks, nil, "auto scale 1 needs no output block")
+  H.contains(hd_blocks, "scale 1", "1080p auto scale emits 100% explicitly")
 end
 
 tests["notification repeat policies, build drift and DND suppression work"] = function()

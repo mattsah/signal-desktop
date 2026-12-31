@@ -453,8 +453,11 @@ function M.render_blocks(raw)
     local scale = s.scale
     if scale == "auto" then
       if raw.default_scale == "auto" then
+        -- Resolve auto to the formula's value and emit it even when it is 1,
+        -- otherwise Niri falls back to its own DPI-derived default (125% on a
+        -- high-DPI 1920 panel) instead of the 100% the formula intends.
         local auto = out and M.auto_scale_for(out) or nil
-        if auto and auto ~= 1 then scale = auto end
+        if auto then scale = auto end
       end
     end
     if scale ~= "auto" then
