@@ -1,6 +1,6 @@
 diff -ruN a/niri-config/src/binds.rs b/niri-config/src/binds.rs
 --- a/niri-config/src/binds.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/niri-config/src/binds.rs	2026-12-30 12:10:50.817909811 -0800
++++ b/niri-config/src/binds.rs	2026-12-30 12:10:50.000000000 -0800
 @@ -112,6 +112,17 @@
      Spawn(#[knuffel(arguments)] Vec<String>),
      SpawnSh(#[knuffel(argument)] String),
@@ -41,7 +41,7 @@ diff -ruN a/niri-config/src/binds.rs b/niri-config/src/binds.rs
              }
 diff -ruN a/niri-config/src/layer_rule.rs b/niri-config/src/layer_rule.rs
 --- a/niri-config/src/layer_rule.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/niri-config/src/layer_rule.rs	2026-12-30 11:41:17.963059742 -0800
++++ b/niri-config/src/layer_rule.rs	2026-12-30 11:41:17.000000000 -0800
 @@ -21,6 +21,9 @@
      pub place_within_backdrop: Option<bool>,
      #[knuffel(child, unwrap(argument))]
@@ -54,7 +54,7 @@ diff -ruN a/niri-config/src/layer_rule.rs b/niri-config/src/layer_rule.rs
      #[knuffel(child, default)]
 diff -ruN a/niri-config/src/lib.rs b/niri-config/src/lib.rs
 --- a/niri-config/src/lib.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/niri-config/src/lib.rs	2026-12-30 10:25:40.058951469 -0800
++++ b/niri-config/src/lib.rs	2026-12-30 10:25:40.000000000 -0800
 @@ -1492,6 +1492,7 @@
              hotkey_overlay: HotkeyOverlay {
                  skip_at_startup: true,
@@ -65,7 +65,7 @@ diff -ruN a/niri-config/src/lib.rs b/niri-config/src/lib.rs
                  disable_failed: false,
 diff -ruN a/niri-config/src/misc.rs b/niri-config/src/misc.rs
 --- a/niri-config/src/misc.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/niri-config/src/misc.rs	2026-12-30 10:25:40.058951469 -0800
++++ b/niri-config/src/misc.rs	2026-12-30 10:25:40.000000000 -0800
 @@ -64,23 +64,146 @@
      }
  }
@@ -217,7 +217,7 @@ diff -ruN a/niri-config/src/misc.rs b/niri-config/src/misc.rs
  
 diff -ruN a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
 --- a/niri-ipc/src/lib.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/niri-ipc/src/lib.rs	2026-12-30 12:10:32.825385500 -0800
++++ b/niri-ipc/src/lib.rs	2026-12-30 12:10:32.000000000 -0800
 @@ -220,6 +220,37 @@
          #[cfg_attr(feature = "clap", arg(short, long))]
          delay_ms: Option<u16>,
@@ -258,8 +258,26 @@ diff -ruN a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
          ///  Whether to show the mouse pointer by default in the screenshot UI.
 diff -ruN a/src/backend/tty.rs b/src/backend/tty.rs
 --- a/src/backend/tty.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/backend/tty.rs	2026-12-30 13:06:37.369437015 -0800
-@@ -1780,7 +1780,13 @@
++++ b/src/backend/tty.rs	2026-12-31 12:42:08.754245069 -0800
+@@ -1542,6 +1542,8 @@
+         let res = device.surfaces.insert(crtc, surface);
+         assert!(res.is_none(), "crtc must not have already existed");
+ 
++        // Signal: hide the layout change behind black until the reload fades in.
++        niri.fade_out_for_hotplug();
+         niri.add_output(output.clone(), Some(refresh_interval(mode)), vrr_enabled);
+ 
+         if niri.monitors_active {
+@@ -1598,6 +1600,8 @@
+             })
+             .cloned();
+         if let Some(output) = output {
++            // Signal: hide the layout change behind black until the reload fades in.
++            niri.fade_out_for_hotplug();
+             niri.remove_output(&output);
+         } else {
+             error!("missing output for crtc {crtc:?}");
+@@ -1780,7 +1784,13 @@
  
          output_state.frame_clock.presented(presentation_time);
  
@@ -276,7 +294,7 @@ diff -ruN a/src/backend/tty.rs b/src/backend/tty.rs
                  .non_continuous_frame(surface.vblank_frame_name);
 diff -ruN a/src/handlers/xdg_shell.rs b/src/handlers/xdg_shell.rs
 --- a/src/handlers/xdg_shell.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/handlers/xdg_shell.rs	2026-12-30 10:25:40.062951588 -0800
++++ b/src/handlers/xdg_shell.rs	2026-12-30 10:25:40.000000000 -0800
 @@ -71,6 +71,13 @@
      }
  
@@ -307,7 +325,7 @@ diff -ruN a/src/handlers/xdg_shell.rs b/src/handlers/xdg_shell.rs
          let mut grab_start_data = None;
 diff -ruN a/src/input/mod.rs b/src/input/mod.rs
 --- a/src/input/mod.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/input/mod.rs	2026-12-31 01:38:18.823646000 -0800
++++ b/src/input/mod.rs	2026-12-31 01:38:18.000000000 -0800
 @@ -2,7 +2,8 @@
  use std::cmp::min;
  use std::collections::hash_map::Entry;
@@ -764,7 +782,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
      )
 diff -ruN a/src/layer/mapped.rs b/src/layer/mapped.rs
 --- a/src/layer/mapped.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layer/mapped.rs	2026-12-30 11:41:17.959059624 -0800
++++ b/src/layer/mapped.rs	2026-12-30 11:41:17.000000000 -0800
 @@ -134,6 +134,10 @@
          &self.surface
      }
@@ -778,7 +796,7 @@ diff -ruN a/src/layer/mapped.rs b/src/layer/mapped.rs
      }
 diff -ruN a/src/layer/mod.rs b/src/layer/mod.rs
 --- a/src/layer/mod.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layer/mod.rs	2026-12-30 11:41:17.959059624 -0800
++++ b/src/layer/mod.rs	2026-12-30 11:41:17.000000000 -0800
 @@ -28,6 +28,9 @@
      /// Whether to bob this window up and down.
      pub baba_is_float: bool,
@@ -801,7 +819,7 @@ diff -ruN a/src/layer/mod.rs b/src/layer/mod.rs
  
 diff -ruN a/src/layout/floating.rs b/src/layout/floating.rs
 --- a/src/layout/floating.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layout/floating.rs	2026-12-30 10:25:40.062951588 -0800
++++ b/src/layout/floating.rs	2026-12-30 10:25:40.000000000 -0800
 @@ -1102,6 +1102,7 @@
              window,
              original_window_size,
@@ -812,7 +830,7 @@ diff -ruN a/src/layout/floating.rs b/src/layout/floating.rs
  
 diff -ruN a/src/layout/scrolling.rs b/src/layout/scrolling.rs
 --- a/src/layout/scrolling.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layout/scrolling.rs	2026-12-30 10:25:40.062951588 -0800
++++ b/src/layout/scrolling.rs	2026-12-30 10:25:40.000000000 -0800
 @@ -14,7 +14,7 @@
  use super::monitor::InsertPosition;
  use super::tab_indicator::{TabIndicator, TabIndicatorRenderElement, TabInfo};
@@ -1113,7 +1131,7 @@ diff -ruN a/src/layout/scrolling.rs b/src/layout/scrolling.rs
  
 diff -ruN a/src/layout/tests.rs b/src/layout/tests.rs
 --- a/src/layout/tests.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layout/tests.rs	2026-12-30 10:25:40.062951588 -0800
++++ b/src/layout/tests.rs	2026-12-30 10:25:40.000000000 -0800
 @@ -3086,6 +3086,79 @@
  }
  
@@ -1196,7 +1214,7 @@ diff -ruN a/src/layout/tests.rs b/src/layout/tests.rs
          Op::AddOutput(3),
 diff -ruN a/src/layout/tile.rs b/src/layout/tile.rs
 --- a/src/layout/tile.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layout/tile.rs	2026-12-30 10:25:40.062951588 -0800
++++ b/src/layout/tile.rs	2026-12-30 10:25:40.000000000 -0800
 @@ -35,6 +35,12 @@
      baba_is_float_offset, round_logical_in_physical, round_logical_in_physical_max1,
  };
@@ -1341,7 +1359,7 @@ diff -ruN a/src/layout/tile.rs b/src/layout/tile.rs
              let p = fullscreen_progress as f32;
 diff -ruN a/src/layout/workspace.rs b/src/layout/workspace.rs
 --- a/src/layout/workspace.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layout/workspace.rs	2026-12-30 10:25:40.062951588 -0800
++++ b/src/layout/workspace.rs	2026-12-30 10:25:40.000000000 -0800
 @@ -154,6 +154,16 @@
      pub window: W::Id,
      pub original_window_size: Size<f64, Logical>,
@@ -1361,7 +1379,7 @@ diff -ruN a/src/layout/workspace.rs b/src/layout/workspace.rs
  /// Resolved width or height in logical pixels.
 diff -ruN a/src/niri.rs b/src/niri.rs
 --- a/src/niri.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/niri.rs	2026-12-30 13:09:29.522303394 -0800
++++ b/src/niri.rs	2026-12-31 12:41:56.954233594 -0800
 @@ -153,6 +153,7 @@
  use crate::protocols::virtual_pointer::VirtualPointerManagerState;
  use crate::render_helpers::blur::BlurOptions;
@@ -2088,7 +2106,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          if self.window_mru_ui.is_open() {
              return;
          }
-@@ -6311,6 +6755,263 @@
+@@ -6311,6 +6755,280 @@
          // bit, and even if the delay was zero, we're drawing the same contents anyway.
      }
  
@@ -2131,6 +2149,23 @@ diff -ruN a/src/niri.rs b/src/niri.rs
 +            let size = output_size(output);
 +            state.theme_fade = Some(ThemeFade::new_black(size, clock.clone()));
 +        }
++        self.queue_redraw_all();
++    }
++
++    /// Signal: snap the desktop to black and hold it while a hot-plug output
++    /// connect/disconnect reconfigures the layout, hiding the window
++    /// move/resize behind black. The reload (or the safety timer) fades back in.
++    pub fn fade_out_for_hotplug(&mut self) {
++        let _span = tracy_client::span!("Niri::fade_out_for_hotplug");
++
++        let clock = self.clock.clone();
++        for (output, state) in self.output_state.iter_mut() {
++            let size = output_size(output);
++            state.theme_fade = Some(ThemeFade::new_black(size, clock.clone()));
++        }
++        // Outputs that connect during this transition start held black too.
++        self.pending_theme_fade = Some(PendingThemeFade::Hold);
++        self.schedule_login_fade_fallback();
 +        self.queue_redraw_all();
 +    }
 +
@@ -2352,7 +2387,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      pub fn recompute_window_rules(&mut self) {
          let _span = tracy_client::span!("Niri::recompute_window_rules");
  
-@@ -6523,6 +7224,7 @@
+@@ -6523,6 +7241,7 @@
          ScreenshotUi = ScreenshotUiRenderElement,
          WindowMruUi = WindowMruUiRenderElement<R>,
          ExitConfirmDialog = ExitConfirmDialogRenderElement,
@@ -2362,7 +2397,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          RelocatedMemoryBuffer = RelocateRenderElement<MemoryRenderBufferRenderElement<R>>,
 diff -ruN a/src/render_helpers/framebuffer_effect.rs b/src/render_helpers/framebuffer_effect.rs
 --- a/src/render_helpers/framebuffer_effect.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/render_helpers/framebuffer_effect.rs	2026-12-30 10:25:40.062951588 -0800
++++ b/src/render_helpers/framebuffer_effect.rs	2026-12-30 10:25:40.000000000 -0800
 @@ -38,6 +38,7 @@
      blur_options: Option<BlurOptions>,
      noise: f32,
@@ -2412,7 +2447,7 @@ diff -ruN a/src/render_helpers/framebuffer_effect.rs b/src/render_helpers/frameb
          )
 diff -ruN a/src/ui/fade.rs b/src/ui/fade.rs
 --- a/src/ui/fade.rs	1969-12-31 16:00:00.000000000 -0800
-+++ b/src/ui/fade.rs	2026-12-30 13:06:18.724911679 -0800
++++ b/src/ui/fade.rs	2026-12-30 13:06:18.000000000 -0800
 @@ -0,0 +1,144 @@
 +//! Shared timing and easing for Signal's compositor fades (theme/wallpaper
 +//! transitions, lock screen, login/unlock and screen transitions).
@@ -2560,7 +2595,7 @@ diff -ruN a/src/ui/fade.rs b/src/ui/fade.rs
 +}
 diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
 --- a/src/ui/hotkey_overlay.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/ui/hotkey_overlay.rs	2026-12-30 12:12:35.776969130 -0800
++++ b/src/ui/hotkey_overlay.rs	2026-12-30 12:12:35.000000000 -0800
 @@ -1,56 +1,204 @@
  use std::cell::RefCell;
 -use std::cmp::max;
@@ -4323,7 +4358,7 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
  fn prettify_keysym_name(screen_reader: bool, name: &str) -> String {
 diff -ruN a/src/ui/lock_fade.rs b/src/ui/lock_fade.rs
 --- a/src/ui/lock_fade.rs	1969-12-31 16:00:00.000000000 -0800
-+++ b/src/ui/lock_fade.rs	2026-12-30 12:12:43.853204585 -0800
++++ b/src/ui/lock_fade.rs	2026-12-30 12:12:43.000000000 -0800
 @@ -0,0 +1,121 @@
 +use std::path::{Path, PathBuf};
 +use std::time::Duration;
@@ -4448,7 +4483,7 @@ diff -ruN a/src/ui/lock_fade.rs b/src/ui/lock_fade.rs
 +}
 diff -ruN a/src/ui/mod.rs b/src/ui/mod.rs
 --- a/src/ui/mod.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/ui/mod.rs	2026-12-30 12:12:35.780969248 -0800
++++ b/src/ui/mod.rs	2026-12-30 12:12:35.000000000 -0800
 @@ -1,6 +1,10 @@
  pub mod config_error_notification;
  pub mod exit_confirm_dialog;
@@ -4462,7 +4497,7 @@ diff -ruN a/src/ui/mod.rs b/src/ui/mod.rs
 +pub mod theme_fade;
 diff -ruN a/src/ui/overview_close.rs b/src/ui/overview_close.rs
 --- a/src/ui/overview_close.rs	1969-12-31 16:00:00.000000000 -0800
-+++ b/src/ui/overview_close.rs	2026-12-30 10:25:40.066951708 -0800
++++ b/src/ui/overview_close.rs	2026-12-30 10:25:40.000000000 -0800
 @@ -0,0 +1,221 @@
 +use std::cell::RefCell;
 +use std::collections::HashMap;
@@ -4687,7 +4722,7 @@ diff -ruN a/src/ui/overview_close.rs b/src/ui/overview_close.rs
 +}
 diff -ruN a/src/ui/screen_transition.rs b/src/ui/screen_transition.rs
 --- a/src/ui/screen_transition.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/ui/screen_transition.rs	2026-12-30 12:12:35.776969130 -0800
++++ b/src/ui/screen_transition.rs	2026-12-30 12:12:35.000000000 -0800
 @@ -8,9 +8,10 @@
  use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
  use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
@@ -4711,7 +4746,7 @@ diff -ruN a/src/ui/screen_transition.rs b/src/ui/screen_transition.rs
          };
 diff -ruN a/src/ui/theme_fade.rs b/src/ui/theme_fade.rs
 --- a/src/ui/theme_fade.rs	1969-12-31 16:00:00.000000000 -0800
-+++ b/src/ui/theme_fade.rs	2026-12-30 13:08:38.008844508 -0800
++++ b/src/ui/theme_fade.rs	2026-12-30 13:08:38.000000000 -0800
 @@ -0,0 +1,100 @@
 +use std::time::Duration;
 +

@@ -44,39 +44,63 @@ function M.main(args)
   end
 
   local screen = Gdk.Screen.get_default()
-  local win = Gtk.Window({ title = "Signal Backdrop", type = Gtk.WindowType.TOPLEVEL })
-  win:set_decorated(false)
-  win:set_app_paintable(true)
   local visual = screen:get_rgba_visual()
-  if visual then win:set_visual(visual) end
-  GtkLayerShell.init_for_window(win)
-  GtkLayerShell.set_namespace(win, "signal-de-backdrop")
-  GtkLayerShell.set_layer(win, GtkLayerShell.Layer.BACKGROUND)
-  for _, edge in ipairs({
-    GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT,
-    GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM,
-  }) do
-    GtkLayerShell.set_anchor(win, edge, true)
-  end
-  GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.NONE)
-  GtkLayerShell.set_exclusive_zone(win, -1)
 
-  local area = Gtk.DrawingArea()
-  area:set_hexpand(true)
-  area:set_vexpand(true)
-  area.on_draw = function(_, cr)
-    local alloc = area:get_allocation()
-    local w, h = alloc.width, alloc.height
-    if w <= 0 or h <= 0 then return true end
-    local pw, ph = pb:get_width(), pb:get_height()
-    cr:save()
-    cr:scale(w / pw, h / ph)
-    Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
-    cr:paint()
-    cr:restore()
-    return true
+  local function make_window(monitor)
+    local win = Gtk.Window({ title = "Signal Backdrop", type = Gtk.WindowType.TOPLEVEL })
+    win:set_decorated(false)
+    win:set_app_paintable(true)
+    if visual then win:set_visual(visual) end
+    GtkLayerShell.init_for_window(win)
+    GtkLayerShell.set_namespace(win, "signal-de-backdrop")
+    GtkLayerShell.set_layer(win, GtkLayerShell.Layer.BACKGROUND)
+    for _, edge in ipairs({
+      GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT,
+      GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM,
+    }) do
+      GtkLayerShell.set_anchor(win, edge, true)
+    end
+    GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.NONE)
+    GtkLayerShell.set_exclusive_zone(win, -1)
+    if monitor then
+      pcall(function() GtkLayerShell.set_monitor(win, monitor) end)
+    end
+
+    local area = Gtk.DrawingArea()
+    area:set_hexpand(true)
+    area:set_vexpand(true)
+    area.on_draw = function(_, cr)
+      local alloc = area:get_allocation()
+      local w, h = alloc.width, alloc.height
+      if w <= 0 or h <= 0 then return true end
+      local pw, ph = pb:get_width(), pb:get_height()
+      cr:save()
+      cr:scale(w / pw, h / ph)
+      Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+      cr:paint()
+      cr:restore()
+      return true
+    end
+    win:add(area)
+    return win
   end
-  win:add(area)
+
+  -- One backdrop surface per output so the blurred wallpaper covers every
+  -- monitor; fall back to a single surface when monitor enumeration fails.
+  local windows = {}
+  local display = Gdk.Display.get_default()
+  local n = 0
+  if display then
+    local ok, count = pcall(function() return display:get_n_monitors() end)
+    if ok and type(count) == "number" then n = count end
+  end
+  if n > 0 then
+    for i = 0, n - 1 do
+      windows[#windows + 1] = make_window(display:get_monitor(i))
+    end
+  else
+    windows[#windows + 1] = make_window(nil)
+  end
 
   local function quit()
     B.unregister()
@@ -87,9 +111,9 @@ function M.main(args)
 
   B.stop_old()
   B.register(signature)
-  win:show_all()
+  for _, win in ipairs(windows) do win:show_all() end
   Gtk.main()
-  if win then win:destroy() end
+  for _, win in ipairs(windows) do win:destroy() end
   B.unregister()
 end
 

@@ -15,6 +15,12 @@ M.DEFAULTS = {
   mode = "auto",
   transform = "normal",
   vrr = "off",
+  -- Logical position "x,y" (Niri scales outputs in logical pixels), or "auto".
+  position = "auto",
+  -- "off" disables the output (Niri `off`); "on" is the default.
+  enabled = "on",
+  -- "on" marks this output as primary (Waybar target + Niri focus-at-startup).
+  primary = "off",
 }
 
 -- Target virtual resolution: 3840x2160 at 125% = 3072x1728. Pick the largest
@@ -121,41 +127,108 @@ local function normalize(data)
   return list
 end
 
+local outputs_cache = { list = nil, live = false, at = 0 }
+
 function M.outputs()
+  -- Cache within the current wall-clock second so a single render doesn't
+  -- re-query Niri once per output (decode_settings -> profile_key -> outputs).
+  if outputs_cache.list and os.time() == outputs_cache.at then
+    return outputs_cache.list, outputs_cache.live
+  end
   local ok, _, out = U.run("niri-sde msg --json outputs 2>/dev/null", { log = "/dev/null" })
+  local list, live
   if ok and out and out ~= "" then
     local data = Json.decode(out)
     if type(data) == "table" then
       U.mkdir(S.USER_CONFIG)
       U.write(M.CACHE_FILE, out)
-      return normalize(data), true
+      list, live = normalize(data), true
     end
   end
-  local cached = U.read(M.CACHE_FILE)
-  if cached and cached ~= "" then
-    local data = Json.decode(cached)
-    if type(data) == "table" then return normalize(data), false end
+  if not list then
+    local cached = U.read(M.CACHE_FILE)
+    if cached and cached ~= "" then
+      local data = Json.decode(cached)
+      if type(data) == "table" then list, live = normalize(data), false end
+    end
   end
-  return {}, false
+  list = list or {}
+  outputs_cache = { list = list, live = live == true, at = os.time() }
+  return list, live
 end
 
-function M.decode_settings(raw)
+-- The stable signature of the currently-connected monitor set. Settings are
+-- keyed by this profile so a monitor's scale/mode/orientation/position follow
+-- the whole configuration and switch when the set changes (e.g. unplugging an
+-- external monitor).
+function M.profile_key()
+  local names = {}
+  for _, out in ipairs(M.outputs()) do
+    names[#names + 1] = out.key
+  end
+  table.sort(names)
+  return table.concat(names, "\t")
+end
+
+-- Decode the full per-profile settings map ({ profile -> { monitor -> settings } }),
+-- migrating the legacy flat (monitor -> settings) format under the current
+-- profile.
+function M.decode_profiles(raw)
   raw = raw or require("signal.theme").load_raw()
   local value = raw.display_outputs
   if not value or value == "" then return {} end
   local decoded = Json.decode(value)
-  if type(decoded) == "table" then return decoded end
-  return {}
+  if type(decoded) ~= "table" then return {} end
+  if next(decoded) == nil then return {} end
+  local legacy = true
+  for _, v in pairs(decoded) do
+    if type(v) == "table" then
+      for k in pairs(v) do
+        if M.DEFAULTS[k] == nil then legacy = false; break end
+      end
+      if not legacy then break end
+    end
+  end
+  if legacy then
+    local profiles = { [M.profile_key()] = decoded }
+    -- Persist the migrated nested format so the legacy settings are frozen under
+    -- the profile they were captured for, instead of re-wrapping under whatever
+    -- profile is active on each later read (e.g. after an unplug).
+    pcall(function()
+      local T = require("signal.theme")
+      local fresh = T.load_raw()
+      if fresh.display_outputs == value then
+        T.set_many({ display_outputs = M.encode_profiles(profiles) })
+      end
+    end)
+    return profiles
+  end
+  return decoded
 end
 
-function M.encode_settings(map)
-  if next(map) == nil then return "{}" end
-  local sorted = {}
-  for key in pairs(map) do sorted[#sorted + 1] = key end
-  table.sort(sorted)
+-- Encode the full per-profile settings map (stable key ordering).
+function M.encode_profiles(profiles)
+  if next(profiles) == nil then return "{}" end
+  local ps = {}
+  for p in pairs(profiles) do ps[#ps + 1] = p end
+  table.sort(ps)
   local out = {}
-  for _, key in ipairs(sorted) do out[key] = map[key] end
+  for _, p in ipairs(ps) do
+    local monitors = profiles[p]
+    local ms = {}
+    for m in pairs(monitors) do ms[#ms + 1] = m end
+    table.sort(ms)
+    local mo = {}
+    for _, m in ipairs(ms) do mo[m] = monitors[m] end
+    out[p] = mo
+  end
   return Json.encode(out)
+end
+
+-- The current profile's flat per-monitor settings map.
+function M.decode_settings(raw)
+  raw = raw or require("signal.theme").load_raw()
+  return M.decode_profiles(raw)[M.profile_key()] or {}
 end
 
 function M.settings_for(out, raw)
@@ -172,7 +245,10 @@ end
 function M.set(out, field, value)
   local T = require("signal.theme")
   local raw = T.load_raw()
-  local map = M.decode_settings(raw)
+  local profiles = M.decode_profiles(raw)
+  local pk = M.profile_key()
+  local map = profiles[pk] or {}
+  profiles[pk] = map
   local key = out.key or M.stable_name(out)
   local cur = M.settings_for(out, raw)
   cur[field] = tostring(value)
@@ -184,11 +260,151 @@ function M.set(out, field, value)
     end
   end
   if all_default then map[key] = nil else map[key] = entry end
-  local updates = { display_outputs = M.encode_settings(map) }
+  local updates = { display_outputs = M.encode_profiles(profiles) }
   if field == "scale" and tostring(value) == "auto" and raw.default_scale ~= "auto" then
     updates.default_scale = "auto"
   end
   T.set_many(updates)
+  return true
+end
+
+-- Parse a stored "x,y" position into integer logical-pixel coordinates, or nil
+-- when unset/auto/unparseable. Niri's `position x=… y=…` takes integers only, so
+-- a fractional logical position (which scaled outputs can produce) is rounded to
+-- the nearest integer here and everywhere it is consumed.
+function M.parse_position(pos)
+  if pos == nil or pos == "auto" or pos == "" then return nil end
+  local x, y = tostring(pos):match("^(-?%d+%.?%d*)%s*,%s*(-?%d+%.?%d*)$")
+  if x and y then
+    return math.floor(tonumber(x) + 0.5), math.floor(tonumber(y) + 0.5)
+  end
+  return nil
+end
+
+-- Snap a dragged monitor (lw×lh at (x,y)) into the cell around a reference
+-- monitor. The surrounding cells are sized to the dragged monitor itself, so a
+-- two-monitor setup forms a 3×3 grid: the reference in the centre, four
+-- orthogonal edge cells (valid), and four corner cells (diagonal, rejected).
+-- Returns the snapped position, or nil when the centre lands in a corner, the
+-- reference's own cell, or outside the 3×3 grid. Pure, so it is unit-testable
+-- independent of GTK.
+function M.snap_grid(x, y, lw, lh, others)
+  local cx = x + lw / 2
+  local cy = y + lh / 2
+  local function clamp_range(v, lo, hi)
+    if lo > hi then return (lo + hi) / 2 end
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+  end
+  for _, o in ipairs(others) do
+    if cy >= o.y and cy < o.y + o.lh then
+      -- Centre row: left or right of o.
+      if cx >= o.x + o.lw and cx < o.x + o.lw + lw then
+        return o.x + o.lw, clamp_range(y, o.y, o.y + o.lh - lh)
+      elseif cx >= o.x - lw and cx < o.x then
+        return o.x - lw, clamp_range(y, o.y, o.y + o.lh - lh)
+      end
+    elseif cx >= o.x and cx < o.x + o.lw then
+      -- Centre column: above or below o.
+      if cy >= o.y + o.lh and cy < o.y + o.lh + lh then
+        return clamp_range(x, o.x, o.x + o.lw - lw), o.y + o.lh
+      elseif cy >= o.y - lh and cy < o.y then
+        return clamp_range(x, o.x, o.x + o.lw - lw), o.y - lh
+      end
+    end
+  end
+  return nil
+end
+
+-- Logical position ("x,y") configured for an output, or nil when automatic.
+function M.position_of(out, raw)
+  raw = raw or require("signal.theme").load_raw()
+  return M.parse_position(M.settings_for(out, raw).position)
+end
+
+function M.enabled(out, raw)
+  raw = raw or require("signal.theme").load_raw()
+  return M.settings_for(out, raw).enabled ~= "off"
+end
+
+function M.primary_of(out, raw)
+  raw = raw or require("signal.theme").load_raw()
+  return M.settings_for(out, raw).primary == "on"
+end
+
+-- The primary output (Waybar target + focus-at-startup). Falls back to the
+-- first connected output when none is marked primary.
+function M.primary_output(raw)
+  raw = raw or require("signal.theme").load_raw()
+  for _, out in ipairs(M.outputs()) do
+    if M.settings_for(out, raw).primary == "on" then return out end
+  end
+  return (M.outputs())[1]
+end
+
+-- Connected outputs that are not disabled (used for layout and Waybar output).
+function M.enabled_outputs(raw)
+  raw = raw or require("signal.theme").load_raw()
+  local out = {}
+  for _, o in ipairs(M.outputs()) do
+    if M.enabled(o, raw) then out[#out + 1] = o end
+  end
+  return out
+end
+
+-- Clear every output's explicit position so they auto-place again.
+function M.reset_positions()
+  local T = require("signal.theme")
+  local raw = T.load_raw()
+  local profiles = M.decode_profiles(raw)
+  local pk = M.profile_key()
+  local map = profiles[pk] or {}
+  profiles[pk] = map
+  for k, entry in pairs(map) do
+    if entry and entry.position then
+      entry.position = nil
+      local all_default = true
+      for f, d in pairs(M.DEFAULTS) do
+        if (entry[f] or d) ~= d then all_default = false; break end
+      end
+      if all_default then map[k] = nil end
+    end
+  end
+  T.set_many({ display_outputs = M.encode_profiles(profiles) })
+  return true
+end
+
+-- Mark one output primary and clear the flag on every other output.
+function M.set_primary(out)
+  local T = require("signal.theme")
+  local raw = T.load_raw()
+  local profiles = M.decode_profiles(raw)
+  local pk = M.profile_key()
+  local map = profiles[pk] or {}
+  profiles[pk] = map
+  local key = out.key or M.stable_name(out)
+  local function prune(k, entry)
+    local all_default = true
+    for f, d in pairs(M.DEFAULTS) do
+      if (entry[f] or d) ~= d then all_default = false; break end
+    end
+    if all_default then map[k] = nil end
+  end
+  for k, entry in pairs(map) do
+    if entry and entry.primary == "on" and k ~= key then
+      entry.primary = "off"
+      prune(k, entry)
+    end
+  end
+  local cur = M.settings_for(out, raw)
+  cur.primary = "on"
+  local entry, all_default = {}, true
+  for f, d in pairs(M.DEFAULTS) do
+    if cur[f] ~= d then entry[f] = cur[f]; all_default = false end
+  end
+  if all_default then map[key] = nil else map[key] = entry end
+  T.set_many({ display_outputs = M.encode_profiles(profiles) })
   return true
 end
 
@@ -220,6 +436,20 @@ function M.render_blocks(raw)
       s[k] = entry[k] or default
     end
     local lines = {}
+    if s.enabled == "off" then
+      blocks[#blocks + 1] = "output " .. kdl_string(key) .. " {\n    off\n}"
+      return
+    end
+    if s.position ~= "auto" then
+      local x, y = M.parse_position(s.position)
+      if x and y then
+        lines[#lines + 1] = "    position x=" .. M.format_number(x) ..
+          " y=" .. M.format_number(y)
+      end
+    end
+    if s.primary == "on" then
+      lines[#lines + 1] = "    focus-at-startup"
+    end
     local scale = s.scale
     if scale == "auto" then
       if raw.default_scale == "auto" then

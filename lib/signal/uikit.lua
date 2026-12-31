@@ -245,6 +245,20 @@ function M.create_surface(opts)
 
   local SW = math.max(640, screen:get_width())
   local SH = math.max(480, screen:get_height())
+  -- Size right-anchored dropdowns against Signal's primary output (the Waybar
+  -- host) rather than GDK's primary monitor or the virtual screen, so the panel
+  -- lands at the upper-right of the monitor the bar is on.
+  local ok_disp, Display = pcall(require, "signal.display")
+  if ok_disp and Display then
+    local primary = Display.primary_output()
+    if primary then
+      local lw, lh = Display.logical_size(primary)
+      if lw and lh then
+        SW = math.max(640, math.floor(lw + 0.5))
+        SH = math.max(480, math.floor(lh + 0.5))
+      end
+    end
+  end
   return { win = win, area = area, screen = screen, SW = SW, SH = SH }
 end
 

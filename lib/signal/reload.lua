@@ -74,7 +74,9 @@ function M.reload(log, opts)
 
   -- Full theme switches snapshot the whole desktop and fade it to black
   -- first, apply all changes behind black, then fade the new desktop back in.
-  if live and opts.fade and not opts.theme_only and U.exists(niri_bin()) then
+  -- Fading is the default: any reload (including hot-plug) fades every output
+  -- unless a caller explicitly opts out with fade=false.
+  if live and opts.fade ~= false and not opts.theme_only and U.exists(niri_bin()) then
     if niri_action("signal-fade-out") then
       fade_out = true
       fade_started_at = mono_seconds()

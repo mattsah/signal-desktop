@@ -611,6 +611,17 @@ function M.mapping(t, lock_palette)
   -- give it the same output scale/mode so the login screen uses the same
   -- logical resolution and CSS pixel size as the lock screen and session.
   m.greeter_outputs_kdl = require("signal.display").render_blocks(t) or ""
+  -- Waybar renders on the primary output only when several outputs are enabled
+  -- (single-output and mirrored setups keep the bar on every output).
+  local Display = require("signal.display")
+  local enabled_outputs = Display.enabled_outputs(t)
+  m.waybar_output = ""
+  if #enabled_outputs > 1 then
+    local primary = Display.primary_output(t) or enabled_outputs[1]
+    if primary and primary.name and primary.name ~= "" then
+      m.waybar_output = '  "output": ["' .. primary.name:gsub('"', '\\"') .. '"],'
+    end
+  end
   m.focus_follows_mouse = (t.focus_model ~= "click") and "    focus-follows-mouse"
     or "    // click-to-focus: focus-follows-mouse disabled"
   return m

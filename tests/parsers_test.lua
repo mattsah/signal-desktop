@@ -331,6 +331,90 @@ tests["Niri display JSON parsing prefers current mode and falls back to logical"
   H.eq(D.auto_scale(5120, 2880), 1.5)
 end
 
+tests["display positions parse fractional logical pixels and render them"] = function()
+  local D = require("signal.display")
+  -- Scaled outputs can produce fractional logical positions (e.g. 2121.6);
+  -- Niri's `position x=… y=…` takes integers only, so these must be rounded
+  -- rather than dropped (which left the editor preview and the compositor
+  -- disagreeing) or emitted verbatim (which fails Niri validation).
+  local x, y = D.parse_position("2121.6,1728")
+  H.eq(x, 2122); H.eq(y, 1728)
+  x, y = D.parse_position("537.6,1900.8")
+  H.eq(x, 538); H.eq(y, 1901)
+  x, y = D.parse_position("-1536,100")
+  H.eq(x, -1536); H.eq(y, 100)
+  x, y = D.parse_position("3072,0")
+  H.eq(x, 3072); H.eq(y, 0)
+  H.eq(D.parse_position("auto"), nil)
+  H.eq(D.parse_position(nil), nil)
+  H.eq(D.parse_position(""), nil)
+  H.eq(D.parse_position("garbage"), nil)
+  -- render_blocks must emit an integer position so Niri accepts the config.
+  local saved_outputs = D.outputs
+  D.outputs = function()
+    return { { name = "DP-7", key = "Big",
+      modes = { { width = 3840, height = 2160 } }, current_mode = 0 } }
+  end
+  local blocks = D.render_blocks({
+    display_outputs = '{"Small":{"position":"2121.6,1728"}}', default_scale = "auto",
+  })
+  D.outputs = saved_outputs
+  H.contains(blocks, 'position x=2122 y=1728', "fractional position rendered as integer")
+end
+
+tests["arrangement grid snaps to orthogonal cells and rejects diagonals"] = function()
+  local D = require("signal.display")
+  local big = { x = 0, y = 0, lw = 3072, lh = 1728 }
+  -- Small monitor (1536x960) snapped around the big one; the perpendicular axis
+  -- is clamped to the neighbour's span, never a free gap or a diagonal.
+  local x, y = D.snap_grid(3072, 384, 1536, 960, { big })
+  H.eq(x, 3072); H.eq(y, 384) -- right of big, vertical fine-tune kept
+  x, y = D.snap_grid(-1000, 384, 1536, 960, { big })
+  H.eq(x, -1536); H.eq(y, 384) -- left of big
+  x, y = D.snap_grid(768, -800, 1536, 960, { big })
+  H.eq(x, 768); H.eq(y, -960) -- above big
+  x, y = D.snap_grid(768, 2000, 1536, 960, { big })
+  H.eq(x, 768); H.eq(y, 1728) -- below big
+  -- Perpendicular is clamped into the neighbour's span when the dragged monitor
+  -- overshoots it slightly (still within the adjacent cell).
+  x, y = D.snap_grid(3072, 800, 1536, 960, { big })
+  H.eq(x, 3072); H.eq(y, 768)
+  -- Diagonal cells are rejected (nil).
+  local nx, ny = D.snap_grid(3072, -960, 1536, 960, { big })
+  H.eq(nx, nil); H.eq(ny, nil)
+  nx, ny = D.snap_grid(4608, 1728, 1536, 960, { big })
+  H.eq(nx, nil); H.eq(ny, nil)
+  -- Outside the 3x3 grid is also rejected.
+  nx, ny = D.snap_grid(5000, 0, 1536, 960, { big })
+  H.eq(nx, nil); H.eq(ny, nil)
+end
+
+tests["display settings follow the connected-monitor profile"] = function()
+  local D = require("signal.display")
+  local saved = D.outputs
+  -- Two monitors connected: profile key is the sorted stable names.
+  D.outputs = function()
+    return { { name = "eDP-1", key = "eDP-1" }, { name = "DP-7", key = "Samsung" } }
+  end
+  H.eq(D.profile_key(), "Samsung\teDP-1", "profile key is the sorted monitor set")
+  -- Legacy flat map migrates under the current profile.
+  local profiles = D.decode_profiles({ display_outputs = '{"eDP-1":{"scale":"1.25"}}' })
+  H.ok(profiles["Samsung\teDP-1"] ~= nil, "legacy flat map migrated under current profile")
+  H.eq(profiles["Samsung\teDP-1"]["eDP-1"].scale, "1.25", "monitor entry preserved")
+  -- decode_settings selects the current profile's map, not another profile's.
+  local raw = { display_outputs =
+    '{"Samsung\\teDP-1":{"eDP-1":{"scale":"1.25"}},"eDP-1":{"eDP-1":{"scale":"1"}}}' }
+  local settings = D.decode_settings(raw)
+  H.eq(settings["eDP-1"].scale, "1.25", "current profile's settings selected")
+  -- encode_profiles round-trips deterministically.
+  local enc = D.encode_profiles({
+    ["eDP-1"] = { ["eDP-1"] = { scale = "1" } },
+    ["Samsung\teDP-1"] = { ["Samsung"] = { scale = "1.25" }, ["eDP-1"] = { scale = "1.25" } },
+  })
+  H.contains(enc, "Samsung\\teDP-1", "profile key encoded")
+  D.outputs = saved
+end
+
 -- Waybar JSON contract ------------------------------------------------------
 
 tests["waybar Bluetooth payload covers states and multiple devices"] = function()

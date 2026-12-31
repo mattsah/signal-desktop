@@ -2218,7 +2218,7 @@ local function display_output_setting_row(out, field, label_text, options, opts)
     if tostring(now) == tostring(val) then return end
     Display.set(out, field, val)
     apply({ setting = "display:" .. tostring(out.key or out.name or "output") .. ":" .. field,
-      skip_wallpaper = true, skip_mako = true, rebuild = true, fade = false })
+      skip_wallpaper = true, skip_mako = true, skip_waybar_fade = true, rebuild = true })
     set_status(label_text .. ": " .. option_label(options, val))
   end, {
     placeholder = opts.placeholder or "Search…",
@@ -2226,12 +2226,386 @@ local function display_output_setting_row(out, field, label_text, options, opts)
   })
 end
 
+-- Drag-to-arrange monitor editor: draws each enabled output as a scaled
+-- rectangle, lets the user drag bodies to set logical position (snapping to
+-- neighbours and the origin), and click a corner dot to mark an output primary.
+local function build_arrangement(box)
+  local outputs = Display.enabled_outputs(state.raw)
+  if #outputs < 2 then return end
+  local t = state.theme
+  local font = t.font or "Source Sans Pro"
+  local fs = tonumber(t.font_size) or 12
+
+  local items = {}
+  for _, out in ipairs(outputs) do
+    local lw, lh = Display.logical_size(out)
+    if not lw then
+      local pw, ph = Display.physical_size(out)
+      local sc = (out.logical and tonumber(out.logical.scale)) or 1
+      lw = pw and math.max(320, math.floor(pw / sc + 0.5)) or nil
+      lh = ph and math.max(200, math.floor(ph / sc + 0.5)) or nil
+    end
+    lw, lh = lw or 960, lh or 540
+    local x, y = Display.position_of(out, state.raw)
+    if x == nil and out.logical then
+      -- No saved position: mirror Niri's actual (auto) placement so the preview
+      -- matches what the compositor is really doing.
+      local lx = tonumber(out.logical.x)
+      local ly = tonumber(out.logical.y)
+      if lx then x, y = lx, ly or 0 end
+    end
+    items[#items + 1] = { out = out, name = out.name or out.key or "Output",
+      lw = lw, lh = lh, x = x, y = y }
+  end
+
+  -- Auto-place any output that still has no position (stacking right).
+  table.sort(items, function(a, b) return tostring(a.out.key) < tostring(b.out.key) end)
+  local px = 0
+  for _, it in ipairs(items) do
+    if it.x == nil then it.x, it.y = px, 0 end
+    px = math.max(px, it.x + it.lw)
+  end
+
+  -- The largest monitor is the anchor: the grid forms a 3x3 around it, with the
+  -- surrounding cells sized to the largest other monitor so every monitor has a
+  -- full position on any side. Smaller monitors may sit at negative positions
+  -- above/left of the anchor.
+  local function anchor_and_others()
+    local anchor = items[1]
+    for _, it in ipairs(items) do
+      if it.lw * it.lh > anchor.lw * anchor.lh then anchor = it end
+    end
+    local ow, oh = 0, 0
+    for _, it in ipairs(items) do
+      if it ~= anchor then
+        ow = math.max(ow, it.lw)
+        oh = math.max(oh, it.lh)
+      end
+    end
+    return anchor, ow, oh
+  end
+
+  -- Anchor the largest monitor at the origin so the grid stays aligned.
+  local function normalize_to_largest()
+    local anchor = anchor_and_others()
+    local sx, sy = anchor.x, anchor.y
+    for _, it in ipairs(items) do
+      it.x = it.x - sx
+      it.y = it.y - sy
+    end
+  end
+  normalize_to_largest()
+
+  -- The full 3x3 grid bounds (the anchor plus one surrounding cell per side).
+  local function full_bounds()
+    local anchor, ow, oh = anchor_and_others()
+    return anchor.x - ow, anchor.y - oh,
+      anchor.x + anchor.lw + ow, anchor.y + anchor.lh + oh
+  end
+
+  -- Effective primary (explicit flag, else the first enabled output), shown as
+  -- the checked radio dot and used as the drag target for the primary marker.
+  local primary_out = Display.primary_output(state.raw)
+  local primary_key = primary_out and primary_out.key or nil
+
+  local area = Gtk.DrawingArea()
+  area:set_size_request(600, 360)
+  area:set_hexpand(true)
+  for _, mask in ipairs({ "BUTTON_PRESS_MASK", "BUTTON_RELEASE_MASK",
+    "POINTER_MOTION_MASK", "LEAVE_NOTIFY_MASK" }) do
+    pcall(function() area:add_events(Gdk.EventMask[mask]) end)
+  end
+
+  local drag = nil
+  local scale, ox, oy
+
+  -- Fit the whole 3x3 grid into the drawing area and center it, returning the
+  -- target transform. Recomputed after each commit so the canvas resizes to the
+  -- full set of available positions.
+  local function relayout(aw, ah)
+    local minx, miny, maxx, maxy = full_bounds()
+    local pad = 24
+    local w, h = math.max(1, maxx - minx), math.max(1, maxy - miny)
+    local ns = math.max(0.02, math.min((aw - 2 * pad) / w, (ah - 2 * pad) / h))
+    local nox = (aw - w * ns) / 2 - minx * ns
+    local noy = (ah - h * ns) / 2 - miny * ns
+    return ns, nox, noy
+  end
+
+  local function ensure_transform(aw, ah)
+    if not scale then scale, ox, oy = relayout(aw, ah) end
+  end
+
+  -- Smoothly animate the monitors into their new positions and the transform to
+  -- its new target after a commit.
+  local function animate_commit(moves, t_ns, t_ox, t_oy)
+    local f_s, f_ox, f_oy = scale, ox, oy
+    local start = GLib.get_monotonic_time() / 1000000
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, function()
+      local now = GLib.get_monotonic_time() / 1000000
+      local p = math.max(0, math.min(1, (now - start) / 0.22))
+      local e = p * p * (3 - 2 * p)
+      for _, mv in ipairs(moves) do
+        mv.it.x = mv.from_x + (mv.to_x - mv.from_x) * e
+        mv.it.y = mv.from_y + (mv.to_y - mv.from_y) * e
+      end
+      scale = f_s + (t_ns - f_s) * e
+      ox = f_ox + (t_ox - f_ox) * e
+      oy = f_oy + (t_oy - f_oy) * e
+      area:queue_draw()
+      if p >= 1 then
+        for _, mv in ipairs(moves) do
+          mv.it.x, mv.it.y = mv.to_x, mv.to_y
+        end
+        scale, ox, oy = t_ns, t_ox, t_oy
+        return false
+      end
+      return true
+    end)
+  end
+
+  -- Snap a dragged monitor's free position to the grid cell it lands in; nil
+  -- when the cell is diagonal-only (rejected drop).
+  local function snap_item(it, fx, fy)
+    local others = {}
+    for _, o in ipairs(items) do
+      if o ~= it then others[#others + 1] = o end
+    end
+    return Display.snap_grid(fx, fy, it.lw, it.lh, others)
+  end
+
+  local function badge_center(it, s, bx, by)
+    local rx = bx + it.x * s
+    local ry = by + it.y * s
+    return rx + it.lw * s - 15, ry + 15
+  end
+
+  area.on_draw = function(_, cr)
+    local aw = area:get_allocated_width()
+    local ah = area:get_allocated_height()
+    ensure_transform(aw, ah)
+
+    -- Tick-tac-toe grid lines: only the internal divisions (the anchor's edges
+    -- extended), not the outer perimeter.
+    local anchor = anchor_and_others()
+    local gminx, gminy, gmaxx, gmaxy = full_bounds()
+    local gr, gg, gb = Auto.hex_to_rgb(t.border)
+    cr:set_source_rgba(gr, gg, gb, 0.28)
+    cr:set_line_width(1)
+    local xs = { anchor.x, anchor.x + anchor.lw }
+    for _, gx in ipairs(xs) do
+      local px = ox + gx * scale
+      cr:move_to(px, oy + gminy * scale)
+      cr:line_to(px, oy + gmaxy * scale)
+      cr:stroke()
+    end
+    local ys = { anchor.y, anchor.y + anchor.lh }
+    for _, gy in ipairs(ys) do
+      local py = oy + gy * scale
+      cr:move_to(ox + gminx * scale, py)
+      cr:line_to(ox + gmaxx * scale, py)
+      cr:stroke()
+    end
+
+    local desc = UIKit.make_desc(font, fs, false)
+    for _, it in ipairs(items) do
+      local rx = ox + it.x * scale
+      local ry = oy + it.y * scale
+      local rw = it.lw * scale
+      local rh = it.lh * scale
+      local primary = (it.out.key == primary_key)
+      local r, g, b = Auto.hex_to_rgb(t.surface_alt)
+      cr:new_path()
+      rounded_rect(cr, rx, ry, rw, rh, 8)
+      cr:set_source_rgb(r, g, b)
+      cr:fill_preserve()
+      local br, bg, bb = Auto.hex_to_rgb(t.border)
+      cr:set_line_width(1)
+      cr:set_source_rgb(br, bg, bb)
+      cr:stroke()
+      local lay, tw, th = UIKit.layout_text(cr, it.name, desc, math.max(0, rw - 12))
+      UIKit.draw_text(cr, lay, rx + (rw - tw) / 2, ry + (rh - th) / 2, t.fg, 0.9)
+      -- Primary radio dot (top-right): accent-filled with a checkmark when
+      -- primary, outlined otherwise; clicking toggles which output is primary.
+      local bx, by = badge_center(it, scale, ox, oy)
+      if primary then
+        local ar, ag, ab = Auto.hex_to_rgb(t.accent)
+        cr:new_path()
+        cr:arc(bx, by, 7, 0, 2 * math.pi)
+        cr:set_source_rgb(ar, ag, ab)
+        cr:fill()
+        local cr2, cg2, cb2 = Auto.hex_to_rgb(t.accent_fg or "#ffffff")
+        cr:set_line_width(2)
+        cr:set_source_rgb(cr2, cg2, cb2)
+        cr:move_to(bx - 3, by + 0.5)
+        cr:line_to(bx - 0.5, by + 3)
+        cr:line_to(bx + 3.5, by - 2.5)
+        cr:stroke()
+      else
+        cr:new_path()
+        cr:arc(bx, by, 7, 0, 2 * math.pi)
+        cr:set_source_rgb(br, bg, bb)
+        cr:set_line_width(1)
+        cr:stroke()
+      end
+    end
+
+    -- Ghost preview while dragging: translucent and tinted red when the cell is
+    -- a rejected diagonal.
+    if drag and drag.ghost then
+      local g = drag.ghost
+      local rx = ox + g.x * scale
+      local ry = oy + g.y * scale
+      local rw = drag.item.lw * scale
+      local rh = drag.item.lh * scale
+      local r, g2, b2 = Auto.hex_to_rgb(g.valid and t.accent or "#d64545")
+      cr:set_source_rgba(r, g2, b2, 0.35)
+      cr:new_path()
+      rounded_rect(cr, rx, ry, rw, rh, 8)
+      cr:fill()
+      cr:set_source_rgba(r, g2, b2, 0.85)
+      cr:set_line_width(2)
+      cr:stroke()
+    end
+    return true
+  end
+
+  local function hit(x, y)
+    ensure_transform(area:get_allocated_width(), area:get_allocated_height())
+    for _, it in ipairs(items) do
+      local bx, by = badge_center(it, scale, ox, oy)
+      if (x - bx) ^ 2 + (y - by) ^ 2 <= 12 ^ 2 then return it, "badge" end
+    end
+    for _, it in ipairs(items) do
+      local rx = ox + it.x * scale
+      local ry = oy + it.y * scale
+      if x >= rx and x <= rx + it.lw * scale and y >= ry and y <= ry + it.lh * scale then
+        return it, "body"
+      end
+    end
+    return nil, nil
+  end
+
+  area.on_button_press_event = function(_, event)
+    local it, zone = hit(event.x, event.y)
+    if not it then return false end
+    if zone == "badge" then
+      Display.set_primary(it.out)
+      primary_key = it.out.key
+      apply({ setting = "display:" .. it.out.key .. ":primary",
+        skip_wallpaper = true, skip_mako = true, skip_waybar_fade = true, rebuild = true })
+      set_status("Primary: " .. it.name)
+      area:queue_draw()
+      return true
+    end
+    ensure_transform(area:get_allocated_width(), area:get_allocated_height())
+    drag = { item = it, start_x = it.x, start_y = it.y,
+      mouse_x = event.x, mouse_y = event.y }
+    return true
+  end
+
+  area.on_motion_notify_event = function(_, event)
+    if not drag then return false end
+    local fx = drag.start_x + (event.x - drag.mouse_x) / scale
+    local fy = drag.start_y + (event.y - drag.mouse_y) / scale
+    local gx, gy = snap_item(drag.item, fx, fy)
+    if gx then drag.ghost = { x = gx, y = gy, valid = true }
+    else drag.ghost = { x = fx, y = fy, valid = false } end
+    area:queue_draw()
+    return true
+  end
+
+  area.on_button_release_event = function(_, event)
+    if not drag then return false end
+    local it = drag.item
+    local ghost = drag.ghost
+    drag = nil
+    if ghost and ghost.valid then
+      -- Snapshot the pre-commit layout so the commit can animate into place.
+      local old = {}
+      for _, m in ipairs(items) do old[m] = { x = m.x, y = m.y } end
+      local old_s, old_ox, old_oy = scale, ox, oy
+
+      -- Commit the new arrangement and persist it.
+      it.x, it.y = ghost.x, ghost.y
+      normalize_to_largest()
+      local new = {}
+      for _, m in ipairs(items) do
+        m.x = math.floor(m.x + 0.5)
+        m.y = math.floor(m.y + 0.5)
+        new[m] = { x = m.x, y = m.y }
+        Display.set(m.out, "position", m.x .. "," .. m.y)
+      end
+      apply({ setting = "display:arrangement",
+        skip_wallpaper = true, skip_mako = true, skip_waybar_fade = true })
+      set_status("Arranged " .. it.name)
+
+      -- Reset to the old layout, then animate the monitors and transform into
+      -- the committed arrangement.
+      for _, m in ipairs(items) do
+        local o = old[m]
+        if o then m.x, m.y = o.x, o.y end
+      end
+      scale, ox, oy = old_s, old_ox, old_oy
+      local t_ns, t_ox, t_oy =
+        relayout(area:get_allocated_width(), area:get_allocated_height())
+      local moves = {}
+      for _, m in ipairs(items) do
+        local o, n = old[m], new[m]
+        if o and n then
+          moves[#moves + 1] =
+            { it = m, from_x = o.x, from_y = o.y, to_x = n.x, to_y = n.y }
+        end
+      end
+      animate_commit(moves, t_ns, t_ox, t_oy)
+    end
+    area:queue_draw()
+    return true
+  end
+
+  -- Keep the drag alive when the pointer briefly leaves the canvas (an implicit
+  -- pointer grab still delivers the release), so a monitor can be dragged to
+  -- any visible cell without the drag being cancelled at the edge.
+  area.on_leave_notify_event = function()
+    return false
+  end
+
+  box:pack_start(area, false, false, 0)
+end
+
 local function build_display(box)
   local outputs = Display.outputs()
+
+  if #Display.enabled_outputs(state.raw) >= 2 then
+    local arr = card(box, "Arrangement")
+    build_arrangement(arr)
+    local hint = label("Drag a display to move it · click its dot to set primary", "sig-help")
+    hint:set_xalign(0.5)
+    hint:set_margin_top(2)
+    arr:pack_start(hint, false, false, 0)
+    local reset = styled_button("Reset arrangement", nil, function()
+      Display.reset_positions()
+      apply({ setting = "display:reset-arrangement",
+        skip_wallpaper = true, skip_mako = true, skip_waybar_fade = true, rebuild = true })
+      schedule_rebuild("Arrangement reset")
+    end, { valign = Gtk.Align.CENTER, halign = Gtk.Align.CENTER })
+    reset:set_margin_top(6)
+    arr:pack_start(reset, false, false, 0)
+  end
 
   for _, out in ipairs(outputs) do
     local title = (#outputs == 1) and "Output" or (out.name or "Output")
     local c = card(box, title)
+
+    if #outputs > 1 then
+      c:pack_start(toggle_row("Enabled", Display.enabled(out, state.raw), function(on)
+        if state.refreshing then return end
+        Display.set(out, "enabled", on and "on" or "off")
+        apply({ setting = "display:" .. tostring(out.key or out.name or "output") .. ":enabled",
+          skip_wallpaper = true, skip_mako = true, skip_waybar_fade = true, rebuild = true })
+        set_status("Display " .. (out.name or "") .. ": " .. (on and "On" or "Off"))
+      end), false, false, 0)
+    end
 
     local scale_options = {
       { label = "Auto", value = "auto", search = "auto default dpi" },
@@ -2332,7 +2706,7 @@ local function build_display(box)
       local value = on and "on" or "off"
       if (T.load_raw().display_reset_on_resume or "off") == value then return end
       T.set_many({ display_reset_on_resume = value })
-      apply({ setting = "display_reset_on_resume", skip_wallpaper = true, skip_mako = true, rebuild = true, fade = false })
+      apply({ setting = "display_reset_on_resume", skip_wallpaper = true, skip_mako = true, skip_waybar_fade = true, rebuild = true })
       set_status("Modeset on resume: " .. (on and "On" or "Off"))
     end), false, false, 0)
 end
