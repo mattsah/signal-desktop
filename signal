@@ -24,6 +24,8 @@ Commands:
                 settings and configs)
   purge         Remove Signal components, packages, caches, and also user
                 settings and configs
+  reset         Reset user settings, wallpapers and caches to a fresh install
+                state (keeps the installed system and compiled components)
   reload        Render theme and hot-reload the live session (no download or sudo)
   check         Print session diagnostics
 
@@ -51,12 +53,12 @@ USAGEEOF
 CMD="${1:-}"
 case "$CMD" in
   -h|--help|"") usage; exit 0 ;;
-  install|update|remove|purge|reload|check) shift ;;
+  install|update|remove|purge|reset|reload|check) shift ;;
   *) printf 'signal: unknown command %s\n\n' "$CMD" >&2; usage >&2; exit 2 ;;
 esac
 ARGS=("$@")
 
-if [ "$CMD" != "remove" ] && [ "$CMD" != "purge" ]; then
+if [ "$CMD" != "remove" ] && [ "$CMD" != "purge" ] && [ "$CMD" != "reset" ]; then
   for arg in "${ARGS[@]}"; do
     if [ "$arg" = "--help" ] || [ "$arg" = "-h" ]; then usage; exit 0; fi
   done
@@ -118,6 +120,11 @@ if [ "$CMD" = "remove" ] || [ "$CMD" = "purge" ]; then
     uninst_args=(--purge "${uninst_args[@]}")
   fi
   exec lua5.4 -e 'require("installer.uninstall").main(arg)' signal "${uninst_args[@]}"
+fi
+
+# Reset user state, keeping the installed system and compiled builds.
+if [ "$CMD" = "reset" ]; then
+  exec lua5.4 -e 'require("installer.reset").main(arg)' signal "${ARGS[@]}"
 fi
 
 # Fast paths that do not need the full installer.

@@ -10,6 +10,7 @@ Usage: signal-de <command> [args...]  (short alias: sde)
 Commands:
   install [args]   Run the idempotent installer (same as ./signal install)
   update           Pull latest changes, update dependencies, rebuild and reload
+  reset            Reset user settings, wallpapers and caches to a fresh state
   reload           Render theme and hot-reload the live session
   theme [preset]   Set accent preset, auto/manual mode or --accent #RRGGBB
   wallpaper        Apply the configured wallpaper (or manage it via wallpapers)
@@ -38,7 +39,7 @@ local function main(args)
     return
   elseif cmd == "update" then
     C.run_helper("update", rest)
-  elseif cmd == "install" or cmd == "remove" or cmd == "purge" then
+  elseif cmd == "install" or cmd == "remove" or cmd == "purge" or cmd == "reset" then
     local parts = { "exec ", require("signal.util").shell_quote(S.ROOT .. "/signal"),
       " ", cmd }
     for _, a in ipairs(rest) do parts[#parts + 1] = " " .. require("signal.util").shell_quote(a) end

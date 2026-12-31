@@ -457,14 +457,18 @@ end
 
 -- First install bootstraps three random Wallz wallpapers into the hidden
 -- library directory and selects the first one when no wallpaper is configured.
+-- It runs whenever the library is empty (a fresh install or a partial install
+-- that never reached this step), never on a normal update that keeps its
+-- wallpapers.
 function M.install_defaults(log, opts)
   opts = opts or {}
   log = log or function() end
-  if opts.first_install == false then return true end
   if opts.dry_run then
     log("would install 3 random wallpapers from the Wallz collection")
     return true
   end
+  local manifest = read_manifest()
+  if #manifest > 0 then return true end
   local Wallz = require("signal.wallz")
   if not Wallz.available() then
     log("warning: Wallz wallpaper collection is not available")

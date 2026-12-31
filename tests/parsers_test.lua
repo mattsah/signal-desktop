@@ -322,6 +322,13 @@ tests["Niri display JSON parsing prefers current mode and falls back to logical"
   H.eq(D.stable_name({ make = "Unknown", model = "X", serial = "1", name = "DP-1" }), "DP-1")
   H.eq(D.stable_name({ make = "Dell", model = "U2720Q", serial = "ABC", name = "DP-1" }),
     "Dell U2720Q ABC")
+  -- Auto scale keeps the logical resolution near the 3072x1728 target: a
+  -- 1920-wide laptop stays at 100%, 4K becomes 125%, 5K becomes 150%.
+  H.eq(D.auto_scale(1920, 1200), 1)
+  H.eq(D.auto_scale(1920, 1080), 1)
+  H.eq(D.auto_scale(2560, 1440), 1)
+  H.eq(D.auto_scale(3840, 2160), 1.25)
+  H.eq(D.auto_scale(5120, 2880), 1.5)
 end
 
 -- Waybar JSON contract ------------------------------------------------------
