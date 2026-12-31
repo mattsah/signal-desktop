@@ -84,9 +84,11 @@ local state = {
   pending_apply = nil,
   pending_changes = {},
   pending_anon = 0,
+  original_raw = nil,
   restore_scroll = nil,
   footer = nil,
   footer_label = nil,
+  apply_button = nil,
   external_picker = false,
 }
 
@@ -357,6 +359,7 @@ local function apply_now(opts)
       if not state.window then return end
       state.theme = opts.theme_override or T.load()
       state.raw = T.load_raw()
+      state.original_raw = state.raw
       update_css()
       if opts.rebuild then
         rebuild_all()
@@ -401,19 +404,55 @@ local function update_footer()
   else
     state.footer_label:set_text(" ")
   end
+  if state.apply_button then
+    state.apply_button:set_opacity(count > 0 and 1 or 0)
+    state.apply_button:set_sensitive(count > 0)
+  end
+end
+
+-- Apply the coalesced pending changes immediately (the same reload that runs
+-- on close), then reset the counter so the footer and Apply button clear.
+local function flush_pending()
+  local pending = state.pending_apply
+  state.pending_apply = nil
+  state.pending_changes = {}
+  state.pending_anon = 0
+  update_footer()
+  if pending then apply_now(pending) end
+end
+
+-- Classify the current value of a named setting against the committed
+-- (original) snapshot so reverting a change removes it from the pending set
+-- instead of counting it. The diff logic lives in settings_pending.lua so it
+-- can be tested without GTK.
+local function current_diff_state(key)
+  local cur_ok, cur = pcall(T.load_raw)
+  if not cur_ok then return "changed" end
+  return SettingsPending.diff_state(key, cur, state.original_raw or {})
 end
 
 local function apply(opts)
   opts = opts or {}
   if state.window then
-    state.pending_apply = SettingsPending.merge(state.pending_apply, opts)
     local key = opts.setting
-    if not key then
-      state.pending_anon = (state.pending_anon or 0) + 1
-      key = "anonymous:" .. tostring(state.pending_anon)
+    if key and current_diff_state(key) == "original" then
+      -- Reverted to its original value: drop it from the pending set. No
+      -- reload is queued for the revert itself.
+      if state.pending_changes then state.pending_changes[key] = nil end
+    else
+      state.pending_apply = SettingsPending.merge(state.pending_apply, opts)
+      if not key then
+        state.pending_anon = (state.pending_anon or 0) + 1
+        key = "anonymous:" .. tostring(state.pending_anon)
+      end
+      state.pending_changes = state.pending_changes or {}
+      state.pending_changes[key] = true
     end
-    state.pending_changes = state.pending_changes or {}
-    state.pending_changes[key] = true
+    -- If nothing still differs from the committed state, drop the coalesced
+    -- reload too so closing doesn't fire a pointless fade.
+    local any = false
+    for _ in pairs(state.pending_changes or {}) do any = true break end
+    if not any then state.pending_apply = nil end
     update_footer()
     refresh_settings_ui(opts)
     return true
@@ -5076,6 +5115,7 @@ function M.run(args)
   Gtk.init(nil, nil)
   state.theme = T.load()
   state.raw = T.load_raw()
+  state.original_raw = state.raw
   state.sidebar_index = sidebar_index_for(state.page)
   state.provider = Gtk.CssProvider()
   local ok_provider, err_provider = pcall(function()
@@ -5161,6 +5201,17 @@ function M.run(args)
     local title = label("Signal Settings", "sig-title")
     title:set_xalign(0.5)
     hb:set_custom_title(title)
+    -- Drag the floating window by its title bar (the custom title would
+    -- otherwise sit on top of the headerbar's default drag area).
+    hb.on_button_press_event = function(_, event)
+      if event.button == 1 then
+        local ok = pcall(function()
+          win:begin_move_drag(1, event.x_root, event.y_root, event.time)
+        end)
+        if ok then return true end
+      end
+      return false
+    end
     state.header = hb
     win:set_titlebar(hb)
     win:set_title("Signal Settings")
@@ -5179,15 +5230,9 @@ function M.run(args)
     side:set_hexpand(false)
     side:get_style_context():add_class("sig-sidebar")
     side:set_size_request(sidebar_width(wm), -1)
-    side:set_margin_start(0); side:set_margin_end(0)
-    side:set_margin_top(0); side:set_margin_bottom(0)
     local sidebar_gutter = wm.window_pad + wm.spacing
-    local side_title = label("Signal Desktop", "sig-side-title")
-    side_title:set_margin_start(sidebar_gutter)
-    side_title:set_margin_end(sidebar_gutter)
-    side_title:set_margin_top(sidebar_gutter)
-    side_title:set_margin_bottom(wm.padding)
-    side:pack_start(side_title, false, false, 0)
+    side:set_margin_start(0); side:set_margin_end(0)
+    side:set_margin_top(sidebar_gutter); side:set_margin_bottom(0)
     state.sidebar_buttons = {}
     for i, item in ipairs(SIDEBAR) do
       local btn = Gtk.ToggleButton()
@@ -5209,11 +5254,6 @@ function M.run(args)
       side:pack_start(btn, false, false, 0)
       state.sidebar_buttons[i] = btn
     end
-    local version = label("Version " .. S.VERSION, "sig-side-version")
-    version:set_margin_start(sidebar_gutter)
-    version:set_margin_end(sidebar_gutter)
-    version:set_margin_bottom(sidebar_gutter)
-    side:pack_end(version, false, false, 0)
     main:pack_start(side, false, false, 0)
 
     local scroll = Gtk.ScrolledWindow()
@@ -5246,9 +5286,19 @@ function M.run(args)
     footer_label:set_margin_top(wm.padding)
     footer_label:set_margin_bottom(wm.window_pad)
     footer:pack_start(footer_label, true, true, 0)
+    -- Apply button sits across from the change counter. It keeps its layout
+    -- slot reserved so the footer never grows/shrinks as changes come and go:
+    -- hidden state is opacity + insensitive, not a visibility toggle.
+    local apply_btn = styled_button("Apply now", nil, flush_pending)
+    apply_btn:set_margin_top(wm.padding)
+    apply_btn:set_margin_bottom(wm.window_pad)
+    apply_btn:set_opacity(0)
+    apply_btn:set_sensitive(false)
+    footer:pack_end(apply_btn, false, false, 0)
     root:pack_end(footer, false, false, 0)
     state.footer = footer
     state.footer_label = footer_label
+    state.apply_button = apply_btn
 
     local function other_dialog_visible()
       local ok, wins = pcall(function() return Gtk.Window.list_toplevels() end)
@@ -5371,6 +5421,7 @@ function M.run(args)
       state.profile_flush = nil
       state.footer = nil
       state.footer_label = nil
+      state.apply_button = nil
       state.external_picker = false
       if pending then apply_now(pending) end
     end
@@ -5458,7 +5509,9 @@ function M.run(args)
             is_stepper_button(w)
           if actual then
             total = total + 1
-            if not is_left_aligned(w) then bad = bad + 1 end
+            -- The footer Apply button is intentionally right-aligned across
+            -- from the change counter, so it is exempt from the left-align check.
+            if w ~= state.apply_button and not is_left_aligned(w) then bad = bad + 1 end
           end
           if has_class(w, "sig-subsection") then
             sections = sections + 1

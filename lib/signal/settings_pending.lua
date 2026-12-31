@@ -51,4 +51,26 @@ function M.has_pending(pending)
   return pending ~= nil
 end
 
+-- Classify a setting change against the committed (original) raw values.
+-- Returns "original" when the setting's current value matches its original,
+-- "changed" when it differs, and "untracked" when the setting isn't backed by
+-- a theme.conf raw key (or has no original value to compare against).
+-- Untracked settings always count as a pending change.
+--
+-- All display settings (position, scale, mode, primary, arrangement, …) live in
+-- the single display_outputs JSON key, so they diff together as one value.
+function M.diff_state(setting, current_raw, original_raw)
+  local raw_key
+  if setting:match("^color:") then
+    raw_key = setting:sub(7)
+  elseif setting:match("^display:") then
+    raw_key = "display_outputs"
+  else
+    raw_key = setting
+  end
+  if original_raw[raw_key] == nil then return "untracked" end
+  if current_raw[raw_key] == original_raw[raw_key] then return "original" end
+  return "changed"
+end
+
 return M

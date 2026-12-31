@@ -2674,6 +2674,45 @@ tests["Settings coalesces visual changes until close and ignores non-visual timi
     "idle timeout/fade edits do not trigger a visual reload")
 end
 
+tests["Settings diffs each change against its original value so reverts clear the counter"] = function()
+  local SP = require("signal.settings_pending")
+  local orig = {
+    corner_radius = "5", bg = "#141210", focus_model = "follow",
+    display_outputs = "{}",
+  }
+  -- A changed value counts as pending.
+  H.eq(SP.diff_state("corner_radius", { corner_radius = "6" }, orig), "changed",
+    "rounding differs from its original")
+  -- Reverting to the original value clears it.
+  H.eq(SP.diff_state("corner_radius", { corner_radius = "5" }, orig), "original",
+    "rounding matches its original again")
+  -- Color settings are keyed "color:<name>" but diff against the raw color key.
+  H.eq(SP.diff_state("color:bg", { bg = "#000000" }, orig), "changed",
+    "a changed colour differs from its original")
+  H.eq(SP.diff_state("color:bg", { bg = "#141210" }, orig), "original",
+    "a colour reverted to its original clears")
+  -- Plain theme keys diff directly.
+  H.eq(SP.diff_state("focus_model", { focus_model = "click" }, orig), "changed",
+    "focus model differs from its original")
+  -- Display settings (position, scale, primary, arrangement) diff together as
+  -- the single display_outputs JSON value.
+  local moved = { display_outputs = '{"p":{"HDMI-A-1":{"position":"0,0"}}}' }
+  H.eq(SP.diff_state("display:HDMI-A-1:position", moved, orig), "changed",
+    "a moved monitor differs from its original arrangement")
+  H.eq(SP.diff_state("display:arrangement", moved, orig), "changed",
+    "the arrangement setting shares the display_outputs value")
+  H.eq(SP.diff_state("display:arrangement", { display_outputs = "{}" }, orig), "original",
+    "an arrangement reverted to the original clears")
+  H.eq(SP.diff_state("display:HDMI-A-1:primary", { display_outputs = "{}" }, orig), "original",
+    "a primary selection reverted to the original clears")
+  -- Keys with no original value (avatar/profile) always count.
+  H.eq(SP.diff_state("avatar", {}, orig), "untracked",
+    "settings without a raw value are not diffed and stay pending")
+  -- A missing current value (not written yet) never reads as a revert.
+  H.eq(SP.diff_state("corner_radius", {}, orig), "changed",
+    "a missing current value still counts as changed")
+end
+
 tests["Waybar dropdown width scales with virtual resolution and caps at 480px"] = function()
   local UI = require("signal.ui")
   -- Driven by the logical (virtual) screen width, not the physical output mode:

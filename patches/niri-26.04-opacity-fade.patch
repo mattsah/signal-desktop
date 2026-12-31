@@ -295,21 +295,7 @@ diff -ruN a/src/backend/tty.rs b/src/backend/tty.rs
 diff -ruN a/src/handlers/xdg_shell.rs b/src/handlers/xdg_shell.rs
 --- a/src/handlers/xdg_shell.rs	2026-04-25 04:19:21.000000000 -0700
 +++ b/src/handlers/xdg_shell.rs	2026-12-30 10:25:40.000000000 -0800
-@@ -71,6 +71,13 @@
-     }
- 
-     fn move_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, serial: Serial) {
-+        // Signal: Settings is a fixed centered overlay; ignore drag-to-move.
-+        if crate::utils::with_toplevel_role(&surface, |role| {
-+            role.app_id.as_deref() == Some("signal-de-settings")
-+        }) {
-+            return;
-+        }
-+
-         let wl_surface = surface.wl_surface();
- 
-         let mut grab_start_data = None;
-@@ -155,6 +162,13 @@
+@@ -155,6 +155,13 @@
          serial: Serial,
          edges: xdg_toplevel::ResizeEdge,
      ) {

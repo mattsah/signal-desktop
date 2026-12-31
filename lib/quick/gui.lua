@@ -87,7 +87,7 @@ function M.run()
     end
     items[#items + 1] = {
       id = "keep_awake",
-      title = "Keep awake",
+      title = "Stay awake",
       subtitle = "Disable all idle timers (lock, suspend, etc)",
       active = Quick.keep_awake(),
     }
