@@ -500,31 +500,34 @@ function M.apply(log, opts)
       M.write_state(cur)
       return false, msg
     end
-    if not state.available then
-      local msg = state.message or "Up to date"
-      local cur = M.read_state() or {}
-      cur.phase = "idle"; cur.pid = nil; cur.message = msg
-      cur.updated_at = os.time()
-      M.write_state(cur)
-      return true, msg
+    if state.available then
+      if state.dirty then
+        return fail("Local changes present — commit or stash before updating")
+      end
+      start_updating_state({
+        message = "Updating Signal…", checked_at = state.checked_at,
+        remote = state.remote, target = state.target,
+        head = state.head, remote_head = state.remote_head, local_only = false,
+      })
+      emit("Pulling latest Signal changes…")
+      local ok_pull, _, pull_out = U.run(
+        "git -C " .. U.shell_quote(root) .. " merge --ff-only " ..
+          U.shell_quote(state.target or ""),
+        { log = "/dev/null" })
+      if not ok_pull then
+        return fail("Could not pull latest changes: " .. U.truncate(U.trim(pull_out), 160))
+      end
+      emit("Latest changes pulled")
+    else
+      -- No upstream changes, but still run the installer so newly-selected
+      -- recommended apps and any other pending choices are applied instead of
+      -- short-circuiting to "Up to date".
+      start_updating_state({
+        message = "Already up to date — applying selections…",
+        checked_at = state.checked_at,
+        local_only = true,
+      })
     end
-    if state.dirty then
-      return fail("Local changes present — commit or stash before updating")
-    end
-    start_updating_state({
-      message = "Updating Signal…", checked_at = state.checked_at,
-      remote = state.remote, target = state.target,
-      head = state.head, remote_head = state.remote_head, local_only = false,
-    })
-    emit("Pulling latest Signal changes…")
-    local ok_pull, _, pull_out = U.run(
-      "git -C " .. U.shell_quote(root) .. " merge --ff-only " ..
-        U.shell_quote(state.target or ""),
-      { log = "/dev/null" })
-    if not ok_pull then
-      return fail("Could not pull latest changes: " .. U.truncate(U.trim(pull_out), 160))
-    end
-    emit("Latest changes pulled")
   else
     emit(state.message or "Reinstalling from local source…")
     start_updating_state({
