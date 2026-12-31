@@ -57,7 +57,7 @@ local function apply_preview(path, done_file)
 end
 
 -- Background worker for the wallpaper selector's prepare phase: ready every
--- derived cache (palette, composed login background, display-size wallpaper,
+-- derived cache (palette, login wallpaper, display-size wallpaper,
 -- palette icon themes and theme outputs) WITHOUT touching any live config, so
 -- the wallpaper/theme swap that follows the fade-out is fast.
 local function prepare_preview(path, done_file)
@@ -77,7 +77,7 @@ local function prepare_preview(path, done_file)
         ttheme.appearance = pal.appearance or "dark"
       end
     end
-    -- Login/lock composed background (uses the target theme's appearance/bg).
+    -- Login/lock wallpaper (uses the target theme's appearance/bg).
     pcall(function() require("signal.login_bg").prepare(ttheme) end)
     -- Display-size wallpaper for swaybg (cache filename includes bg color).
     local Wp = require("signal.wallpapers")

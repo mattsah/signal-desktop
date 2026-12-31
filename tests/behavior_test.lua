@@ -743,18 +743,21 @@ tests["auto appearance uses perceptual lightness, not WCAG luminance"] = functio
   if not ok_call then error(err, 0) end
 end
 
-tests["login glass strip uses 20% appearance-matched scrim"] = function()
+tests["login disc is a CSS scrim over the scaled wallpaper"] = function()
   local LoginBg = assert(U.read(S.ROOT .. "/lib/signal/login_bg.lua"))
-  H.contains(LoginBg, "-evaluate multiply 0.75",
-    "glass disc uses a 75% scrim")
-  H.contains(LoginBg, "-blur 0x4 -modulate 100,82,100",
-    "glass disc uses a 15% blur radius")
-  H.contains(LoginBg, "circle ",
-    "glass area is a centered disc")
-  H.contains(LoginBg, "login-glass10-",
-    "login background cache version bumped for the smaller disc")
-  H.contains(LoginBg, "* 0.495 + 0.5",
-    "glass disc is 75% of its former diameter")
+  local regreet_css = assert(U.read(S.ROOT .. "/config/greetd/regreet.css.tmpl"))
+  local lock_css = assert(U.read(S.ROOT .. "/config/gtklock/style.css.tmpl"))
+  H.contains(LoginBg, "display_image",
+    "login background reuses the scaled wallpaper cache")
+  H.contains(LoginBg, "* 0.55",
+    "disc diameter scales with resolution")
+  H.contains(LoginBg, "* 0.12",
+    "clock font scales from the disc")
+  H.not_contains(LoginBg, "-blur", "no baked-in blur remains")
+  H.contains(regreet_css, "alpha({{bg}}, 0.75)",
+    "greeter disc is a 75% appearance-matched scrim")
+  H.contains(lock_css, "alpha({{bg}}, 0.75)",
+    "lock disc is a 75% appearance-matched scrim")
 end
 
 tests["login and lock clock, date, and body geometry stay identical"] = function()
@@ -762,10 +765,14 @@ tests["login and lock clock, date, and body geometry stay identical"] = function
   local lock_css = assert(U.read(S.ROOT .. "/config/gtklock/style.css.tmpl"))
   local regreet_toml = assert(U.read(S.ROOT .. "/config/greetd/regreet.toml.tmpl"))
   local lock_ui = assert(U.read(S.ROOT .. "/config/gtklock/layout.ui.tmpl"))
-  -- Clock and date typography must match between the GTK4 greeter and the
+  -- Clock, date, and disc geometry must match between the GTK4 greeter and the
   -- GTK3 locker, plus the space between date and form and between form rows.
-  for _, needle in ipairs({ "font-size: 132px", "font-size: 32px", "margin-top: 4px",
-                            "letter-spacing: -1px" }) do
+  for _, needle in ipairs({ "font-size: {{login_clock_px}}px",
+                            "font-size: {{login_date_px}}px",
+                            "margin-top: 4px",
+                            "letter-spacing: -1px",
+                            "min-width: {{login_disc_px}}px",
+                            "border-radius: {{login_disc_radius_px}}px" }) do
     H.contains(regreet_css, needle, "greeter CSS has " .. needle)
     H.contains(lock_css, needle, "lock CSS has " .. needle)
   end
@@ -1204,7 +1211,8 @@ tests["cache cleanup removes orphaned wallpaper, theme, icon, and login caches"]
       assert(U.write(live_dir .. "/theme-cache-good/.ready", "ok\n"))
       assert(U.write(gone_dir .. "/palette-dark-default.conf", "x"))
       assert(U.write(orphan_dir .. "/display.jpg", "x"))
-      -- Login backgrounds: one valid, one orphan.
+      -- Login backgrounds: one valid, one orphan, in both the legacy
+      -- baked-disc naming and the current scaled-wallpaper naming.
       local lb = S.HOME .. "/.signal-de-login-bg"
       U.mkdir(lb)
       local live_prefix = live_sha:sub(1, 12)
@@ -1213,6 +1221,10 @@ tests["cache cleanup removes orphaned wallpaper, theme, icon, and login caches"]
         "-fill-100x100-111111-dark.jpg", "x"))
       assert(U.write(lb .. "/login-glass10-" .. orphan_prefix ..
         "-fill-100x100-111111-dark.jpg", "x"))
+      assert(U.write(lb .. "/login-" .. live_prefix ..
+        "-display-v2-fill-100x100-111111.jpg", "x"))
+      assert(U.write(lb .. "/login-" .. orphan_prefix ..
+        "-display-v2-fill-100x100-111111.jpg", "x"))
       -- Dynamic icon theme caches: active signature plus orphan/stale child.
       T = require("signal.theme")
       local t = T.load()
@@ -1264,6 +1276,10 @@ tests["cache cleanup removes orphaned wallpaper, theme, icon, and login caches"]
         "-fill-100x100-111111-dark.jpg"), "valid login background kept")
       assert(not U.exists(lb .. "/login-glass10-" .. orphan_prefix ..
         "-fill-100x100-111111-dark.jpg"), "orphan login background removed")
+      assert(U.exists(lb .. "/login-" .. live_prefix ..
+        "-display-v2-fill-100x100-111111.jpg"), "valid scaled login wallpaper kept")
+      assert(not U.exists(lb .. "/login-" .. orphan_prefix ..
+        "-display-v2-fill-100x100-111111.jpg"), "orphan scaled login wallpaper removed")
       assert(U.exists(sig_dir .. "/" .. want_theme .. "/index.theme"),
         "active icon theme cache kept")
       assert(not U.exists(sig_dir .. "/Signal-Dynamic-Stale"),
@@ -1972,7 +1988,8 @@ tests["lock launch prepares composed background before starting animation"] = fu
     end
     local recorded = assert(U.read(marker), "stub gtklock must be launched")
     H.contains(recorded, "--background", "launched background arg")
-    H.contains(recorded, "login-glass10-", "launched composed login background")
+    H.contains(recorded, "login-", "launched login wallpaper")
+    H.contains(recorded, "-display-v2-", "launched scaled wallpaper cache")
   end)
   cleanup(tmp)
   if not ok_call then error(err, 0) end

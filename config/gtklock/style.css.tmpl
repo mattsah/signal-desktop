@@ -15,12 +15,21 @@ window {
   background: transparent;
 }
 
-/* Oversized theme clock + date inside the glass strip (matches login). */
+/* Frosted glass disc drawn over the wallpaper (matches login), sized to the
+   current resolution so the clock, date, and form always fit inside it. */
+.glass-disc {
+  min-width: {{login_disc_px}}px;
+  min-height: {{login_disc_px}}px;
+  background-color: alpha({{bg}}, 0.75);
+  border-radius: {{login_disc_radius_px}}px;
+}
+
+/* Resolution-scaled clock + date inside the disc (matches login). */
 window #clock-label,
 window.focused:not(.hidden) #clock-label {
   color: alpha({{fg}}, 0.96);
   font-family: "{{font}}";
-  font-size: 132px;
+  font-size: {{login_clock_px}}px;
   font-weight: 600;
   letter-spacing: -1px;
 }
@@ -30,7 +39,7 @@ window.focused:not(.hidden) #date-label {
   margin-top: 4px;
   color: alpha({{fg}}, 0.80);
   font-family: "{{font}}";
-  font-size: 32px;
+  font-size: {{login_date_px}}px;
   font-weight: 500;
 }
 

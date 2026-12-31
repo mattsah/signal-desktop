@@ -585,6 +585,13 @@ function M.mapping(t)
     greeter_wp = require("signal.wallpaper").expand(t.wallpaper) or tostring(t.wallpaper or "")
   end
   m.greeter_wallpaper = greeter_wp:gsub("\\", "\\\\"):gsub('"', '\\"')
+  -- Login/lock disc + clock geometry: one shared scale so the greeter and the
+  -- lock screen stay pixel-identical and the clock always fits the disc.
+  local geo = LoginBg.screen_geometry()
+  m.login_disc_px = tostring(geo.disc)
+  m.login_disc_radius_px = tostring(geo.radius)
+  m.login_clock_px = tostring(geo.clock)
+  m.login_date_px = tostring(geo.date)
   m.greeter_prefer_dark = (t.appearance ~= "light") and "true" or "false"
   m.greeter_font_size = format_num(font_size_num * 1.25)
   local ident = login_identity()

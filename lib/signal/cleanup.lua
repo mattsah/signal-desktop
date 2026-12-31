@@ -173,6 +173,11 @@ local function cleanup_login_backgrounds(valid12, dry, log, counts)
       if prefix and not valid12[prefix:lower()] then
         remove_path(path, false, dry, log, "orphan login background", counts)
       end
+    elseif name:match("^login%-(%x+)%-display%-") then
+      local prefix = name:match("^login%-(%x+)%-display%-")
+      if prefix and not valid12[prefix:lower()] then
+        remove_path(path, false, dry, log, "orphan login background", counts)
+      end
     elseif name:find("%.tmp-") and is_old(path, 3600) then
       remove_path(path, is_dir(path), dry, log, "temporary login file", counts)
     end

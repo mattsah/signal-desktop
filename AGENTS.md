@@ -84,8 +84,8 @@ Runtime locations (never in the source tree):
 - `~/.local/share/fonts/` — pinned Source Sans Pro and Source Code Pro Nerd
   Font Mono bundles.
 - `~/.local/share/themes/{Signal-Dark,Signal-Light}/` — generated GTK3 themes.
-- `~/.signal-de-login-bg/` — world-readable login composition and greetd files
-  (mode 755/644 so `_greetd` can read them).
+- `~/.signal-de-login-bg/` — world-readable login wallpaper, avatar, and greetd
+  files (mode 755/644 so `_greetd` can read them).
 - `~/.cache/signal-de/` — deps, Cargo target caches, logs, thumbnails, palettes,
   generated helper binaries, the cloned Wallz wallpaper collection
   (`~/.cache/signal-de/wallz`), and the hidden wallpaper library
@@ -337,13 +337,21 @@ Runtime locations (never in the source tree):
   `~/.local/bin/starship-sde`; shell integration invokes that path directly so
   any other system-wide Starship installation is left separate. Cargo is only
   used as a build tool for source packages, never as an install manager.
-- **Login/lock:** `login_bg.lua` composes the shared background with a centered
-  frosted-glass disc and a 75% appearance-matched scrim (black in dark mode,
-  white in light mode); ReGreet patch is
+- **Login/lock:** `login_bg.lua` resolves the desktop (or dedicated login)
+  wallpaper, scales it to the exact output size via the session's own
+  `display-v2` cache, and copies it world-readable under
+  `~/.signal-de-login-bg/` so the `_greetd` greeter and the user lock screen
+  share one pre-warmed image (no ImageMagick composition at lock time). The
+  frosted-glass disc is a translucent 75% appearance-matched scrim drawn as a
+  CSS element by both themes (`.glass-disc` on gtklock, `frame.login-center` on
+  ReGreet), sized from the smaller screen dimension (`max(600, min*0.55)`) with
+  a clock of `0.12×` and date of `0.28×` the disc, so the clock/date/form always
+  fit with ≈4-5× the theme spacing of padding, and login/lock stay pixel-identical
+  at any resolution; ReGreet patch is
   `patches/regreet-0.5.0-signal-login.patch`; gtklock uses generated
   `~/.config/gtklock/{layout.ui,style.css}`. Both share 460px fields, row
-  metrics, fonts, placeholders, clock/date, background, and the clock/date
-  type scale (`132px`/`32px`, 4px date gap, 40px clock-to-form gap); the lock
+  metrics, fonts, placeholders, clock/date, background, and the clock/date type
+  scale (4px date gap, 40px clock-to-form gap); the lock
   body must contain the same visible rows as the login form (keep the
   caps-lock/error labels on the unlock-button row so empty labels add no
   height, or the centered clock shifts relative to login). The greetd Niri
@@ -351,7 +359,7 @@ Runtime locations (never in the source tree):
   (`display.render_blocks`) so the login screen uses the same logical
   resolution and physical CSS-pixel size as the lock screen on scaled or
   high-DPI displays. `signal-de-lock`
-  prepares the composed login image and avatar before launching its fade or
+  prepares the login wallpaper and avatar before launching its fade or
   `gtklock`, and refuses to start `gtklock` if that image is unavailable;
   explicit lock/logout use the uniform compositor fade (500ms via
   `ui::fade::FADE_DURATION`), while `lock_fade_ms` (default 2s) only controls

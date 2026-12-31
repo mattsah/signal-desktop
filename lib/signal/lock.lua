@@ -19,9 +19,9 @@ local function wait_for_file(path, timeout_s)
   return U.exists(path) and (U.file_size(path) or 0) > 0
 end
 
--- Lock screen shares the composed login background (clear wallpaper sides +
--- centered frosted glass disc) so login and lock stay pixel-identical. Never
--- launch the lock client unless the composed image is ready; dry-run relaxes
+-- Lock screen shares the login wallpaper (scaled, world-readable copy) so login
+-- and lock stay pixel-identical; the frosted disc is drawn by the CSS theme.
+-- Never launch the lock client unless the wallpaper is ready; dry-run relaxes
 -- this to keep the command printable in isolated environments.
 function M.prepare(raw, log, opts)
   raw = raw or T.load_raw()
@@ -186,8 +186,8 @@ function M.run(log, opts)
     return true
   end
 
-  -- Prepare the composed login background and avatar before starting the fade
-  -- or the lock client. A failed generation used to leave gtklock staring at a
+  -- Prepare the login wallpaper and avatar before starting the fade or the lock
+  -- client. A failed generation used to leave gtklock staring at a
   -- missing/stale background while the lock session was already being created.
   local lock_cmd = M.command(log, bin, libdir)
   if not lock_cmd then return false, info end
