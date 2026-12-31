@@ -2147,6 +2147,61 @@ tests["pinned source build reuse requires matching ref, patch, binary and no reb
   if not ok_call then error(err, 0) end
 end
 
+tests["source clone pins a raw commit SHA that is not the default branch tip"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local Rec = require("signal.recommended_apps")
+    local remote = tmp .. "/remote.git"
+    local work = tmp .. "/work"
+    git("init -q --bare " .. U.shell_quote(remote))
+    init_repo(work)
+    commit_file(work, "README.md", "one\n", "one")
+    git("remote add origin " .. U.shell_quote(remote), work)
+    git("push -q -u origin main", work)
+    git("symbolic-ref HEAD refs/heads/main", remote)
+    local sha = U.trim(git("rev-parse HEAD", work))
+    H.ok(#sha == 40, "expected a full commit SHA: " .. tostring(sha))
+    commit_file(work, "two.txt", "two\n", "two")
+    git("push -q origin main", work)
+
+    local src = tmp .. "/clone"
+    local ok, out = Rec.clone_source({ git_url = remote, git_ref = sha }, src)
+    H.eq(ok, true, "raw SHA clone succeeds: " .. tostring(out))
+    H.eq(U.trim(git("rev-parse HEAD", src)), sha,
+      "clone checks out the pinned commit, not the default branch tip")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["source clone still pins a tag through the branch path"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local Rec = require("signal.recommended_apps")
+    local remote = tmp .. "/remote.git"
+    local work = tmp .. "/work"
+    git("init -q --bare " .. U.shell_quote(remote))
+    init_repo(work)
+    commit_file(work, "README.md", "one\n", "one")
+    git("tag v1", work)
+    git("remote add origin " .. U.shell_quote(remote), work)
+    git("push -q -u origin main", work)
+    git("push -q origin v1", work)
+    git("symbolic-ref HEAD refs/heads/main", remote)
+    local sha = U.trim(git("rev-parse v1", work))
+    commit_file(work, "two.txt", "two\n", "two")
+    git("push -q origin main", work)
+
+    local src = tmp .. "/clone-tag"
+    local ok, out = Rec.clone_source({ git_url = remote, git_ref = "v1" }, src)
+    H.eq(ok, true, "tag clone succeeds: " .. tostring(out))
+    H.eq(U.trim(git("rev-parse HEAD", src)), sha,
+      "tag clone checks out the tagged commit")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
 tests["logout dry-run and stubbed quit path avoid a real logout"] = function()
   local tmp = temp_home()
   local ok_call, err = pcall(function()

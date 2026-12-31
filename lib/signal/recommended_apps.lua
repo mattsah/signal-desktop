@@ -462,6 +462,33 @@ local function cargo_bin()
   return U.which("cargo")
 end
 
+local function is_commit_sha(ref)
+  return type(ref) == "string" and #ref == 40 and ref:match("^[0-9a-f]+$") ~= nil
+end
+
+-- Clone a pinned source tree shallow. A raw commit SHA cannot be passed to
+-- `git clone --branch`, since it is not advertised as a branch/tag name, so
+-- clone the default branch and fetch/reset to the pinned commit instead.
+local function clone_source(app, src)
+  if app.git_ref and is_commit_sha(app.git_ref) then
+    local ok, _, out = U.run("git clone --depth 1 " .. U.shell_quote(app.git_url) ..
+      " " .. U.shell_quote(src), { log = "/dev/null" })
+    if not ok then return false, out end
+    ok, _, out = U.run("git -C " .. U.shell_quote(src) ..
+      " fetch --depth 1 origin " .. U.shell_quote(app.git_ref), { log = "/dev/null" })
+    if not ok then return false, out end
+    ok, _, out = U.run("git -C " .. U.shell_quote(src) ..
+      " reset --hard --quiet FETCH_HEAD", { log = "/dev/null" })
+    return ok, out
+  end
+  local clone_cmd = "git clone --depth 1"
+  if app.git_ref then
+    clone_cmd = clone_cmd .. " --branch " .. U.shell_quote(app.git_ref)
+  end
+  clone_cmd = clone_cmd .. " " .. U.shell_quote(app.git_url) .. " " .. U.shell_quote(src)
+  return U.run(clone_cmd, { log = "/dev/null" })
+end
+
 local function source_patch_applied(app, src)
   if not app.patch then return true end
   if not U.exists(app.patch) then return false end
@@ -579,12 +606,7 @@ local function install_source(app, log, opts)
   else
     log("Cloning " .. app.name .. " source (shallow" ..
       (app.git_ref and (", " .. app.git_ref) or "") .. ")…")
-    local clone_cmd = "git clone --depth 1"
-    if app.git_ref then
-      clone_cmd = clone_cmd .. " --branch " .. U.shell_quote(app.git_ref)
-    end
-    clone_cmd = clone_cmd .. " " .. U.shell_quote(app.git_url) .. " " .. U.shell_quote(src)
-    local ok_cl, _, out = U.run(clone_cmd, { log = "/dev/null" })
+    local ok_cl, _, out = clone_source(app, src)
     if not ok_cl then
       return false, "could not clone " .. app.name .. ": " .. U.truncate(U.trim(out), 240)
     end
@@ -702,6 +724,8 @@ local function install_source(app, log, opts)
   log("  ✓ " .. app.name .. " -> " .. (app.binary or "~/.local/bin"))
   return true
 end
+
+M.clone_source = clone_source
 
 function M.install_selected(log, opts)
   opts = opts or {}
