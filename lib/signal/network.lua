@@ -354,6 +354,29 @@ function M.connection_details(uuid)
   return out
 end
 
+-- The active ethernet connection providing connectivity (if any), with its
+-- IPv4 details, for the network dropdown's wired summary. Returns nil when no
+-- ethernet connection is active.
+function M.active_ethernet()
+  local list, st = M.connections()
+  if not st.available then return nil end
+  for _, conn in ipairs(list) do
+    if conn.active and conn.type_name == "802-3-ethernet" then
+      local d = M.connection_details(conn.uuid)
+      return {
+        name = conn.name,
+        device = (d.device and d.device ~= "" and d.device)
+          or (d.interface_name and d.interface_name ~= "" and d.interface_name)
+          or conn.device or "",
+        ipv4_addresses = d.ipv4_addresses or "",
+        ipv4_gateway = d.ipv4_gateway or "",
+        ipv4_dns = d.ipv4_dns or "",
+      }
+    end
+  end
+  return nil
+end
+
 function M.activate_command(conn)
   if type(conn) == "table" then
     if conn.device and conn.device ~= "" then

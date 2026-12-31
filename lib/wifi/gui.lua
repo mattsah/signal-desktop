@@ -51,12 +51,14 @@ function M.run()
   local desc_icon = Icons.desc(math.floor(base_font * 96 / 72 * 1.5 + 0.5))
   local desc_icon_small = Icons.desc(math.floor(base_font * 96 / 72 * 1.2 + 0.5))
 
-  local panel_w = math.min(430, math.max(330, math.floor(SW * 0.15)))
+  local panel_w = UIKit.dropdown_width(m, SW)
   local panel_x, panel_top, max_panel_h = UIKit.dropdown_geometry(m, SW, SH, panel_w)
 
   local state = {
     status = { available = N.available(), enabled = false, ssid = "", state = "" },
     networks = {},
+    wired = nil,
+    scanning = false,
     selected = 0, -- 0 = no cursor selection; connected network gets the selected highlight
     scroll = 0,
     pointer = { x = -1, y = -1 },
@@ -76,6 +78,8 @@ function M.run()
     local list, st = N.snapshot()
     state.status = st
     state.networks = list
+    state.wired = N.active_ethernet()
+    if #list > 0 then state.scanning = false end
     local target_ssid = preferred_ssid or old_ssid
     if #list == 0 then
       state.selected = 0
@@ -109,6 +113,18 @@ function M.run()
     Gtk.main_quit()
   end
   UI.on_close(finish)
+
+  -- Enter the "scanning" empty state and fall back to the "no networks"
+  -- message after a grace period, so a genuine empty scan doesn't spin forever.
+  local function begin_scan()
+    state.scanning = true
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 4000, function()
+      if closing then return false end
+      state.scanning = false
+      area:queue_draw()
+      return false
+    end)
+  end
 
   local function open_advanced_network()
     local cmd = U.shell_quote(S.ROOT .. "/bin/signal-de-settings") ..
@@ -299,65 +315,123 @@ function M.run()
     local adv_btn_h = math.max(30, math.floor(button_padding_v * 2 +
       base_font * 96 / 72 * 1.25))
 
-    local net_label, _, net_label_h = layout_text(cr, "Networks", desc_label, inner_w - 30)
-    L.net_label = { layout = net_label, x = x, y = y, h = net_label_h }
-    local refresh_layout, refresh_w, refresh_h = layout_text(cr, "\u{e5d5}", desc_icon_small)
-    local refresh_hit = math.max(gap * 2, math.floor(math.max(refresh_w, refresh_h) + gap * 2))
-    local refresh_rect = {
-      x = panel_x + panel_w - padding - refresh_hit,
-      y = y + math.floor((net_label_h - refresh_hit) / 2),
-      w = refresh_hit, h = refresh_hit,
-      kind = "rescan",
-    }
-    L.refresh = { layout = refresh_layout, w = refresh_w, h = refresh_h, rect = refresh_rect }
-    L.hits[#L.hits + 1] = refresh_rect
-    y = y + net_label_h + gap
+    -- Pre-measure the wired summary so the Wi-Fi list above it can be sized to
+    -- keep the whole panel on screen (the list used to ignore it and overflow).
+    local wired_section = nil
+    if state.wired then
+      local w = state.wired
+      local wl_layout, _, wl_h = layout_text(cr, "Wired", desc_label, inner_w - 30)
+      local title = (w.name and w.name ~= "" and w.name) or "Wired"
+      local title_layout, _, title_h = layout_text(cr, title, desc_title,
+        inner_w - 2 * button_padding)
+      -- Label/value rows: a muted label on the left, the value aligned after it.
+      local rows = {}
+      if w.ipv4_addresses ~= "" then rows[#rows + 1] = { "IP address", w.ipv4_addresses } end
+      if w.ipv4_gateway ~= "" then rows[#rows + 1] = { "Gateway", w.ipv4_gateway } end
+      if w.ipv4_dns ~= "" then rows[#rows + 1] = { "DNS", w.ipv4_dns } end
+      local label_col = 0
+      for _, r in ipairs(rows) do
+        local _, lw = layout_text(cr, r[1], desc_sub)
+        if lw > label_col then label_col = lw end
+      end
+      label_col = label_col + gap
+      local value_w = inner_w - 2 * button_padding - label_col
+      local row_layouts, details_h = {}, 0
+      for i, r in ipairs(rows) do
+        local ll = layout_text(cr, r[1], desc_sub)
+        local vl, _, vh = layout_text(cr, r[2], desc_text, value_w)
+        row_layouts[i] = { label = ll, value = vl, h = vh }
+        details_h = details_h + vh + tight
+      end
+      if #rows > 0 then details_h = details_h - tight end
+      local card_h = button_padding_v * 2 + title_h +
+        (#rows > 0 and tight + details_h or 0)
+      wired_section = {
+        label_layout = wl_layout, label_h = wl_h,
+        title_layout = title_layout, title_h = title_h,
+        label_col = label_col,
+        rows = row_layouts,
+        card_h = card_h,
+        total_h = gap + wl_h + gap + card_h + gap,
+      }
+    end
 
     if not st.available then
       local msg_layout, _, msg_h = layout_text(cr, "Install NetworkManager to manage Wi-Fi.",
         desc_text, inner_w)
       L.empty = { layout = msg_layout, x = x, y = y, h = msg_h }
       y = y + msg_h
-    elseif not st.enabled then
-      local msg_layout, _, msg_h = layout_text(cr, "Wi-Fi is turned off. Use the switch above to turn it on.",
-        desc_text, inner_w)
-      L.empty = { layout = msg_layout, x = x, y = y, h = msg_h }
-      y = y + msg_h
-    elseif #state.networks == 0 then
-      local msg_layout, _, msg_h = layout_text(cr, "No networks found. Press refresh to scan.",
-        desc_text, inner_w)
-      L.empty = { layout = msg_layout, x = x, y = y, h = msg_h }
-      y = y + msg_h
     else
-      local _, sample_h, _, sub_sample_h, row_h =
-        UIKit.measure_row(cr, desc_text, desc_sub, tight, button_padding)
-      local row_gap = gap
-      local row_step = row_h + row_gap
-      local remaining = max_panel_h - (y - panel_top) - padding - gap - adv_btn_h
-      local max_visible = math.max(3, math.min(8, math.floor(remaining / row_step)))
-      local visible_count = math.min(#state.networks, max_visible)
-      clamp_scroll(visible_count)
-      L.visible_count = visible_count
-      L.row_step = row_step
-      L.rows = {}
-      for vi = 1, visible_count do
-        local idx = state.scroll + vi
-        local net = state.networks[idx]
-        if net then
-          local row = {
-            x = x, y = y + (vi - 1) * row_step, w = inner_w, h = row_h,
-            kind = "network", network = net, index = idx,
-          }
-          L.rows[#L.rows + 1] = row
-          L.hits[#L.hits + 1] = row
+      -- Networks (Wi-Fi access points) appear only when Wi-Fi is on; the header
+      -- toggle already shows an off radio, so hide the list entirely then.
+      if st.enabled then
+        local net_label, _, net_label_h = layout_text(cr, "Networks", desc_label, inner_w - 30)
+        L.net_label = { layout = net_label, x = x, y = y, h = net_label_h }
+        local refresh_layout, refresh_w, refresh_h = layout_text(cr, "\u{e5d5}", desc_icon_small)
+        local refresh_hit = math.max(gap * 2, math.floor(math.max(refresh_w, refresh_h) + gap * 2))
+        local refresh_rect = {
+          x = panel_x + panel_w - padding - refresh_hit,
+          y = y + math.floor((net_label_h - refresh_hit) / 2),
+          w = refresh_hit, h = refresh_hit,
+          kind = "rescan",
+        }
+        L.refresh = { layout = refresh_layout, w = refresh_w, h = refresh_h, rect = refresh_rect }
+        L.hits[#L.hits + 1] = refresh_rect
+        y = y + net_label_h + gap
+
+        if #state.networks == 0 then
+          local msg = state.scanning and "Scanning…" or "No networks found. Press refresh to scan."
+          local msg_layout, _, msg_h = layout_text(cr, msg, desc_text, inner_w)
+          L.empty = { layout = msg_layout, x = x, y = y, h = msg_h }
+          y = y + msg_h
+        else
+          local _, sample_h, _, sub_sample_h, row_h =
+            UIKit.measure_row(cr, desc_text, desc_sub, tight, button_padding)
+          local row_gap = gap
+          local row_step = row_h + row_gap
+          local remaining = max_panel_h - (y - panel_top) - padding - gap - adv_btn_h -
+            (wired_section and wired_section.total_h or 0)
+          local max_visible = math.max(3, math.min(5, math.floor(remaining / row_step)))
+          local visible_count = math.min(#state.networks, max_visible)
+          clamp_scroll(visible_count)
+          L.visible_count = visible_count
+          L.row_step = row_step
+          L.rows = {}
+          for vi = 1, visible_count do
+            local idx = state.scroll + vi
+            local net = state.networks[idx]
+            if net then
+              local row = {
+                x = x, y = y + (vi - 1) * row_step, w = inner_w, h = row_h,
+                kind = "network", network = net, index = idx,
+              }
+              L.rows[#L.rows + 1] = row
+              L.hits[#L.hits + 1] = row
+            end
+          end
+          y = y + visible_count * row_step - row_gap
+          L.list_bottom = y
+          if #state.networks > visible_count then
+            local sb_w = math.max(2, math.floor(spacing / 4 + 0.5))
+            L.scrollbar = { x = panel_x + panel_w - padding - sb_w, w = sb_w,
+              y = L.rows[1].y, h = visible_count * row_step - row_gap }
+          end
         end
       end
-      y = y + visible_count * row_step - row_gap
-      L.list_bottom = y
-      if #state.networks > visible_count then
-        local sb_w = math.max(2, math.floor(spacing / 4 + 0.5))
-        L.scrollbar = { x = panel_x + panel_w - padding - sb_w, w = sb_w,
-          y = L.rows[1].y, h = visible_count * row_step - row_gap }
+
+      -- Wired summary (below Networks) when an ethernet connection is active.
+      if wired_section then
+        y = y + gap
+        L.wired_label = { layout = wired_section.label_layout, x = x, y = y,
+          h = wired_section.label_h }
+        y = y + wired_section.label_h + gap
+        L.wired_card = {
+          x = x, y = y, w = inner_w, h = wired_section.card_h,
+          title = wired_section.title_layout, title_h = wired_section.title_h,
+          label_col = wired_section.label_col,
+          rows = wired_section.rows,
+        }
+        y = y + wired_section.card_h + gap
       end
     end
 
@@ -502,12 +576,16 @@ function M.run()
         hover and t.accent or t.fg, 1)
     end
 
-    draw_text(cr, L.net_label.layout, L.net_label.x, L.net_label.y, t.fg, 1)
-    local rh = L.refresh.rect
-    local rh_hover = point_in(rh, state.pointer.x, state.pointer.y)
-    Icons.draw_centered(cr, "\u{e5d5}",
-      math.floor(rh.x + rh.w / 2), math.floor(rh.y + rh.h / 2),
-      desc_icon_small, rh_hover and t.accent or t.muted, 1)
+    if L.net_label then
+      draw_text(cr, L.net_label.layout, L.net_label.x, L.net_label.y, t.fg, 1)
+    end
+    if L.refresh then
+      local rh = L.refresh.rect
+      local rh_hover = point_in(rh, state.pointer.x, state.pointer.y)
+      Icons.draw_centered(cr, "\u{e5d5}",
+        math.floor(rh.x + rh.w / 2), math.floor(rh.y + rh.h / 2),
+        desc_icon_small, rh_hover and t.accent or t.muted, 1)
+    end
 
     if L.empty then
       draw_text(cr, L.empty.layout, L.empty.x, L.empty.y, t.muted, 1)
@@ -584,6 +662,28 @@ function M.run()
         UIKit.draw_scrollbar(cr, L.scrollbar, t, state.scroll, math.max(1, n - vc), vc, n)
       end
     end
+
+    if L.wired_label then
+      draw_text(cr, L.wired_label.layout, L.wired_label.x, L.wired_label.y, t.fg, 1)
+    end
+    if L.wired_card then
+      local wc = L.wired_card
+      cr:new_path()
+      rounded_rect(cr, wc.x, wc.y, wc.w, wc.h, corner)
+      set_color(cr, t.surface_alt, 1)
+      cr:fill_preserve()
+      cr:set_line_width(1)
+      set_color(cr, t.border, 1)
+      cr:stroke()
+      local ty = wc.y + button_padding_v
+      draw_text(cr, wc.title, wc.x + button_padding, ty, t.fg, 1)
+      ty = ty + wc.title_h + tight
+      for _, row in ipairs(wc.rows) do
+        draw_text(cr, row.label, wc.x + button_padding, ty, t.muted, 1)
+        draw_text(cr, row.value, wc.x + button_padding + wc.label_col, ty, t.fg, 1)
+        ty = ty + row.h + tight
+      end
+    end
     return true
   end
 
@@ -615,6 +715,7 @@ function M.run()
       state.error = ""
       refresh_status()
       if want then
+        begin_scan()
         N.rescan_async()
       end
       refresh_networks()
@@ -628,6 +729,7 @@ function M.run()
         end)
       end
     elseif hit.kind == "rescan" then
+      begin_scan()
       N.rescan_async()
       GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, function()
         if closing then return false end
@@ -678,7 +780,7 @@ function M.run()
     end
     if dy ~= 0 then
       state.selected = math.max(0, math.min(#state.networks, state.selected + dy))
-      clamp_scroll(math.min(8, #state.networks))
+      clamp_scroll(math.min(5, #state.networks))
       area:queue_draw()
     end
     return true

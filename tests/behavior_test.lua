@@ -1822,6 +1822,52 @@ tests["quick settings session overrides and waybar module are wired"] = function
   if not ok_call then error(err, 0) end
 end
 
+tests["waybar network segment shows a friendly wired label, not the interface name"] = function()
+  local wb = assert(U.read(S.ROOT .. "/config/waybar/config.jsonc.tmpl"))
+  H.contains(wb, "format-ethernet", "network module has an ethernet format")
+  H.contains(wb, "Wired", "ethernet segment shows a friendly label")
+  H.not_contains(wb, "{ifname}", "raw interface name placeholder removed")
+end
+
+tests["network dropdown finds the active ethernet connection and its IPv4 details"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local stub_dir = tmp .. "/stub-bin"
+    U.mkdir(stub_dir)
+    write_stub(stub_dir .. "/nmcli", table.concat({
+      "local cmd = table.concat(arg, ' ')",
+      "if cmd:find('connection show uuid', 1, true) then",
+      "  io.stdout:write('GENERAL.STATE:activated\\nconnection.id:Wired connection 1\\nconnection.type:802-3-ethernet\\nconnection.interface-name:enx9c69d39fa080\\nipv4.method:auto\\nIP4.ADDRESS[1]:192.168.1.23/24\\nIP4.GATEWAY:192.168.1.1\\nIP4.DNS[1]:1.1.1.1\\n')",
+      "  os.exit(0)",
+      "end",
+      "if cmd:find('connection show', 1, true) then",
+      "  io.stdout:write('Wired connection 1:abc123:802-3-ethernet:enx9c69d39fa080:yes:yes\\nHome Wi-Fi:def456:802-11-wireless:wlan0:no:yes\\n')",
+      "  os.exit(0)",
+      "end",
+      "os.exit(0)",
+    }, "\n") .. "\n")
+    local code = [[
+      local N = require("signal.network")
+      local w = N.active_ethernet()
+      print("WIRED", w and w.name or "nil", w and w.device or "",
+        w and w.ipv4_addresses or "", w and w.ipv4_gateway or "",
+        w and w.ipv4_dns or "")
+    ]]
+    local env = env_prefix(tmp, {
+      "LUA_PATH=" .. lua_path(),
+      "PATH=" .. stub_dir .. ":" .. (os.getenv("PATH") or "/usr/bin:/bin"),
+    })
+    local ok, _, out = U.run(env .. " timeout 20 lua5.4 -e " .. U.shell_quote(code),
+      { log = "/dev/null" })
+    if not ok then error("active ethernet test failed:\n" .. tostring(out), 0) end
+    H.contains(out,
+      "WIRED\tWired connection 1\tenx9c69d39fa080\t192.168.1.23/24\t192.168.1.1\t1.1.1.1",
+      "active ethernet name, device and IPv4 details")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
 tests["lock launch path uses resolved binary without locking the live session"] = function()
   local tmp = temp_home()
   local ok_call, err = pcall(function()
