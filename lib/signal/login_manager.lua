@@ -136,16 +136,80 @@ local function install_repo_file(src, dest)
   return true
 end
 
-local function ensure_greetd_user()
+-- Parse /etc/passwd-style text and return the unique primary-group names of
+-- human users (UID and primary GID both in 1000..59999). Exposed as a pure
+-- function so tests can feed it fixture lines without touching /etc/passwd.
+local function human_user_groups_from(passwd_text, group_name)
+  local out, seen = {}, {}
+  for line in (passwd_text or ""):gmatch("[^\n]+") do
+    local uid_s, gid_s = line:match("^[^:]*:[^:]*:(%d+):(%d+):")
+    if uid_s and gid_s then
+      local uid, gid = tonumber(uid_s), tonumber(gid_s)
+      if uid and gid and uid >= 1000 and uid < 60000 and gid >= 1000 and gid < 60000 then
+        local name = group_name and group_name(gid) or nil
+        if name and name ~= "" and not seen[name] then
+          seen[name] = true
+          out[#out + 1] = name
+        end
+      end
+    end
+  end
+  return out
+end
+
+-- Primary-group names of every human user, resolved from getent.
+local function human_user_groups()
+  local ok, _, passwd = U.run("getent passwd", { log = "/dev/null" })
+  if not ok then return {} end
+  local _, _, group_txt = U.run("getent group", { log = "/dev/null" })
+  local gid_names = {}
+  for line in (group_txt or ""):gmatch("[^\n]+") do
+    local name, gid = line:match("^([^:]*):[^:]*:(%d+):")
+    if name and gid then gid_names[tonumber(gid)] = name end
+  end
+  return human_user_groups_from(passwd, function(gid) return gid_names[gid] end)
+end
+
+local function ensure_greetd_user(log)
   -- The Debian greetd package creates _greetd. Graphical greeters need access
-  -- to DRM/render devices and input.
-  for _, group in ipairs({ "video", "render", "input" }) do
+  -- to DRM/render devices and input, plus each user's primary group so they can
+  -- traverse a 750-mode home and read ~/.signal-de-login-bg (per-user login
+  -- wallpaper, avatar, and theme) without widening world permissions.
+  local groups = { "video", "render", "input" }
+  for _, g in ipairs(human_user_groups()) do groups[#groups + 1] = g end
+  local added = {}
+  for _, group in ipairs(groups) do
     local has = U.run("getent group " .. U.shell_quote(group) .. " >/dev/null 2>&1",
       { log = "/dev/null" })
     if has then
-      U.run(Sudo.prefix() .. "usermod -aG " .. group .. " _greetd", { log = "/dev/null" })
+      local ok = U.run(Sudo.prefix() .. "usermod -aG " .. group .. " _greetd",
+        { log = "/dev/null" })
+      if ok then added[#added + 1] = group end
     end
   end
+  if log and #added > 0 then
+    log("login screen: _greetd added to groups " .. table.concat(added, ", "))
+  end
+end
+
+-- After adding _greetd to the user groups, confirm it can actually read the
+-- generated login assets. A restrictive home (e.g. mode 700, which denies the
+-- group traversal) still blocks the greeter, so surface a clear, actionable
+-- warning instead of shipping a bare, wallpaper-less login screen.
+local function validate_login_access(log)
+  local probe = S.GREETD_DIR .. "/niri.kdl"
+  if not U.exists(probe) then return true end
+  local ok = U.run(Sudo.prefix() .. "-u _greetd test -r " .. U.shell_quote(probe),
+    { log = "/dev/null" })
+  if ok then return true end
+  local _, _, mode = U.run("stat -c %a " .. U.shell_quote(S.HOME), { log = "/dev/null" })
+  local home_mode = U.trim(mode or "")
+  if log then
+    log("! the login greeter (_greetd) cannot read " .. probe ..
+      " (home mode " .. (home_mode ~= "" and home_mode or "?") .. "); run: chmod g+rx " ..
+      S.HOME)
+  end
+  return false
 end
 
 local function greetd_config(command)
@@ -194,7 +258,8 @@ function M.install(log, opts)
   end
   local ok, err = switch_greetd()
   if not ok then return false, err end
-  ensure_greetd_user()
+  ensure_greetd_user(log)
+  validate_login_access(log)
 
   -- Symlink generated theme files so Settings/theme changes apply to the
   -- login screen without needing to re-run the installer with sudo.
@@ -220,5 +285,7 @@ function M.install(log, opts)
   log("login screen: ReGreet (greetd)")
   return true
 end
+
+M.human_user_groups_from = human_user_groups_from
 
 return M

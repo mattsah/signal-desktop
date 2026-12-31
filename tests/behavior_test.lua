@@ -2202,6 +2202,24 @@ tests["source clone still pins a tag through the branch path"] = function()
   if not ok_call then error(err, 0) end
 end
 
+tests["greeter group discovery finds each human user's primary group"] = function()
+  local LM = require("signal.login_manager")
+  local names = { [1000] = "matt", [1001] = "alice", [100] = "users",
+                  [65534] = "nogroup" }
+  local function lookup(gid) return names[gid] end
+  local groups = LM.human_user_groups_from(table.concat({
+    "matt:x:1000:1000:Matt:/home/matt:/bin/bash",
+    "alice:x:1001:1001:Alice:/home/alice:/bin/bash",
+    "bob:x:1002:1001:Bob:/home/bob:/bin/bash",
+    "root:x:0:0:root:/root:/bin/bash",
+    "daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin",
+    "shared:x:1003:100:Shared:/home/shared:/bin/bash",
+    "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin",
+  }, "\n"), lookup)
+  H.eq(table.concat(groups, ","), "matt,alice",
+    "human users only, deduplicated by shared primary group")
+end
+
 tests["logout dry-run and stubbed quit path avoid a real logout"] = function()
   local tmp = temp_home()
   local ok_call, err = pcall(function()
