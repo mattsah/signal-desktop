@@ -11,10 +11,12 @@ local M = {}
 local launch = U.spawn_detached
 
 local function open_settings(page)
-  page = page or "about"
+  -- No explicit page means "reopen where I left off"; the old waybar command
+  -- passed "about" for that default, so treat it as no request as well.
+  if page == "about" or page == "" then page = nil end
   local helper = U.which("signal-de-settings") or S.ROOT .. "/bin/signal-de-settings"
   local cmd = U.shell_quote(helper)
-  if page ~= "" then cmd = cmd .. " " .. U.shell_quote(page) end
+  if page then cmd = cmd .. " " .. U.shell_quote(page) end
   launch(cmd)
 end
 

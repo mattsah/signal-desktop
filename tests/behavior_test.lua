@@ -2442,6 +2442,78 @@ tests["Settings window CSS rounds only the headerbar top and content bottom corn
     "headerbar rounds only the top (outer) corners")
 end
 
+tests["Settings coalesces visual changes until close and ignores non-visual timing edits"] = function()
+  local SP = require("signal.settings_pending")
+  local p = SP.merge(nil, { skip_wallpaper = true })
+  H.ok(p ~= nil, "first visual change creates pending reload")
+  H.eq(p.restart_wallpaper, false, "non-wallpaper change does not restart wallpaper")
+  H.eq(p.skip_waybar, false, "default change reloads Waybar")
+  H.eq(p.skip_mako, false, "default change reloads Mako")
+  H.eq(p.fade, true, "default change keeps the desktop fade")
+  -- A display edit uses fade=false; combined with another visual change the
+  -- final refresh still fades once.
+  p = SP.merge(p, { fade = false, skip_waybar = true })
+  H.eq(p.fade, true, "mixed pending changes still fade once")
+  H.eq(p.skip_waybar, false, "one Waybar-visible change reloads Waybar")
+  -- A display-only edit keeps its no-fade path.
+  local display_only = SP.merge(nil, { fade = false, skip_waybar = true, skip_mako = true })
+  H.eq(display_only.fade, false, "display-only edit skips the fade")
+  H.eq(display_only.skip_waybar, true, "display-only edit skips Waybar")
+  H.eq(display_only.skip_mako, true, "display-only edit skips Mako")
+  -- Wallpaper always wins and skips only surfaces every queued change skipped.
+  local wp = SP.merge(nil, { restart_wallpaper = true })
+  wp = SP.merge(wp, { skip_waybar = true, skip_mako = true })
+  H.eq(wp.restart_wallpaper, true, "wallpaper restart survives merging")
+  H.eq(wp.skip_waybar, false, "wallpaper change still reloads Waybar")
+  H.eq(wp.skip_mako, false, "wallpaper change still reloads Mako")
+  local both_skip = SP.merge(nil, { skip_waybar = true, skip_mako = true })
+  both_skip = SP.merge(both_skip, { skip_waybar = true, skip_mako = true })
+  H.eq(both_skip.skip_waybar, true, "all-skipped Waybar stays skipped")
+  H.eq(both_skip.skip_mako, true, "all-skipped Mako stays skipped")
+
+  local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+  H.contains(gui, "state.pending_apply = SettingsPending.merge(state.pending_apply, opts)",
+    "Settings queues visual changes while the window is open")
+  H.contains(gui, "if pending then apply_now(pending) end",
+    "Settings flushes one desktop reload on close")
+  H.contains(gui, 'will apply on close [esc]',
+    "Settings footer explains pending changes apply on close")
+  local scale_start = gui:find("local function format_scale", 1, true) or 1
+  local scale_fmt = gui:sub(scale_start, scale_start + 240)
+  H.contains(scale_fmt, 'return string.format("%.2f", tonumber(v) or 0)',
+    "Settings opacity/shadow scale values keep trailing zeros to fixed precision")
+  H.contains(gui, 'state.footer_label:set_text(" ")',
+    "Settings footer stays present with no text when clean")
+  H.ok(not gui:find("state.footer:hide()", 1, true),
+    "Settings footer is never hidden")
+  H.contains(gui, "footer_label:set_margin_top(wm.padding)",
+    "Settings footer has single padding above the text")
+  H.contains(gui, "footer_label:set_margin_bottom(wm.window_pad)",
+    "Settings footer has double padding below the text")
+  local menu = assert(U.read(S.ROOT .. "/lib/cli/menu.lua"))
+  H.contains(menu, 'if page == "about" or page == "" then page = nil end',
+    "menu Settings launch without a page lets Settings restore its last section")
+  local wb = assert(U.read(S.ROOT .. "/config/waybar/config.jsonc.tmpl"))
+  H.contains(wb, '"on-click": "signal-de-menu settings",',
+    "Waybar settings button requests the default (remembered) Settings section")
+  H.not_contains(wb, "signal-de-menu settings about",
+    "Waybar settings button no longer forces the About section")
+  H.contains(gui, 'S.CACHE .. "/settings-state"',
+    "Settings remembers its last UI section in cache")
+  H.contains(gui, "state.page = saved_page",
+    "Settings restores the last section when no page was requested")
+  H.contains(gui, "if not requested_page then",
+    "explicit Settings page requests override the remembered section")
+  H.contains(gui, "state.restore_scroll = saved_scroll",
+    "Settings restores the previous scroll position")
+  H.ok(not gui:find('T.set_many({ dim_brightness = text })\n      apply(', 1, true),
+    "dim brightness edit does not trigger a visual reload")
+  H.ok(not gui:find('T.set_many({ lock_before_suspend = value })\n      apply(', 1, true),
+    "lock-before-suspend edit does not trigger a visual reload")
+  H.ok(not gui:find('apply({ skip_wallpaper = true, skip_waybar = true, skip_mako = true, fade = false })', 1, true),
+    "idle timeout/fade edits do not trigger a visual reload")
+end
+
 tests["Waybar dropdown width scales with virtual resolution and caps at 480px"] = function()
   local UI = require("signal.ui")
   -- Driven by the logical (virtual) screen width, not the physical output mode:

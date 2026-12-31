@@ -427,9 +427,27 @@ Runtime locations (never in the source tree):
   (focus model, opened-link browser focus, shadows, opacity, animations/curves),
   Theme (colors, style rounding/spacing/padding, wallpaper, icons, fonts, prompt
   styles), Account (profile, connections, advanced manual accounts), and About
-  Updates at the top (default landing page, including Waybar's settings button);
-  cards keep natural height. Pages backed by daemon state (Bluetooth, Wi-Fi)
-  refresh while visible and cancel poll timers when leaving the page.
+  Updates at the top (default landing page unless a previous section/scroll
+  position is remembered, including Waybar's settings button); cards keep
+  natural height. Decimal controls with fixed precision (opacity, shadow
+  opacity) always show padded zeros (for example `0.90`). Pages backed by
+  daemon state (Bluetooth, Wi-Fi) refresh while visible and cancel poll timers
+  when leaving the page.
+  Visual settings write `theme.conf` immediately but coalesce desktop reloads
+  (`lib/signal/settings_pending.lua`) into one apply when the window closes
+  (`Escape` or click-away); a footer is always present and shows the distinct
+  count of pending changes ("N settings will apply on close [esc]"), empty
+  when there is nothing to apply; the footer text line has single padding
+  above and double padding below. Non-visual settings (idle
+  timers, fade timing, dim brightness, lock-before-suspend, notifications,
+  app/MIME defaults, network/Bluetooth/account actions, browser-focus/open
+  behavior) take effect immediately and are never deferred or counted in the
+  footer. The last section and scroll position persist in
+  `~/.cache/signal-de/settings-state` and reopen on the next launch unless an
+  explicit page/section argument or request overrides them. The Waybar/menu
+  Settings action passes no page (old `settings about` commands are treated as
+  no request) so it restores the remembered section; direct
+  `signal-de-settings <page>` still opens that page.
 
 ## Components and responsibilities
 
