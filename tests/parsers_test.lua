@@ -288,6 +288,53 @@ tests["pactl JSON output parser reads sinks and fallback cards"] = function()
   H.eq(#empty, 0, "invalid JSON yields no outputs")
 end
 
+tests["pactl output parser hides unavailable card ports"] = function()
+  local A = require("signal.audio")
+  local sinks = {
+    { name = "alsa_output.gpu.HiFi__HDMI1__sink",
+      description = "Radeon HDMI / DisplayPort 1 Output",
+      properties = { ["node.name"] = "alsa_output.gpu.HiFi__HDMI1__sink", ["device.id"] = "49" } },
+    { name = "alsa_output.gpu.HiFi__HDMI2__sink",
+      description = "Radeon HDMI / DisplayPort 2 Output",
+      properties = { ["node.name"] = "alsa_output.gpu.HiFi__HDMI2__sink", ["device.id"] = "49" } },
+    { name = "alsa_output.gpu.HiFi__HDMI3__sink",
+      description = "Radeon HDMI / DisplayPort 3 Output",
+      properties = { ["node.name"] = "alsa_output.gpu.HiFi__HDMI3__sink", ["device.id"] = "49" } },
+  }
+  local cards = {
+    { name = "alsa_card.gpu", properties = { ["object.id"] = "49" },
+      ports = {
+        ["[Out] HDMI1"] = { description = "HDMI / DisplayPort 1 Output", availability = "available" },
+        ["[Out] HDMI2"] = { description = "HDMI / DisplayPort 2 Output", availability = "not available" },
+        ["[Out] HDMI3"] = { description = "HDMI / DisplayPort 3 Output", availability = "not available" },
+      } },
+  }
+  local outputs = A.parse_outputs(encode(sinks), encode(cards), "")
+  H.eq(#outputs, 1, "only the available HDMI sink is listed")
+  H.eq(outputs[1].name, "Radeon HDMI / DisplayPort 1 Output", "connected port kept")
+end
+
+tests["pactl output parser scopes unavailable ports to their card"] = function()
+  local A = require("signal.audio")
+  local sinks = {
+    { name = "alsa_output.usb_dac", description = "USB DAC Analog Stereo",
+      properties = { ["node.name"] = "alsa_output.usb_dac", ["device.id"] = "90" } },
+  }
+  local cards = {
+    { name = "alsa_card.internal", properties = { ["object.id"] = "49" },
+      ports = {
+        ["[Out] Analog"] = { description = "Analog Stereo", availability = "not available" },
+      } },
+    { name = "alsa_card.usb_dac", properties = { ["object.id"] = "90" },
+      ports = {
+        ["[Out] Analog"] = { description = "Analog Stereo", availability = "available" },
+      } },
+  }
+  local outputs = A.parse_outputs(encode(sinks), encode(cards), "")
+  H.eq(#outputs, 1, "a matching description on another card does not hide the sink")
+  H.eq(outputs[1].name, "USB DAC Analog Stereo", "unrelated sink kept")
+end
+
 tests["playerctl media parser picks playing track and handles malformed rows"] = function()
   local A = require("signal.audio")
   local text = table.concat({

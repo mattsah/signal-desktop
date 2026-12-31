@@ -38,6 +38,37 @@ local function decode_json(text)
 end
 
 local function parse_outputs(sinks_json, cards_json, default)
+  -- Card ports marked "not available" (e.g. unconnected HDMI/DisplayPort)
+  -- correspond to sinks that should be hidden rather than listed. Scope each
+  -- card's unavailable ports by object.id (matching a sink's device.id) so a
+  -- description collision on another card can't hide an unrelated sink.
+  local unavailable_by_card = {}
+  for _, c in ipairs(decode_json(cards_json)) do
+    if type(c) == "table" and type(c.ports) == "table" then
+      local props = type(c.properties) == "table" and c.properties or {}
+      local card_id = props["object.id"]
+      if card_id == nil then card_id = c.index end
+      card_id = tostring(card_id or "")
+      local set = {}
+      for _, p in pairs(c.ports) do
+        if type(p) == "table" and p.availability == "not available"
+          and type(p.description) == "string" and p.description ~= "" then
+          set[p.description] = true
+        end
+      end
+      if card_id ~= "" and next(set) then unavailable_by_card[card_id] = set end
+    end
+  end
+  local function hidden(desc, dev_id)
+    if type(desc) ~= "string" or desc == "" then return false end
+    local set = dev_id and dev_id ~= "" and unavailable_by_card[dev_id] or nil
+    if not set then return false end
+    for d in pairs(set) do
+      if desc:find(d, 1, true) then return true end
+    end
+    return false
+  end
+
   local outputs = {}
   local seen = {}
   for _, s in ipairs(decode_json(sinks_json)) do
@@ -50,16 +81,18 @@ local function parse_outputs(sinks_json, cards_json, default)
       if type(desc) ~= "string" or desc == "" then desc = s.name end
       local dev_id = props["device.id"]
       dev_id = dev_id ~= nil and tostring(dev_id) or ""
-      outputs[#outputs + 1] = {
-        kind = "sink",
-        sink_name = node,
-        name = desc,
-        description = desc,
-        device_id = dev_id,
-        state = s.state,
-        default = (node == default or s.name == default),
-      }
-      if dev_id ~= "" then seen[dev_id] = true end
+      if not hidden(desc, dev_id) then
+        outputs[#outputs + 1] = {
+          kind = "sink",
+          sink_name = node,
+          name = desc,
+          description = desc,
+          device_id = dev_id,
+          state = s.state,
+          default = (node == default or s.name == default),
+        }
+        if dev_id ~= "" then seen[dev_id] = true end
+      end
     end
   end
   for _, c in ipairs(decode_json(cards_json)) do
