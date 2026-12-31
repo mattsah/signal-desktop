@@ -237,6 +237,7 @@ button.wp-card.wp-selected { background-color: {{surface}}; box-shadow: inset 0 
 button.wp-card.wp-selected .wp-name { color: {{accent}}; }
 entry, spinbutton { background-image: none; background-color: {{surface_alt}}; color: {{fg}}; border: 1px solid transparent; border-radius: {{corner_radius}}px; box-shadow: none; min-height: 0; padding: {{button_padding_half}}px {{button_padding}}px; }
 entry:focus, spinbutton:focus { border-color: {{accent}}; }
+entry image { margin-right: {{spacing}}px; }
 combobox button { background-image: none; background-color: {{surface_alt}}; color: {{fg}}; border: 1px solid transparent; border-radius: {{corner_radius}}px; box-shadow: none; min-height: 0; padding: {{button_padding_half}}px {{button_padding}}px; }
 combobox button:hover { background-color: {{surface}}; border-color: transparent; }
 combobox arrow { color: {{muted}}; }

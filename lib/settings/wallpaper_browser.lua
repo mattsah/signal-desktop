@@ -88,7 +88,7 @@ function M.open(opts)
     if hash then installed[hash:lower()] = true end
   end
   local hashes = Wallz.hash_index()
-  local groups = {}
+  local base_groups = {}
   for _, group in ipairs(all_groups) do
     local kept = {}
     for _, image in ipairs(group.images) do
@@ -98,12 +98,30 @@ function M.open(opts)
       end
     end
     if #kept > 0 then
-      groups[#groups + 1] = { name = group.name, images = kept }
+      base_groups[#base_groups + 1] = { name = group.name, images = kept }
     end
   end
   local source_missing = #all_groups == 0
-  local all_installed = not source_missing and #groups == 0
-  local elements, cells, content_h = build_layout(groups)
+  local all_installed = not source_missing and #base_groups == 0
+
+  -- Token-based fuzzy match (same logic as Settings' searchable_match): each
+  -- whitespace-separated token must appear in order in the name/folder.
+  local function matches(query, image)
+    query = tostring(query or ""):lower():match("^%s*(.-)%s*$")
+    if query == "" then return true end
+    local hay = ((image.name or "") .. " " .. (image.folder or "")):lower()
+    for tok in query:gmatch("%S+") do
+      local pos = 1
+      for i = 1, #tok do
+        local found = hay:find(tok:sub(i, i), pos, true)
+        if not found then return false end
+        pos = found + 1
+      end
+    end
+    return true
+  end
+
+  local elements, cells, content_h = {}, {}, 0
 
   local win = Gtk.Window({
     title = "Install wallpapers",
@@ -142,6 +160,13 @@ function M.open(opts)
   intro:get_style_context():add_class("sig-help")
   root:pack_start(intro, false, false, 0)
 
+  local search = Gtk.Entry()
+  search:get_style_context():add_class("sig-picker-search")
+  search:set_placeholder_text("Filter wallpapers…")
+  search:set_hexpand(true)
+  search:set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, "edit-find-symbolic")
+  root:pack_start(search, false, false, 0)
+
   local body = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = spacing })
   body:set_hexpand(true)
   body:set_vexpand(true)
@@ -172,6 +197,7 @@ function M.open(opts)
     adjustment = adj,
   })
   scroll:get_style_context():add_class("sig-scrollbar")
+  scroll:set_can_focus(false)
   body:pack_start(scroll, false, false, 0)
 
   local footer = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = spacing })
@@ -199,24 +225,26 @@ function M.open(opts)
   local desc_empty = make_desc(t.font, base, false)
 
   local selected = {}
+  local selected_order = {}
   local selected_count = 0
   local thumbs = {}
   local hit_cells = {}
   local hover_path = nil
+  local focus = 0 -- 1-based index into `cells` (keyboard focus)
+  local area_focused = false
   local view_h = 520
   local closing = false
-  local empty = #cells == 0
+  local empty = false
+  local search_active = false
 
   local function update_footer()
     if selected_count == 0 then
       status:set_text(source_missing and "Wallz wallpaper collection is not available"
         or (all_installed and "All Wallz wallpapers are already installed"
           or "Select wallpapers to install"))
-      install_btn:set_label("Install selected")
       install_btn:set_sensitive(false)
     else
       status:set_text(tostring(selected_count) .. " selected")
-      install_btn:set_label("Install selected (" .. tostring(selected_count) .. ")")
       install_btn:set_sensitive(true)
     end
   end
@@ -258,9 +286,14 @@ function M.open(opts)
     cr:fill()
     hit_cells = {}
     if empty then
-      local message = source_missing
-        and "Wallz wallpaper collection is not installed.\nRun Update Signal or ./signal update first."
-        or "All Wallz wallpapers are already installed."
+      local message
+      if source_missing then
+        message = "Wallz wallpaper collection is not installed.\nRun Update Signal or ./signal update first."
+      elseif search_active then
+        message = "No wallpapers match your search."
+      else
+        message = "All Wallz wallpapers are already installed."
+      end
       local layout, ew, eh = layout_text(cr,
         message, desc_empty, math.max(120, W - 40))
       draw_text(cr, layout, math.floor((W - ew) / 2),
@@ -288,6 +321,7 @@ function M.open(opts)
           local thumb_y = y
           local is_sel = selected[el.path] == true
           local is_hover = hover_path == el.path
+          local is_focus = focus > 0 and cells[focus] and cells[focus].path == el.path
           cr:new_path()
           rounded_rect(cr, x, thumb_y, CELL_W, THUMB_H, corner)
           set_color(cr, t.surface_alt, 1)
@@ -319,9 +353,9 @@ function M.open(opts)
           cr:restore()
           cr:new_path()
           rounded_rect(cr, x + 0.5, thumb_y + 0.5, CELL_W - 1, THUMB_H - 1, corner)
-          cr:set_line_width(is_sel and 2 or 1)
-          set_color(cr, is_sel and t.accent or (is_hover and t.accent or t.border),
-            is_sel and 1 or (is_hover and 0.75 or 0.55))
+          cr:set_line_width(is_sel and 2 or (is_focus and 2 or 1))
+          set_color(cr, is_sel and t.accent or (is_focus and t.accent or (is_hover and t.accent or t.border)),
+            is_sel and 1 or (is_focus and 1 or (is_hover and 0.75 or 0.55)))
           cr:stroke()
           if is_sel then
             draw_check(cr, x + CELL_W - 18, thumb_y + 18, 11)
@@ -341,12 +375,117 @@ function M.open(opts)
   area.on_draw = draw
 
   local install_selected
+  local function rebuild()
+    if closing then return end
+    local q = (search:get_text() or ""):gsub("^%s+", ""):gsub("%s+$", ""):lower()
+    search_active = q ~= ""
+    local filtered = {}
+    for _, group in ipairs(base_groups) do
+      local kept = {}
+      for _, image in ipairs(group.images) do
+        if matches(q, image) then kept[#kept + 1] = image end
+      end
+      if #kept > 0 then filtered[#filtered + 1] = { name = group.name, images = kept } end
+    end
+    elements, cells, content_h = build_layout(filtered)
+    empty = #cells == 0
+    focus = 0
+    adj:set_upper(math.max(content_h, view_h))
+    adj:set_page_size(math.max(1, view_h))
+    adj:set_value(0)
+    area:queue_draw()
+  end
+
   local function refresh()
     if closing then return end
     adj:set_upper(math.max(content_h, view_h))
     adj:set_page_size(math.max(1, view_h))
     adj:set_value(clamp_scroll(adj:get_value()))
     area:queue_draw()
+  end
+
+  local function focus_path()
+    local cell = cells[focus]
+    return cell and cell.path or nil
+  end
+
+  local function set_focus(idx)
+    local n = #cells
+    if n == 0 then focus = 0; return end
+    focus = math.max(1, math.min(n, idx))
+    local cell = cells[focus]
+    if cell then
+      local view = adj:get_value()
+      if cell.y < view then
+        adj:set_value(clamp_scroll(cell.y))
+      elseif cell.y + cell.h > view + view_h then
+        adj:set_value(clamp_scroll(cell.y + cell.h - view_h))
+      end
+    end
+    area:queue_draw()
+  end
+
+  local function move_focus(dx, dy)
+    local n = #cells
+    if n == 0 then return end
+    if focus == 0 then set_focus(1); return end
+    local cur = cells[focus]
+    if not cur then return end
+    if dx ~= 0 then
+      -- Same row, adjacent column.
+      for i, c in ipairs(cells) do
+        if c.y == cur.y and c.x == cur.x + dx * (CELL_W + GAP) then
+          set_focus(i)
+          return
+        end
+      end
+    else
+      -- Same column, closest row above/below (crosses folder headers).
+      local best, best_d = nil, math.huge
+      for i, c in ipairs(cells) do
+        if c.x == cur.x then
+          local d = c.y - cur.y
+          if (dy > 0 and d > 0 and d < best_d) or
+             (dy < 0 and d < 0 and -d < best_d) then
+            best_d = d > 0 and d or -d
+            best = i
+          end
+        end
+      end
+      if best then set_focus(best) end
+    end
+  end
+
+  local function toggle_focus()
+    local p = focus_path()
+    if not p then return end
+    if selected[p] then
+      selected[p] = nil
+      selected_count = selected_count - 1
+      for i, sp in ipairs(selected_order) do
+        if sp == p then table.remove(selected_order, i); break end
+      end
+    else
+      selected[p] = true
+      selected_count = selected_count + 1
+      selected_order[#selected_order + 1] = p
+    end
+    update_footer()
+    area:queue_draw()
+  end
+
+  search.on_changed = rebuild
+
+  area.on_focus_in_event = function()
+    area_focused = true
+    if focus == 0 and #cells > 0 then set_focus(1) end
+    area:queue_draw()
+    return false
+  end
+  area.on_focus_out_event = function()
+    area_focused = false
+    area:queue_draw()
+    return false
   end
 
   area.on_size_allocate = function()
@@ -368,9 +507,13 @@ function M.open(opts)
         if selected[rect.path] then
           selected[rect.path] = nil
           selected_count = selected_count - 1
+          for i, p in ipairs(selected_order) do
+            if p == rect.path then table.remove(selected_order, i); break end
+          end
         else
           selected[rect.path] = true
           selected_count = selected_count + 1
+          selected_order[#selected_order + 1] = rect.path
         end
         update_footer()
         area:queue_draw()
@@ -419,8 +562,8 @@ function M.open(opts)
 
   install_selected = function()
     local order = {}
-    for _, cell in ipairs(cells) do
-      if selected[cell.path] then order[#order + 1] = cell.path end
+    for _, p in ipairs(selected_order) do
+      if selected[p] then order[#order + 1] = p end
     end
     if #order == 0 then return end
     local installed, errors = {}, {}
@@ -462,23 +605,29 @@ function M.open(opts)
     elseif k == Gdk.KEY_Return or k == Gdk.KEY_KP_Enter then
       install_selected()
       return true
-    elseif k == Gdk.KEY_Page_Down then
-      adj:set_value(clamp_scroll(adj:get_value() + view_h * 0.85))
-      return true
-    elseif k == Gdk.KEY_Page_Up then
-      adj:set_value(clamp_scroll(adj:get_value() - view_h * 0.85))
-      return true
-    elseif k == Gdk.KEY_Home then
-      adj:set_value(0)
-      return true
-    elseif k == Gdk.KEY_End then
-      adj:set_value(clamp_scroll(content_h))
+    elseif area_focused and (k == Gdk.KEY_Left or k == Gdk.KEY_Right or
+        k == Gdk.KEY_Up or k == Gdk.KEY_Down or k == Gdk.KEY_space or
+        k == Gdk.KEY_Home or k == Gdk.KEY_End) then
+      if k == Gdk.KEY_Left then move_focus(-1, 0)
+      elseif k == Gdk.KEY_Right then move_focus(1, 0)
+      elseif k == Gdk.KEY_Up then move_focus(0, -1)
+      elseif k == Gdk.KEY_Down then move_focus(0, 1)
+      elseif k == Gdk.KEY_space then toggle_focus()
+      elseif k == Gdk.KEY_Home then set_focus(1)
+      elseif k == Gdk.KEY_End then set_focus(#cells)
+      end
       return true
     elseif k == Gdk.KEY_Down then
       adj:set_value(clamp_scroll(adj:get_value() + 60))
       return true
     elseif k == Gdk.KEY_Up then
       adj:set_value(clamp_scroll(adj:get_value() - 60))
+      return true
+    elseif k == Gdk.KEY_Page_Down then
+      adj:set_value(clamp_scroll(adj:get_value() + view_h * 0.85))
+      return true
+    elseif k == Gdk.KEY_Page_Up then
+      adj:set_value(clamp_scroll(adj:get_value() - view_h * 0.85))
       return true
     end
     return false
@@ -498,8 +647,8 @@ function M.open(opts)
   end
 
   win:show_all()
-  area:grab_focus()
-  refresh()
+  search:grab_focus()
+  rebuild()
   return win
 end
 
