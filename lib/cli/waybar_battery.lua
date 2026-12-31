@@ -23,9 +23,9 @@ M.GLYPHS = {
 
 function M.icon(summary)
   if not summary then return M.GLYPHS.full end
-  local status = tostring(summary.status or ""):lower()
-  if summary.charging then return M.GLYPHS.charging end
-  if summary.full or status == "full" then return M.GLYPHS.full end
+  -- A lightning bolt whenever the charger is plugged in (charging, full, or
+  -- "not charging" at 100%), and a battery-level icon only when unplugged.
+  if summary.plugged then return M.GLYPHS.charging end
   local pct = tonumber(summary.capacity) or 0
   if pct <= 5 then return M.GLYPHS.alert end
   if pct <= 10 then return M.GLYPHS["0"] end

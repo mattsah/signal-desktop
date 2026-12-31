@@ -11,10 +11,10 @@
   "modules-left": ["custom/launcher", "tray", "custom/window"],
   "modules-center": ["clock"],
   "modules-right": [
+    "custom/battery",
     "pulseaudio",
     "network",
     "custom/bluetooth",
-    "custom/battery",
     "custom/quick",
     "custom/settings",
     "custom/power"
@@ -58,7 +58,7 @@
 
   "network": {
     "format-wifi": "<span font_family=\"Material Icons\" rise=\"{{waybar_icon_rise}}\">\ue63e</span>\u2002{essid}",
-    "format-ethernet": "<span font_family=\"Material Icons\" rise=\"{{waybar_icon_rise}}\">\ue8be</span>\u2002{ifname}",
+    "format-ethernet": "<span font_family=\"Material Icons\" rise=\"{{waybar_icon_rise}}\">\ue8be</span>\u2002Wired",
     "format-disconnected": "offline",
     "tooltip-format": "Open Wi-Fi networks and connection controls",
     "on-click": "signal-de-wifi",

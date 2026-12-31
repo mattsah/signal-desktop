@@ -448,6 +448,19 @@ tests["battery sysfs parsing and Waybar payload handle charging and desktops"] =
     H.contains(payload.tooltip, "Charging", "charging tooltip")
     H.contains(payload.tooltip, "1 h 30 min until full", "time-to-full tooltip")
 
+    -- At 100% while plugged in the kernel reports "Full": still a lightning
+    -- bolt (not the full-battery icon), and the percent remains visible.
+    write("BAT0/capacity", "100")
+    write("BAT0/status", "Full")
+    local full_summary = B.summary(B.batteries(root))
+    H.eq(full_summary.plugged, true, "full battery is plugged in")
+    local full_payload = WB.payload(full_summary, -100)
+    H.contains(full_payload.text, WB.GLYPHS.charging, "lightning icon at 100% while plugged")
+    H.contains(full_payload.text, "100%", "percent still shown at full")
+    -- Restore the charging state for the dual-battery assertions below.
+    write("BAT0/capacity", "40")
+    write("BAT0/status", "Charging")
+
     write("BAT1/type", "Battery")
     write("BAT1/model_name", "Slice")
     write("BAT1/charge_now", "2500000")
