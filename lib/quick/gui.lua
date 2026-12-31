@@ -45,7 +45,7 @@ function M.run()
   local desc_text = make_desc(t.font, base_font, false)
   local desc_sub = make_desc(t.font, base_font, false)
 
-  local panel_w = math.min(360, math.max(300, math.floor(SW * 0.16)))
+  local panel_w = UIKit.dropdown_width(m, SW)
   local panel_x, panel_top = UIKit.dropdown_geometry(m, SW, SH, panel_w)
 
   local state = {
@@ -78,15 +78,15 @@ function M.run()
     if Touchpad.available() then
       items[#items + 1] = {
         id = "touchpad",
-        title = "Touchpad",
-        subtitle = "Disable touchpad input",
+        title = "Disable touchpad",
+        subtitle = "Prevent accidental touches",
         active = Quick.touchpad_disabled(),
       }
     end
     items[#items + 1] = {
       id = "keep_awake",
       title = "Keep awake",
-      subtitle = "Disable idle timers",
+      subtitle = "Disable all idle timers (lock, suspend, etc)",
       active = Quick.keep_awake(),
     }
     state.items = items
