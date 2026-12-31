@@ -27,6 +27,16 @@ local function cleanup(path)
   end
 end
 
+-- Wallpaper tests need only a file with a supported image extension: the
+-- library validates by extension and hashes bytes (sha1sum), never by decoding.
+-- Generate tiny unique placeholders in the isolated HOME so no committed binary
+-- fixtures are required.
+local function fixture_image(tmp, name)
+  local p = tmp .. "/" .. name
+  assert(U.write(p, "signal-de fixture image " .. name .. "\n"))
+  return p
+end
+
 local function lua_path()
   return S.ROOT .. "/lib/?.lua;" .. S.ROOT .. "/lib/?/init.lua;;"
 end
@@ -1105,8 +1115,8 @@ end
 tests["wallpaper library copies hashed files and never scans its directory"] = function()
   local tmp = temp_home()
   local ok_call, err = pcall(function()
-    local src = S.ROOT .. "/assets/screenshots/hero-desktop.webp"
-    assert(U.exists(src), "fixture screenshot missing")
+    local src = fixture_image(tmp, "library-source.webp")
+    assert(U.exists(src), "fixture image missing")
     local code = [[
       local S = require("signal")
       local U = require("signal.util")
@@ -1161,8 +1171,8 @@ end
 tests["cache cleanup removes orphaned wallpaper, theme, icon, and login caches"] = function()
   local tmp = temp_home()
   local ok_call, err = pcall(function()
-    local asset1 = S.ROOT .. "/assets/screenshots/hero-desktop.webp"
-    local asset2 = S.ROOT .. "/assets/screenshots/launcher-search.webp"
+    local asset1 = fixture_image(tmp, "cleanup-source-1.webp")
+    local asset2 = fixture_image(tmp, "cleanup-source-2.webp")
     local code = [[
       local S = require("signal")
       local U = require("signal.util")
@@ -1295,9 +1305,9 @@ end
 tests["first install bootstraps three random Wallz wallpapers with palettes"] = function()
   local tmp = temp_home()
   local ok_call, err = pcall(function()
-    local asset1 = S.ROOT .. "/assets/screenshots/hero-desktop.webp"
-    local asset2 = S.ROOT .. "/assets/screenshots/launcher-search.webp"
-    local asset3 = S.ROOT .. "/assets/screenshots/settings-theme.webp"
+    local asset1 = fixture_image(tmp, "bootstrap-source-1.webp")
+    local asset2 = fixture_image(tmp, "bootstrap-source-2.webp")
+    local asset3 = fixture_image(tmp, "bootstrap-source-3.webp")
     local code = [[
       local U = require("signal.util")
       local T = require("signal.theme")
