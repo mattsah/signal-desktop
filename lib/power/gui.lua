@@ -19,10 +19,10 @@ local M = {}
 local ACTIONS = {
   { id = "lock", title = "Lock Screen", subtitle = "Lock the session",
     glyph = "\u{e897}" },
+  { id = "suspend", title = "Suspend", subtitle = "Lock and put the computer to sleep",
+    glyph = "\u{ef44}" },
   { id = "logout", title = "Log Out", subtitle = "Exit the Signal / Niri session",
     glyph = "\u{e9ba}" },
-  { id = "suspend", title = "Suspend", subtitle = "Put the computer to sleep",
-    glyph = "\u{ef44}" },
   { id = "reboot", title = "Reboot", subtitle = "Restart the computer",
     glyph = "\u{f053}" },
   { id = "shutdown", title = "Shut Down", subtitle = "Power off the computer",
@@ -33,6 +33,16 @@ function M.run()
   UIKit.init_app("signal-de-power", "Power")
 
   local t = T.load()
+  -- Backdrop surface: compositor-blurred desktop (see the layer-rule for
+  -- signal-de-power-backdrop) plus a dark scrim, like the wallpaper selector.
+  local backdrop_surface = UIKit.create_surface({
+    title = "Power backdrop",
+    namespace = "signal-de-power-backdrop",
+    keyboard = false,
+    can_focus = false,
+    events = {},
+  })
+  local backdrop_area = backdrop_surface.area
   local surface = UIKit.create_surface({
     title = "Power",
     namespace = "signal-de-power",
@@ -44,7 +54,7 @@ function M.run()
   local m = UIKit.metrics(t)
   local padding, button_padding = m.padding, m.button_padding
   local corner, base_font = m.corner, m.base_font
-  local gap, tight, bar_h = m.gap, m.tight, m.bar_h
+  local gap, tight = m.gap, m.tight
 
   -- All text uses the interface font size; hierarchy comes from weight/color.
   local desc_title = UIKit.make_desc(t.font, base_font, true)
@@ -53,8 +63,7 @@ function M.run()
   local desc_sub = UIKit.make_desc(t.font, base_font, false)
   local desc_icon = Icons.desc(math.floor(base_font * 96 / 72 * 1.5 + 0.5))
 
-  local panel_w = math.min(360, math.max(300, math.floor(SW * 0.16)))
-  local panel_x, panel_top = UIKit.dropdown_geometry(m, SW, SH, panel_w)
+  local panel_w = UIKit.dropdown_width(m, SW)
 
   local state = {
     selected = 0, -- 0 = no item selected until hover/keyboard
@@ -101,30 +110,38 @@ function M.run()
   end
 
   local function build_layout(cr)
-    local L = { hits = {}, x = panel_x }
+    local L = { hits = {} }
     local inner_w = panel_w - 2 * padding
-    local x = panel_x + padding
-    local y = panel_top + padding
 
     local title_layout, _, title_h = UIKit.layout_text(cr, "Power", desc_label, inner_w)
-    L.title = { layout = title_layout, x = x, y = y, h = title_h }
-    y = y + title_h + tight
-
     local user = os.getenv("USER") or ""
     local host = (GLib.get_host_name and GLib.get_host_name()) or ""
     local status_text = user ~= "" and (user .. (host ~= "" and ("@" .. host) or ""))
       or (host ~= "" and host or "Session")
     local status_layout, _, status_h = UIKit.layout_text(cr, status_text, desc_sub, inner_w)
-    L.status = { layout = status_layout, x = x, y = y, h = status_h }
-    y = y + status_h + gap
-
-    L.divider_y = y
-    y = y + gap
-
     local _, sample_h, _, sub_sample_h, row_h =
       UIKit.measure_row(cr, desc_text, desc_sub, tight, button_padding)
     local row_gap = gap
     local row_step = row_h + row_gap
+    local total_h = padding + title_h + tight + status_h + gap + gap +
+      #ACTIONS * row_h + (#ACTIONS - 1) * row_gap + padding
+
+    -- Centered window (like the launcher/logout), not a right-anchored dropdown.
+    local panel_x = math.floor((SW - panel_w) / 2)
+    local panel_y = math.floor((SH - total_h) / 2)
+    L.x = panel_x
+    L.panel_rect = { x = panel_x, y = panel_y, w = panel_w, h = total_h }
+    state.panel = L.panel_rect
+
+    local x = panel_x + padding
+    local y = panel_y + padding
+    L.title = { layout = title_layout, x = x, y = y, h = title_h }
+    y = y + title_h + tight
+    L.status = { layout = status_layout, x = x, y = y, h = status_h }
+    y = y + status_h + gap
+    L.divider_y = y
+    y = y + gap
+
     L.sample_h = sample_h
     L.sub_sample_h = sub_sample_h
     L.rows = {}
@@ -136,11 +153,6 @@ function M.run()
       L.rows[#L.rows + 1] = row
       L.hits[#L.hits + 1] = row
     end
-    y = y + #ACTIONS * row_h + (#ACTIONS - 1) * row_gap
-
-    L.h = y + padding - panel_top
-    L.panel_rect = { x = panel_x, y = panel_top, w = panel_w, h = L.h }
-    state.panel = L.panel_rect
     return L
   end
 
@@ -159,7 +171,7 @@ function M.run()
     UIKit.draw_panel(cr, L.x, L.panel_rect.y, L.panel_rect.w, L.panel_rect.h, corner, t)
     UIKit.draw_text(cr, L.title.layout, L.title.x, L.title.y, t.fg, 1)
     UIKit.draw_text(cr, L.status.layout, L.status.x, L.status.y, t.muted, 1)
-    UIKit.draw_divider(cr, L.x, panel_x + panel_w - padding, L.divider_y, t)
+    UIKit.draw_divider(cr, L.x, L.x + panel_w - padding, L.divider_y, t)
 
     local icon_col = math.max(L.sample_h, button_padding)
     for _, row in ipairs(L.rows) do
@@ -189,6 +201,22 @@ function M.run()
   end
 
   area.on_draw = draw
+
+  -- Dark scrim over the compositor-blurred desktop, drawn on the backdrop surface.
+  backdrop_area.on_draw = function(_, cr)
+    local alloc = backdrop_area:get_allocation()
+    local W, H = alloc.width, alloc.height
+    if W <= 0 or H <= 0 then return true end
+    cr:save()
+    cr:set_operator(cairo.Operator.CLEAR)
+    cr:paint()
+    cr:restore()
+    cr:set_operator(cairo.Operator.OVER)
+    cr:set_source_rgba(0, 0, 0, 0.75)
+    cr:rectangle(0, 0, W, H)
+    cr:fill()
+    return true
+  end
 
   local function hit_at(x, y)
     for _, h in ipairs(state.hits) do
@@ -253,14 +281,33 @@ function M.run()
   area.on_key_press_event = function(_, event) return handle_key(event) end
   win.on_key_press_event = function(_, event) return handle_key(event) end
 
-  UIKit.present(surface, {
-    exclude_top = true,
-    bar_h = bar_h,
+  UIKit.present(backdrop_surface, {
+    realize = false,
+    focus = false,
     is_closing = function() return closing end,
+    on_idle = function()
+      backdrop_area:queue_draw()
+    end,
+  })
+  UIKit.present(surface, {
+    realize = false,
+    is_closing = function() return closing end,
+    on_idle = function()
+      area:grab_focus()
+      area:queue_draw()
+    end,
   })
 
   Gtk.main()
-  if win then win:destroy() end
+  if win then
+    win:hide()
+    win:destroy()
+    win = nil
+  end
+  if backdrop_surface.win then
+    backdrop_surface.win:hide()
+    backdrop_surface.win:destroy()
+  end
 end
 
 return M

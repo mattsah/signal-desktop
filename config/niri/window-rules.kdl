@@ -25,6 +25,16 @@ layer-rule {
     keep-above-fade true
 }
 
+// Power menu glass backdrop: blur the desktop behind its backdrop surface,
+// which paints the scrim (same as the wallpaper selector).
+layer-rule {
+    match namespace="^signal-de-power-backdrop$"
+    background-effect {
+        blur true
+        xray false
+    }
+}
+
 // Signal Settings is a centered fixed-size floating window.
 window-rule {
     match app-id=r#"^signal-de-settings$"#
