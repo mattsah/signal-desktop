@@ -9,6 +9,7 @@ local M = {}
 
 M.SESSION_FILE = "/usr/share/wayland-sessions/signal-de.desktop"
 M.PORTAL_FILE = "/usr/share/xdg-desktop-portal/niri-portals.conf"
+M.UDEV_BACKLIGHT = "/etc/udev/rules.d/90-signal-backlight.rules"
 M.NIRI_SESSION = "/usr/local/bin/niri-session-sde"
 M.COMMANDS = {
   "signal-de", "signal-de-theme", "signal-de-reload", "signal-de-wallpaper",
@@ -252,7 +253,7 @@ function M.owned_paths()
     end
   end
   for _, path in ipairs({
-    M.SESSION_FILE, M.PORTAL_FILE,
+    M.SESSION_FILE, M.PORTAL_FILE, M.UDEV_BACKLIGHT,
     "/etc/greetd/config.toml", "/etc/greetd/regreet.toml",
     "/etc/greetd/regreet.css", "/etc/greetd/niri.kdl",
     "/etc/greetd/gtkgreet.css",
@@ -308,6 +309,13 @@ function M.install(log, opts)
                        " " .. U.shell_quote(M.PORTAL_FILE), { log = "/dev/null" })
     if not ok then return false, "portal config install failed: " .. U.truncate(out, 300) end
     log("installed portal config: " .. M.PORTAL_FILE)
+
+    ok, _, out = U.run(SU .. "install -Dm0644 " .. U.shell_quote(S.ROOT .. "/config/udev/90-signal-backlight.rules") ..
+                       " " .. U.shell_quote(M.UDEV_BACKLIGHT) .. " && " .. SU ..
+                       "udevadm control --reload-rules && " .. SU ..
+                       "udevadm trigger --subsystem-match=backlight", { log = "/dev/null" })
+    if not ok then return false, "backlight udev rule install failed: " .. U.truncate(out, 300) end
+    log("installed backlight udev rule: " .. M.UDEV_BACKLIGHT)
   end
 
   Config.ensure(log, dry_run)

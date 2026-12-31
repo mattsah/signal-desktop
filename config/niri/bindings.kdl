@@ -36,6 +36,8 @@ binds {
     XF86AudioMedia       allow-when-locked=false { spawn "signal-de-media"; }
     XF86MonBrightnessUp   allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "+10%"; }
     XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "10%-"; }
+    XF86WLAN              allow-when-locked=true { spawn "signal-de-quick" "--toggle-airplane"; }
+    XF86Favorites         { spawn "signal-de-overview"; }
     XF86ScreenSaver       { spawn-sh "if command -v signal-de-lock >/dev/null 2>&1; then exec signal-de-lock; elif [ -x \"$HOME/.local/bin/signal-de-lock\" ]; then exec \"$HOME/.local/bin/signal-de-lock\"; else exec \"$HOME/.local/bin/signal-de-lock\"; fi"; }
     XF86Sleep             { spawn-sh "if command -v signal-de-suspend >/dev/null 2>&1; then exec signal-de-suspend; elif [ -x \"$HOME/.local/bin/signal-de-suspend\" ]; then exec \"$HOME/.local/bin/signal-de-suspend\"; else exec \"$HOME/.local/bin/signal-de-suspend\"; fi"; }
     XF86Suspend           { spawn-sh "if command -v signal-de-suspend >/dev/null 2>&1; then exec signal-de-suspend; elif [ -x \"$HOME/.local/bin/signal-de-suspend\" ]; then exec \"$HOME/.local/bin/signal-de-suspend\"; else exec \"$HOME/.local/bin/signal-de-suspend\"; fi"; }
