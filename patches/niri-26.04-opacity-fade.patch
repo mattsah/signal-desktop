@@ -307,7 +307,7 @@ diff -ruN a/src/handlers/xdg_shell.rs b/src/handlers/xdg_shell.rs
          let mut grab_start_data = None;
 diff -ruN a/src/input/mod.rs b/src/input/mod.rs
 --- a/src/input/mod.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/input/mod.rs	2026-12-30 12:10:32.825385500 -0800
++++ b/src/input/mod.rs	2026-12-31 01:38:18.823646000 -0800
 @@ -2,7 +2,8 @@
  use std::cmp::min;
  use std::collections::hash_map::Entry;
@@ -607,7 +607,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
          let pointer = self.niri.seat.get_pointer().unwrap();
  
          let serial = SERIAL_COUNTER.next_serial();
-@@ -2752,6 +2979,34 @@
+@@ -2752,6 +2979,46 @@
          }
  
          if ButtonState::Pressed == button_state {
@@ -629,11 +629,23 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
 +                    });
 +
 +                if let Some(id) = settings_id {
++                    let pos = pointer.current_location();
++                    let under = self.niri.contents_under(pos);
 +                    let on_settings = self
 +                        .niri
 +                        .window_under_cursor()
 +                        .is_some_and(|mapped| mapped.id().get() == id);
-+                    if !on_settings {
++                    let on_wallpaper_picker = under.layer.as_ref().is_some_and(|layer| {
++                        self.niri
++                            .mapped_layer_surfaces
++                            .get(layer)
++                            .is_some_and(|mapped| {
++                                let ns = mapped.surface().namespace();
++                                ns == "signal-de-wallpapers"
++                                    || ns == "signal-de-wallpapers-backdrop"
++                            })
++                    });
++                    if !on_settings && !on_wallpaper_picker {
 +                        self.niri.send_close_by_mapped_id(id);
 +                    }
 +                }
@@ -642,7 +654,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
              let mods = self.niri.seat.get_keyboard().unwrap().modifier_state();
              let modifiers = modifiers_from_state(mods);
  
-@@ -2873,11 +3128,42 @@
+@@ -2873,11 +3140,42 @@
                  }
              }
  
@@ -686,7 +698,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
                      let mod_down = modifiers_from_state(mods).contains(mod_key.to_modifiers());
                      if is_overview_open || mod_down {
                          let location = pointer.current_location();
-@@ -2912,7 +3198,7 @@
+@@ -2912,7 +3210,7 @@
                      }
                  }
                  // Check if we need to start an interactive resize.
@@ -695,7 +707,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
                      let mod_down = modifiers_from_state(mods).contains(mod_key.to_modifiers());
                      if mod_down {
                          let location = pointer.current_location();
-@@ -3056,6 +3342,9 @@
+@@ -3056,6 +3354,9 @@
      }
  
      fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
@@ -705,7 +717,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
          let pointer = &self.niri.seat.get_pointer().unwrap();
  
          let source = event.source();
-@@ -4057,6 +4346,9 @@
+@@ -4057,6 +4358,9 @@
      }
  
      fn on_touch_down<I: InputBackend>(&mut self, evt: I::TouchDownEvent) {
@@ -715,7 +727,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
          let Some(handle) = self.niri.seat.get_touch() else {
              return;
          };
-@@ -4147,9 +4439,14 @@
+@@ -4147,9 +4451,14 @@
                  handle.set_grab(self, grab, serial);
              } else if let Some((window, _)) = under.window {
                  self.niri.layout.activate_window(&window);
@@ -731,7 +743,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
                      let start_data = TouchGrabStartData {
                          focus: None,
                          slot,
-@@ -4212,6 +4509,9 @@
+@@ -4212,6 +4521,9 @@
          )
      }
      fn on_touch_motion<I: InputBackend>(&mut self, evt: I::TouchMotionEvent) {
@@ -741,7 +753,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
          let Some(handle) = self.niri.seat.get_touch() else {
              return;
          };
-@@ -4594,6 +4894,8 @@
+@@ -4594,6 +4906,8 @@
              | Action::Suspend
              | Action::PowerOffMonitors
              | Action::PowerOnMonitors

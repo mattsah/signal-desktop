@@ -380,7 +380,13 @@ Runtime locations (never in the source tree):
   explicit lock/logout use the uniform compositor fade (500ms via
   `ui::fade::FADE_DURATION`), while `lock_fade_ms` (default 2s) only controls
   the interruptable idle fades (idle auto lock, screen off, idle suspend);
-  login and unlock fade in from black. `signal-de-idle` drives `swayidle` with
+  login and unlock fade in from black. Lock/login themes derive their own
+  palette from the effective lock/login wallpaper (custom `login_wallpaper`
+  when `login_use_desktop=0`, otherwise the desktop wallpaper): a matching
+  desktop wallpaper reuses the desktop palette exactly; a different custom lock
+  wallpaper uses its cached auto palette (same `appearance`/`palette_variant`)
+  for `gtklock`, ReGreet CSS/TOML, and login-background compositing, leaving
+  the desktop palette untouched. `signal-de-idle` drives `swayidle` with
   independently sorted lock, dim, screen-off, and suspend timers plus
   `before-sleep` lock only when `lock_before_suspend=on`; defaults are lock
   5m, screen off 10m, dim off. `signal-de-screen` dims the backlight to
@@ -407,7 +413,20 @@ Runtime locations (never in the source tree):
   content-hashed files (`<sha1>.<ext>`) and tracked explicitly in
   `wallpapers.list`; derived caches reuse the same content hash plus variant
   names. The Super+W selector keeps `+` for local file import and adds `−` to
-  remove the selected library copy. Settings → Theme → Wallpaper has
+  remove the selected library copy. It also supports a non-mutating
+  `--select-only` mode (`--current PATH --result-file PATH --pid-file PATH`):
+  it shows only the installed library deck (plus the random die, without
+  add/remove or theme prepare/preview/fades), confirms the selected wallpaper
+  on Enter, Escape, outside click, clicking the selected card, or a
+  double-click on a nearby card, and writes the confirmed path to the result
+  file for a caller setting. Settings' Lockscreen login wallpaper picker uses
+  this mode so the Settings window stays open while picking, then immediately
+  runs the lock-only theme renderer (`theme.render_lock`) for the lock/login
+  templates and background using the cached lock-wallpaper palette. Lock/login
+  wallpaper changes never re-render desktop outputs, GTK gsettings, or Firefox;
+  those follow only the desktop wallpaper and auto/light/dark setting. Clicking
+  a wallpaper picker/full selector layer surface must not trigger Niri's
+  Settings click-outside close rule. Settings → Theme → Wallpaper has
   `Install wallpapers…`, which opens a separate grouped preview window for the
   cached Wallz collection and installs multi-selected picks into the library.
   First install clones Wallz and bootstraps three random picks.

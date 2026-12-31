@@ -743,6 +743,101 @@ tests["auto appearance uses perceptual lightness, not WCAG luminance"] = functio
   if not ok_call then error(err, 0) end
 end
 
+tests["login and lock palette follows the effective lock wallpaper"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local light_wp = tmp .. "/light.png"
+    local dark_wp = tmp .. "/dark.png"
+    assert(U.run("convert -size 64x36 xc:'#e8d8a0' " .. U.shell_quote(light_wp)),
+      "create light desktop wallpaper")
+    assert(U.run("convert -size 64x36 xc:'#101830' " .. U.shell_quote(dark_wp)),
+      "create dark lock wallpaper")
+    local code = [[
+      local S = require("signal")
+      local U = require("signal.util")
+      local T = require("signal.theme")
+      local Features = require("signal.features")
+      local LoginBg = require("signal.login_bg")
+      Features.register("regreet", function() return true end)
+      U.mkdir(S.USER_CONFIG)
+      assert(U.write(S.THEME_CONF, U.read(S.ROOT .. "/theme/theme.conf.default")))
+      T.set_many({
+        wallpaper = os.getenv("TEST_LIGHT"),
+        theme_mode = "auto",
+        appearance = "auto",
+        palette_variant = "default",
+        login_use_desktop = "0",
+        login_wallpaper = os.getenv("TEST_DARK"),
+        login_wallpaper_mode = "fill",
+        default_scale = "auto",
+      })
+      local t = T.load()
+      local lock = LoginBg.palette(t)
+      assert(t.appearance == "light", "desktop auto appearance should be light")
+      assert(lock.lock_palette and lock.appearance == "dark",
+        "custom dark lock wallpaper should resolve its own dark palette")
+      assert(lock.bg ~= t.bg, "lock background should follow the lock wallpaper")
+      T.render()
+      local function read(path)
+        local f = assert(io.open(path, "r"), "missing " .. path)
+        local body = f:read("*a")
+        f:close()
+        return body
+      end
+      local lock_css = read(S.CONFIG_HOME .. "/gtklock/style.css")
+      assert(lock_css:find(lock.bg, 1, true), "gtklock uses lock palette bg")
+      assert(not lock_css:find("background-color: " .. t.bg, 1, true),
+        "gtklock does not use desktop palette bg")
+      local regreet_css = read(S.GREETD_DIR .. "/regreet.css")
+      assert(regreet_css:find(lock.bg, 1, true), "greeter CSS uses lock palette bg")
+      local regreet_toml = read(S.GREETD_DIR .. "/regreet.toml")
+      assert(regreet_toml:find("application_prefer_dark_theme = true", 1, true),
+        "greeter preference follows the lock palette appearance")
+      local desktop_niri = read(S.CONFIG_HOME .. "/niri/theme.kdl")
+      assert(desktop_niri:find(t.bg, 1, true), "desktop Niri theme keeps desktop bg")
+      local firefox_before = read(S.USER_CONFIG .. "/firefox/userChrome.css")
+      local niri_before = desktop_niri
+      -- A lock-only change updates lock/login outputs without touching desktop
+      -- theme files or Firefox chrome.
+      T.set_many({ login_use_desktop = "0",
+        login_wallpaper = os.getenv("TEST_LIGHT") })
+      T.render_lock()
+      local lock_css2 = read(S.CONFIG_HOME .. "/gtklock/style.css")
+      assert(lock_css2:find(t.bg, 1, true),
+        "lock-only render updates lock palette for selected lock wallpaper")
+      assert(read(S.GREETD_DIR .. "/regreet.css"):find(t.bg, 1, true),
+        "lock-only render updates greeter CSS")
+      assert(read(S.CONFIG_HOME .. "/niri/theme.kdl") == niri_before,
+        "lock-only render leaves desktop Niri theme untouched")
+      assert(read(S.USER_CONFIG .. "/firefox/userChrome.css") == firefox_before,
+        "lock-only render leaves Firefox chrome untouched")
+      T.set_many({ login_use_desktop = "1" })
+      local t2 = T.load()
+      local lock2 = LoginBg.palette(t2)
+      assert(lock2.bg == t2.bg and lock2.accent == t2.accent,
+        "matching desktop lock wallpaper reuses the desktop palette")
+      print("LOCK_PALETTE_OK")
+    ]]
+    local ok, _, out = run_isolated(tmp, "lua5.4 -e " .. U.shell_quote(code), {
+      "LUA_PATH=" .. lua_path(),
+      "TEST_LIGHT=" .. light_wp,
+      "TEST_DARK=" .. dark_wp,
+    }, 30)
+    if not ok then error("lock palette test failed:\n" .. tostring(out), 0) end
+    H.contains(out, "LOCK_PALETTE_OK", "lock/login palette follows lock wallpaper")
+    local theme = assert(U.read(S.ROOT .. "/lib/signal/theme.lua"))
+    H.contains(theme, "LOCK_TEMPLATES", "theme render selects lock/login templates")
+    H.contains(theme, 'require("signal.login_bg").palette(t)',
+      "theme render derives the lock/login palette")
+    H.contains(theme, "local tmpl_m = LOCK_TEMPLATES[pair[3]] and lock_m or m",
+      "lock/login templates use the lock palette mapping")
+    H.contains(theme, '"login-wallpaper:"',
+      "theme cache includes the lock wallpaper state")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
 tests["login disc is a CSS scrim over the scaled wallpaper"] = function()
   local LoginBg = assert(U.read(S.ROOT .. "/lib/signal/login_bg.lua"))
   local regreet_css = assert(U.read(S.ROOT .. "/config/greetd/regreet.css.tmpl"))
@@ -1413,7 +1508,8 @@ tests["Wallz catalog groups folders and the browser/minus controls are wired"] =
     if not ok then error("Wallz catalog test failed:\n" .. tostring(out), 0) end
     H.contains(out, "WALLZ_OK", "catalog parser")
     local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
-    H.contains(gui, '"Install wallpapers…"', "Settings has install wallpapers button")
+    H.contains(gui, '{ label = "Install", on_click = open_wallpaper_browser }',
+      "Settings has install wallpapers button")
     H.contains(gui, 'require, "settings.wallpaper_browser"',
       "Settings opens wallpaper browser")
     local browser = assert(U.read(S.ROOT ..
@@ -1476,7 +1572,25 @@ tests["Wallz catalog groups folders and the browser/minus controls are wired"] =
       "selector names background theme generation under the spinner")
     H.contains(sel, "close_keep_selection = apply_selected",
       "Escape and outside click keep the selected wallpaper")
+    H.contains(sel, "local select_only = opts.select_only == true",
+      "selector supports select-only mode")
+    H.contains(sel, "close_keep_selection = apply_selected",
+      "Escape/outside click/Enter/click-selected all confirm selection")
+    H.contains(sel, "local double_click = select_only and last_card_click",
+      "select-only mode confirms a double-click on a nearby card")
+    H.contains(sel, "not select_only and { x = plus_x",
+      "select-only mode hides the add control")
+    H.contains(sel, "not select_only and { x = minus_x",
+      "select-only mode hides the remove control")
+    H.contains(sel, "draw_round_control(random_x, random_hover, \"die\")",
+      "select-only mode keeps the random die control")
     local sel_cli = assert(U.read(S.ROOT .. "/lib/cli/wallpaper_selector.lua"))
+    H.contains(sel_cli, "--select-only", "selector CLI exposes select-only mode")
+    H.contains(sel_cli, "--result-file", "select-only CLI writes a result file")
+    H.contains(sel_cli, 'UI.close("wallpapers")',
+      "select-only CLI avoids closing Settings while picking")
+    H.contains(sel_cli, "write_result(result_file, picked or \"\")",
+      "selector CLI returns the chosen wallpaper path")
     assert(not sel_cli:find("restore the original", 1, true),
       "selector CLI no longer restores the original wallpaper")
     assert(not sel_cli:find("wait_restore", 1, true),
@@ -1513,6 +1627,41 @@ tests["Wallz catalog groups folders and the browser/minus controls are wired"] =
     H.contains(picker_gui, "visible_thumb_keys",
       "picker drops stale offscreen thumbnail jobs")
     H.contains(picker_gui, "normalize_start", "picker validates start directory")
+    local settings_gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+    local bg_start = settings_gui:find("local function open_bg_picker", 1, true) or 1
+    local bg_next = settings_gui:find("local WALLPAPER_MODES", bg_start, true) or bg_start
+    local bg_picker = settings_gui:sub(bg_start, bg_next)
+    H.contains(bg_picker, "--select-only",
+      "Settings login wallpaper picker uses selector select-only mode")
+    H.contains(bg_picker, "settings-wallpaper-pick.result",
+      "Settings login wallpaper picker reads a selector result file")
+    H.contains(bg_picker, "signal-de-wallpapers",
+      "Settings login wallpaper picker uses the wallpaper selector app")
+    H.contains(gui, "state.external_picker = true",
+      "Settings keeps itself open while the external selector runs")
+    H.contains(gui, "if state.external_picker then return false end",
+      "Settings focus-out auto-close waits for the external selector")
+    H.contains(gui, "if state.external_picker then return true end",
+      "Settings ignores Escape while the external selector is open")
+    H.contains(gui, "local pending_result = nil",
+      "Settings waits for the picker process to exit before clearing protection")
+    H.contains(gui, "local function apply_lock_setting(opts)",
+      "Lock/login wallpaper picks render lock files immediately")
+    H.contains(gui, "pcall(T.render_lock)",
+      "Lock/login wallpaper changes use the lock-only renderer")
+    H.contains(gui, '"Choose", launch_wallpapers, true, {',
+      "Desktop wallpaper button label is Choose")
+    H.contains(gui, '"Choose", function()',
+      "Lockscreen wallpaper button label is Choose")
+    local theme = assert(U.read(S.ROOT .. "/lib/signal/theme.lua"))
+    H.contains(theme, "local actual = gsettings_get(schema_key)",
+      "gsettings sync verifies live values instead of trusting cache")
+    H.contains(theme, "function M.render_lock()",
+      "lock-only theme renderer exists")
+    H.contains(theme, "LOCK_TEMPLATES[pair[3]] and template_enabled(pair[1])",
+      "lock-only render touches only lock/login templates")
+    H.ok(not bg_picker:find("Gtk.FileChooserDialog", 1, true),
+      "Settings login wallpaper picker no longer opens a file chooser")
     local session = assert(U.read(S.ROOT .. "/lib/signal/session.lua"))
     H.contains(session, "signal-de-file-picker",
       "session installs file picker command link")

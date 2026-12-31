@@ -354,6 +354,7 @@ end
 -- Auto additionally resolves dark/light from the wallpaper's overall brightness.
 function M.load()
   local t = M.load_raw()
+  t.appearance_mode = t.appearance or "auto"
   if t.theme_mode == "auto" or t.appearance == "auto" then
     local auto, err = require("signal.autotheme").ensure(t)
     if auto then
@@ -458,7 +459,7 @@ local function format_num(n)
   return string.format("%.2f", n)
 end
 
-function M.mapping(t)
+function M.mapping(t, lock_palette)
   local m = {}
   for k, v in pairs(t) do m[k] = v end
   -- Layout-derived values. Waybar modules carry Spacing on both horizontal
@@ -580,7 +581,8 @@ function M.mapping(t)
   add_icon_path("/usr/share/pixmaps")
   m.mako_icon_path = table.concat(icon_paths, ":")
   local LoginBg = require("signal.login_bg")
-  local greeter_wp = LoginBg.prepare(t) or ""
+  local lock_theme = lock_palette or t
+  local greeter_wp = LoginBg.prepare(t, nil, lock_theme) or ""
   if greeter_wp == "" then
     greeter_wp = require("signal.wallpaper").expand(t.wallpaper) or tostring(t.wallpaper or "")
   end
@@ -592,7 +594,8 @@ function M.mapping(t)
   m.login_disc_radius_px = tostring(geo.radius)
   m.login_clock_px = tostring(geo.clock)
   m.login_date_px = tostring(geo.date)
-  m.greeter_prefer_dark = (t.appearance ~= "light") and "true" or "false"
+  local greeter_appearance = lock_theme.appearance
+  m.greeter_prefer_dark = (greeter_appearance ~= "light") and "true" or "false"
   m.greeter_font_size = format_num(font_size_num * 1.25)
   local ident = login_identity()
   m.login_username = ident.user
@@ -903,8 +906,27 @@ local function save_gsettings_state(state)
   U.write(GSTATE_FILE, table.concat(lines, "\n") .. "\n")
 end
 
+local function gsettings_get(schema_key)
+  local ok, _, out = U.run("gsettings get " .. schema_key .. " 2>/dev/null",
+    { log = "/dev/null" })
+  if not ok then return nil end
+  out = U.trim(out or "")
+  if #out >= 2 and ((out:sub(1, 1) == "'" and out:sub(-1) == "'") or
+      (out:sub(1, 1) == '"' and out:sub(-1) == '"')) then
+    out = out:sub(2, -2)
+  end
+  return out
+end
+
 local function gsettings_set(state, key, schema_key, value)
-  if state[key] == value then return false end
+  -- Verify the live value, not just the cached state: dconf can drift (or be
+  -- reset) independently, and skipping the write would leave Firefox/GTK on a
+  -- stale light theme after a reload.
+  local actual = gsettings_get(schema_key)
+  if actual == value then
+    if state[key] ~= value then state[key] = value; return true end
+    return false
+  end
   local ok = U.run("gsettings set " .. schema_key .. " " .. U.shell_quote(value) ..
     " 2>/dev/null", { log = "/dev/null" })
   if not ok then return false end
@@ -1006,6 +1028,12 @@ local function theme_cache_dir(t, conf_override)
   h = feed_hash(h, table.concat(lines, "\n"))
   h = feed_hash(h, "theme-cache-v" .. tostring(THEME_CACHE_VERSION))
   h = feed_hash(h, sha)
+  local login_src = require("signal.login_bg").effective(t)
+  if login_src then
+    local lst = WP.stat(login_src)
+    h = feed_hash(h, "login-wallpaper:" .. tostring(login_src) .. ":" ..
+      tostring(lst and lst.mtime or "") .. ":" .. tostring(lst and lst.size or ""))
+  end
   local ident = login_identity()
   h = feed_hash(h, "identity:" .. ident.user .. ":" .. ident.full)
   local face = require("signal.avatar").effective()
@@ -1131,11 +1159,23 @@ local function save_outputs_to_cache(dir, source_root, t)
   pcall(prune_theme_caches, dir, 8)
 end
 
+local LOCK_TEMPLATES = {
+  ["config/greetd/regreet.toml"] = true,
+  ["config/greetd/regreet.css"] = true,
+  ["config/greetd/niri.kdl"] = true,
+  ["config/greetd/gtkgreet.css"] = true,
+  ["config/gtklock/layout.ui"] = true,
+  ["config/gtklock/style.css"] = true,
+}
+
 local function render_outputs(t, out_root, force_prompt)
   local niri_out = output_path("config/niri/theme.kdl", out_root)
   U.mkdir(niri_out:match("^(.*)/[^/]+$"))
   M.render_niri(t, niri_out)
-  local m = M.mapping(t)
+  local lock_t = require("signal.login_bg").palette(t)
+  local m = M.mapping(t, lock_t)
+  local lock_m = m
+  if lock_t ~= t then lock_m = M.mapping(lock_t, lock_t) end
   for _, pair in ipairs(TEMPLATES) do
     if template_enabled(pair[1]) then
       local src = S.ROOT .. "/" .. pair[1]
@@ -1143,7 +1183,8 @@ local function render_outputs(t, out_root, force_prompt)
       if out_root or pair[3] ~= "config/starship.toml"
           or ShellPrompt.should_write_config(dst, t.prompt_style, force_prompt) then
         local tmpl = assert(U.read(src), "missing template " .. pair[1])
-        write_if_changed(dst, U.render(tmpl, m))
+        local tmpl_m = LOCK_TEMPLATES[pair[3]] and lock_m or m
+        write_if_changed(dst, U.render(tmpl, tmpl_m))
       end
     end
   end
@@ -1223,6 +1264,27 @@ local function render_outputs(t, out_root, force_prompt)
   end
 end
 
+-- Render only the lock/login templates and background from the effective lock
+-- wallpaper palette. Used when a lock wallpaper setting changes so desktop
+-- outputs, GTK settings, and Firefox remain untouched.
+function M.render_lock()
+  local t = M.load()
+  local LoginBg = require("signal.login_bg")
+  local lock_t = LoginBg.palette(t)
+  local m = M.mapping(t, lock_t)
+  local lock_m = m
+  if lock_t ~= t then lock_m = M.mapping(lock_t, lock_t) end
+  for _, pair in ipairs(TEMPLATES) do
+    if LOCK_TEMPLATES[pair[3]] and template_enabled(pair[1]) then
+      local src = S.ROOT .. "/" .. pair[1]
+      local dst = output_path(pair[3])
+      local tmpl = assert(U.read(src), "missing template " .. pair[1])
+      write_if_changed(dst, U.render(tmpl, lock_m))
+    end
+  end
+  return t, lock_t
+end
+
 function M.render_display_outputs(raw)
   raw = raw or M.load_raw()
   local content = require("signal.display").render_kdl(raw)
@@ -1240,6 +1302,7 @@ function M.render_clock_settings(t)
   -- the full mapping (login-background composition, icon math, etc.).
   local regreet_cur = U.read(OUTPUT_PATHS["config/greetd/regreet.toml"]) or ""
   local greeter_wallpaper = regreet_cur:match('\npath = "([^"]*)"')
+  local lock_t = require("signal.login_bg").palette(t)
   local m = {
     clock_time_pattern = DT.time_pattern(t),
     clock_date_short = DT.date_short(t),
@@ -1250,14 +1313,14 @@ function M.render_clock_settings(t)
       '<span font_family=\\"%s\\" foreground=\\"#00000000\\">\u{200b}</span>', t.font),
     font = t.font,
     greeter_font_size = format_num((tonumber(t.font_size) or 12) * 1.25),
-    greeter_prefer_dark = (t.appearance ~= "light") and "true" or "false",
+    greeter_prefer_dark = (lock_t.appearance ~= "light") and "true" or "false",
     icon_theme = icon_theme_for(t),
     login_icon_theme = require("signal.avatar").theme_name(),
     login_icon_data_dir = require("signal.avatar").theme_data_dir(),
     greeter_wallpaper = greeter_wallpaper,
   }
   if not greeter_wallpaper then
-    local full = M.mapping(t)
+    local full = M.mapping(t, lock_t)
     m.greeter_wallpaper = full.greeter_wallpaper
   end
   local changed = {}

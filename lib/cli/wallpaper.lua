@@ -78,7 +78,7 @@ local function prepare_preview(path, done_file)
       end
     end
     -- Login/lock wallpaper (uses the target theme's appearance/bg).
-    pcall(function() require("signal.login_bg").prepare(ttheme) end)
+    pcall(function() require("signal.login_bg").prepare(ttheme, nil, ttheme) end)
     -- Display-size wallpaper for swaybg (cache filename includes bg color).
     local Wp = require("signal.wallpapers")
     pcall(function()

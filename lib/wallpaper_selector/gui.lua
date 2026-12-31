@@ -44,6 +44,7 @@ end
 
 function M.run(opts)
   opts = opts or {}
+  local select_only = opts.select_only == true
   UIKit.init_app("signal-de-wallpapers", "Wallpapers")
 
   local t = T.load()
@@ -85,7 +86,8 @@ function M.run(opts)
   local card_px_h = card_h * device_scale
   local screen_px_w = SW * device_scale
   local raw = T.load_raw()
-  local current = raw.wallpaper
+  local current = (opts.current and opts.current ~= "" and WP.expand(opts.current))
+    or raw.wallpaper
   local wp_mode = raw.wallpaper_mode or "fill"
   local wp_bg = t.bg or "#000000"
   local card_spec = {
@@ -795,8 +797,9 @@ function M.run(opts)
     end
   end
 
-  -- Escape, Enter, outside clicks and window close all keep the selected
-  -- wallpaper (previews already flipped the live theme while navigating).
+  -- Escape, outside clicks, Enter and clicking the selected card all confirm
+  -- the current selection in both modes (full previews already applied while
+  -- navigating; select-only returns the selected path to the caller).
   close_keep_selection = apply_selected
 
   local function finish_pending_animation()
@@ -1172,8 +1175,8 @@ function M.run(opts)
           t.muted, 0.88 * preview_dots_alpha)
       end
     else
-      plus_hit = { x = plus_x, y = py, r = plus_r }
-      minus_hit = { x = minus_x, y = py, r = plus_r }
+      plus_hit = not select_only and { x = plus_x, y = py, r = plus_r } or nil
+      minus_hit = not select_only and { x = minus_x, y = py, r = plus_r } or nil
       random_hit = { x = random_x, y = py, r = plus_r }
       local function draw_round_control(x, hover, kind)
         cr:new_path()
@@ -1223,9 +1226,13 @@ function M.run(opts)
           cr:stroke()
         end
       end
-      draw_round_control(minus_x, minus_hover, "minus")
+      if not select_only then
+        draw_round_control(minus_x, minus_hover, "minus")
+      end
       draw_round_control(random_x, random_hover, "die")
-      draw_round_control(plus_x, plus_hover, "plus")
+      if not select_only then
+        draw_round_control(plus_x, plus_hover, "plus")
+      end
     end
 
     return true
@@ -1233,6 +1240,7 @@ function M.run(opts)
 
   area.on_draw = draw
 
+  local last_card_click = nil
   local function handle_click(x, y)
     if picker_open then return true end
     if plus_hit then
@@ -1259,9 +1267,17 @@ function M.run(opts)
     for _, hit in ipairs(hit_cards) do
       if x >= hit.x - hit.w / 2 and x <= hit.x + hit.w / 2
          and y >= hit.y - hit.h / 2 and y <= hit.y + hit.h / 2 then
-        if selected == hit.index then
+        local now = GLib.get_monotonic_time() / 1000000
+        local double_click = select_only and last_card_click
+          and now - last_card_click.time < 0.6
+          and math.abs(x - last_card_click.x) < 16
+          and math.abs(y - last_card_click.y) < 16
+        if selected == hit.index or double_click then
           apply_selected()
         else
+          if select_only then
+            last_card_click = { x = x, y = y, time = now }
+          end
           animate_selection(hit.index)
         end
         return true
@@ -1289,10 +1305,10 @@ function M.run(opts)
     elseif k == Gdk.KEY_Right or k == Gdk.KEY_Down then
       select_relative(1)
       return true
-    elseif k == Gdk.KEY_plus or k == Gdk.KEY_equal or k == Gdk.KEY_a then
+    elseif not select_only and (k == Gdk.KEY_plus or k == Gdk.KEY_equal or k == Gdk.KEY_a) then
       open_picker()
       return true
-    elseif k == Gdk.KEY_minus or k == Gdk.KEY_Delete or k == Gdk.KEY_BackSpace then
+    elseif not select_only and (k == Gdk.KEY_minus or k == Gdk.KEY_Delete or k == Gdk.KEY_BackSpace) then
       remove_selected()
       return true
     elseif k == Gdk.KEY_r then

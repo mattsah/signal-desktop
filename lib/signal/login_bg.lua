@@ -45,6 +45,36 @@ end
 
 local MODES = { fill = true, fit = true, stretch = true, center = true, tile = true }
 
+-- Palette for the lock/login surfaces. When the effective login wallpaper
+-- matches the desktop wallpaper this is exactly the desktop theme palette;
+-- when a custom login wallpaper is set, derive its own auto palette (respecting
+-- the requested appearance and palette variant) so lock/login colors match the
+-- lock wallpaper without changing the desktop palette.
+function M.palette(raw, base_theme)
+  raw = raw or require("signal.theme").load_raw()
+  if raw.lock_palette then return raw end
+  local base = base_theme or require("signal.theme").load()
+  local src = M.effective(raw)
+  if not src or not U.exists(src) then return base end
+  local desktop = require("signal.wallpaper").expand(raw.wallpaper)
+  if desktop and src == desktop then return base end
+  local requested_appearance = raw.appearance_mode or raw.appearance or "auto"
+  local ok, pal = pcall(function()
+    return require("signal.autotheme").palette(
+      src, requested_appearance, raw.palette_variant)
+  end)
+  if not ok or not pal then return base end
+  local out = {}
+  for k, v in pairs(base) do out[k] = v end
+  for _, key in ipairs(require("signal.theme").COLOR_VARS) do
+    if pal[key] then out[key] = pal[key] end
+  end
+  out.appearance = pal.appearance or out.appearance
+  out.is_dark = out.appearance ~= "light"
+  out.lock_palette = true
+  return out
+end
+
 -- Disc + clock/date sizing in logical px. Shared by the lock screen and the
 -- login greeter so they stay pixel-identical and scale with resolution: the
 -- disc is a fixed fraction of the smaller screen dimension, and the clock/date
@@ -75,12 +105,17 @@ end
 -- source is the session's own display cache, so login and unlock show the same
 -- image; it is pre-warmed with the rest of the wallpaper caches, so locking no
 -- longer blocks on ImageMagick composition.
-function M.prepare(raw, log)
+function M.prepare(raw, log, palette)
   raw = raw or require("signal.theme").load_raw()
   local src, mode = M.effective(raw)
   if not src or not U.exists(src) then return nil end
   if not MODES[mode] then mode = "fill" end
-  local bg = tostring(raw.bg or "#121315")
+  local pal = palette
+  if not pal then
+    local ok, got = pcall(M.palette, raw)
+    if ok then pal = got end
+  end
+  local bg = tostring((pal and pal.bg) or raw.bg or "#121315")
   if not bg:match("^#%x%x%x%x%x%x$") then bg = "#121315" end
   local WP = require("signal.wallpapers")
   local display = WP.display_image(src, { mode = mode, bg = bg })

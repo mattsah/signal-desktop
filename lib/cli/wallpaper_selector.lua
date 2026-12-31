@@ -63,14 +63,77 @@ local function spawn_prepare(path, done_file)
   return ok == true or ok == 0
 end
 
+local function own_pid()
+  local stat = U.read("/proc/self/stat") or ""
+  return tonumber(stat:match("^(%d+)")) or 0
+end
+
+local function write_result(path, value)
+  if not path or path == "" then return end
+  local parent = path:match("^(.*)/[^/]+$")
+  if parent then U.mkdir(parent) end
+  local tmp = path .. ".tmp." .. tostring(os.time()) .. "." ..
+    tostring(math.random(100000, 999999))
+  if not U.write(tmp, value or "") then
+    os.remove(tmp)
+    return
+  end
+  if not os.rename(tmp, path) then os.remove(tmp) end
+end
+
 function M.main(args)
   args = args or {}
-  for _, a in ipairs(args) do
+  local select_only = false
+  local result_file = nil
+  local pid_file = nil
+  local current = nil
+  local i = 1
+  while i <= #args do
+    local a = args[i]
     if a == "--help" or a == "-h" then
-      print("Usage: signal-de-wallpapers")
+      print("Usage: signal-de-wallpapers [--select-only [--current PATH] [--result-file PATH] [--pid-file PATH]]")
       print("  Floating wallpaper deck: [←/→] rotate and preview · [enter]/click confirm center · [+] add · [-] remove · [r]/die random.")
+      print("  --select-only selects an installed wallpaper without previewing or changing the theme;")
+      print("  writes the chosen path to --result-file (empty on cancel) for a caller setting.")
       return
+    elseif a == "--select-only" then
+      select_only = true
+    elseif a == "--current" then
+      current = args[i + 1]
+      i = i + 1
+    elseif a == "--result-file" then
+      result_file = args[i + 1]
+      i = i + 1
+    elseif a == "--pid-file" then
+      pid_file = args[i + 1]
+      i = i + 1
     end
+    i = i + 1
+  end
+  if select_only then
+    if pid_file and pid_file ~= "" then
+      write_result(pid_file, tostring(own_pid()) .. "\n")
+    end
+    -- Do not UI.acquire here: the Settings window that opened this picker must
+    -- stay alive behind the selector. Close any full selector instance only.
+    pcall(function() UI.close("wallpapers") end)
+    local ok_gui, gui = pcall(require, "wallpaper_selector.gui")
+    if not ok_gui then
+      write_result(result_file, "")
+      error(gui)
+    end
+    local ok_run, action = pcall(gui.run, {
+      select_only = true,
+      current = current,
+    })
+    if not ok_run then
+      write_result(result_file, "")
+      error(action)
+    end
+    local picked = action and action.kind == "apply" and action.path or ""
+    write_result(result_file, picked or "")
+    if picked and picked ~= "" then print(picked) end
+    return
   end
   UI.acquire("wallpapers")
   require("signal.wallpapers").spawn_prepare_pending()
@@ -92,8 +155,8 @@ function M.main(args)
   -- Closing (Enter, Escape, outside click or window close) keeps the selected
   -- wallpaper; live previews already applied it if navigation paused.
   if action and action.kind == "apply" and action.path then
-    local current = Wall.expand(T.load_raw().wallpaper)
-    if current ~= action.path then
+    local current_wp = Wall.expand(T.load_raw().wallpaper)
+    if current_wp ~= action.path then
       apply_wallpaper(action.path, { fade = true })
     end
   end

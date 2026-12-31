@@ -87,6 +87,7 @@ local state = {
   restore_scroll = nil,
   footer = nil,
   footer_label = nil,
+  external_picker = false,
 }
 
 local SIDEBAR = {
@@ -418,6 +419,23 @@ local function apply(opts)
     return true
   end
   return apply_now(opts)
+end
+
+-- Lock/login wallpaper settings only affect the lock screen files; render
+-- them immediately without touching desktop theme, gsettings, or Firefox.
+local function apply_lock_setting(opts)
+  local ok, err = pcall(T.render_lock)
+  if not ok then
+    set_status("Apply failed — see ~/.cache/signal-de/logs", true)
+    return false
+  end
+  if state.window then
+    state.theme = T.load()
+    state.raw = T.load_raw()
+    update_css()
+    if opts and opts.rebuild then rebuild_all() end
+  end
+  return true
 end
 
 local function schedule_rebuild(status_text)
@@ -925,45 +943,81 @@ local function open_wallpaper_picker()
 end
 
 local function open_bg_picker(key, title, status_label, extra)
-  local dlg = Gtk.FileChooserDialog({
-    title = title,
-    transient_for = state.window,
-    action = Gtk.FileChooserAction.OPEN,
-  })
-  dlg:add_button("Cancel", Gtk.ResponseType.CANCEL)
-  dlg:add_button("Choose", Gtk.ResponseType.ACCEPT)
-  dlg:set_modal(true)
+  -- Use the wallpaper selector app in select-only mode: pick an installed
+  -- library wallpaper without previewing/applying full desktop theme changes,
+  -- then plug the returned path into this setting.
   local raw = T.load_raw()
-  local start = raw[key] and raw[key] ~= "" and WP.expand(raw[key]) or nil
-  if start and U.exists(start) then
-    local parent = start:match("^(.*)/[^/]+$")
-    if parent and U.exists(parent) then dlg:set_current_folder(parent) end
-  else
-    local pics = S.HOME .. "/Pictures"
-    if U.exists(pics) then dlg:set_current_folder(pics) end
-  end
-  local filter = Gtk.FileFilter()
-  filter:set_name("Images")
-  filter:add_pixbuf_formats()
-  dlg:add_filter(filter)
-  dlg.on_response = function(d, response)
-    local filename = nil
-    if response == Gtk.ResponseType.ACCEPT then filename = d:get_filename() end
-    d:destroy()
-    if not filename then return end
+  local current = raw[key] and raw[key] ~= "" and WP.expand(raw[key])
+    or raw.wallpaper
+  local result_file = S.CACHE .. "/settings-wallpaper-pick.result"
+  local pid_file = S.CACHE .. "/settings-wallpaper-pick.pid"
+  local helper = U.which("signal-de-wallpapers") or (S.ROOT .. "/bin/signal-de-wallpapers")
+  U.mkdir(S.CACHE)
+  os.remove(result_file)
+  os.remove(pid_file)
+  local cmd = U.shell_quote(helper) .. " --select-only" ..
+    (current and current ~= "" and (" --current " .. U.shell_quote(current)) or "") ..
+    " --result-file " .. U.shell_quote(result_file) ..
+    " --pid-file " .. U.shell_quote(pid_file)
+  -- Keep Settings alive while the separate selector window has focus.
+  state.external_picker = true
+  U.spawn_detached(cmd)
+
+  local function finish_pick(filename)
+    os.remove(result_file)
+    os.remove(pid_file)
+    if not filename or filename == "" then
+      state.external_picker = false
+      return
+    end
     if not WP.is_image(filename) then
+      state.external_picker = false
       set_status(status_label .. " must be an image file", true)
       return
     end
-    defer(function()
-      local updates = { [key] = canonical(filename) or filename }
-      for k, v in pairs(extra or {}) do updates[k] = v end
-      T.set_many(updates)
-      apply({ setting = key, skip_wallpaper = true, skip_waybar = true, skip_mako = true, rebuild = true })
+    local updates = { [key] = canonical(filename) or filename }
+    for k, v in pairs(extra or {}) do updates[k] = v end
+    T.set_many(updates)
+    if apply_lock_setting({ rebuild = true }) then
       set_status(status_label .. " updated: " .. basename(filename))
-    end)
+    end
+    state.external_picker = false
   end
-  dlg:show_all()
+
+  local started = GLib.get_monotonic_time()
+  local pending_result = nil
+  GLib.timeout_add(GLib.PRIORITY_DEFAULT, 80, function()
+    if not state.window then
+      state.external_picker = false
+      os.remove(result_file)
+      os.remove(pid_file)
+      return false
+    end
+    if pending_result == nil and U.exists(result_file) then
+      local text = U.read(result_file) or ""
+      pending_result = U.trim(text:match("^[^\n]*") or "")
+    end
+    local pid = tonumber(U.read(pid_file) or "")
+    local alive = pid and U.exists("/proc/" .. tostring(pid))
+    if pending_result ~= nil then
+      -- The selector writes the result just before its process exits; keep
+      -- protecting Settings from focus-out auto-close until it is gone.
+      if not pid or not alive then
+        finish_pick(pending_result)
+        return false
+      end
+      return true
+    end
+    if pid and not alive then
+      finish_pick(nil)
+      return false
+    end
+    if not pid and (GLib.get_monotonic_time() - started) / 1000000 > 5 then
+      finish_pick(nil)
+      return false
+    end
+    return true
+  end)
 end
 
 local WALLPAPER_MODES = { "fill", "fit", "stretch", "center", "tile" }
@@ -1788,8 +1842,8 @@ local function build_appearance(box)
   local desktop_card = card(box, "Wallpaper")
   desktop_card:pack_start(row("Preview", wallpaper_preview_row(
     wp_path, raw.wallpaper_mode or "fill",
-    "Change wallpaper…", launch_wallpapers, true, {
-      { label = "Install wallpapers…", on_click = open_wallpaper_browser },
+    "Choose", launch_wallpapers, true, {
+      { label = "Install", on_click = open_wallpaper_browser },
     })), false, false, 0)
   desktop_card:pack_start(row("Scaling", make_wallpaper_mode_combo(
     raw.wallpaper_mode or "fill", function(val)
@@ -1835,7 +1889,7 @@ local function build_lockscreen(box)
       end
     end
     T.set_many(updates)
-    apply({ setting = "login_use_desktop", skip_wallpaper = true, skip_waybar = true, skip_mako = true, rebuild = true })
+    apply_lock_setting({ rebuild = true })
     set_status("Wallpaper: " .. (active and "matching desktop" or "custom"))
   end
 
@@ -1846,7 +1900,7 @@ local function build_lockscreen(box)
   if not use_desktop then
     login_card:pack_start(row("Preview", wallpaper_preview_row(
       login_path, login_mode,
-      "Choose image…", function()
+      "Choose", function()
         local raw_now = T.load_raw()
         local extra = { login_use_desktop = "0" }
         if not raw_now.login_wallpaper_mode or raw_now.login_wallpaper_mode == "" then
@@ -1859,7 +1913,7 @@ local function build_lockscreen(box)
       local raw_now = T.load_raw()
       if (raw_now.login_wallpaper_mode or "fill") == val then return end
       T.set_many({ login_wallpaper_mode = val })
-      apply({ setting = "login_wallpaper_mode", skip_wallpaper = true, skip_waybar = true, skip_mako = true, rebuild = true })
+      apply_lock_setting({ rebuild = true })
       set_status("Wallpaper scaling: " .. wallpaper_mode_label(val))
     end, true)), false, false, 0)
   end
@@ -4800,6 +4854,7 @@ function M.run(args)
       GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, function()
         if not state.window or not state.window:get_visible() then return false end
         if state.window.is_active then return false end
+        if state.external_picker then return false end
         if other_dialog_visible() then return false end
         state.window:destroy()
         return false
@@ -4814,6 +4869,7 @@ function M.run(args)
             return true
           end
         end
+        if state.external_picker then return true end
         if state.window then state.window:destroy() end
         return true
       end
@@ -4898,6 +4954,7 @@ function M.run(args)
       state.profile_flush = nil
       state.footer = nil
       state.footer_label = nil
+      state.external_picker = false
       if pending then apply_now(pending) end
     end
 
