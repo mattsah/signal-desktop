@@ -25,6 +25,11 @@ local function role_has_firefox()
   local Rec = require("signal.recommended_apps")
   if Rec.is_selected("firefox-esr") then return "Firefox ESR" end
   local Apps = require("signal.apps")
+  local preferred = Apps.get("browser")
+  if preferred then
+    local kind = require("signal.firefox").browser_kind(preferred)
+    if kind and kind.kind == "firefox" then return kind.name or "Firefox" end
+  end
   if Apps.find("firefox-esr.desktop") then return "Firefox ESR" end
   if Apps.find("firefox.desktop") then return "Firefox" end
   return nil

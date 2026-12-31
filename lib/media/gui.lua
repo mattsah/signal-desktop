@@ -9,6 +9,8 @@ local S = require("signal")
 local U = require("signal.util")
 local T = require("signal.theme")
 local A = require("signal.audio")
+local Apps = require("signal.apps")
+local Firefox = require("signal.firefox")
 local UI = require("signal.ui")
 local Icons = require("signal.icons")
 local UIKit = require("signal.uikit")
@@ -69,6 +71,7 @@ function M.run()
     panel = nil,
     pending_volume = nil,
     vol_timer = nil,
+    integration = nil,
   }
   local art_cache = { path = nil, pb = nil }
 
@@ -114,6 +117,21 @@ function M.run()
     state.media = A.media()
   end
 
+  local function refresh_integration()
+    local browser_id = Apps.get("browser")
+    local check = browser_id and Firefox.integration_check(browser_id) or nil
+    if not check or not check.needed then
+      state.integration = nil
+      return check
+    end
+    local entry = Apps.find(browser_id)
+    check.browser_name = (entry and entry.name and entry.name ~= "" and entry.name)
+      or check.browser_name or "Firefox"
+    check.label = "Install " .. check.browser_name .. " integration"
+    state.integration = check
+    return check
+  end
+
   local function refresh_all()
     local snap = A.snapshot(true)
     apply_audio_snapshot(snap)
@@ -147,6 +165,7 @@ function M.run()
   end
 
   refresh_all()
+  refresh_integration()
 
 
   local closing = false
@@ -208,14 +227,20 @@ function M.run()
     L.vol_divider_y = y
     y = y + gap
 
-    -- Media section: full inner width with even spacing around its contents.
+    -- Media section: only present when there is a track to show or the
+    -- preferred Firefox-family browser still needs its integration installed.
+    local media = state.media
+    local integration = state.integration
+    local show_integration = not media.available and integration
+      and integration.needed and integration.label
     local media_pad = gap
     local media_space = gap + media_pad
-    local now_layout, _, now_h = layout_text(cr, "Now Playing", desc_label, inner_w)
-    L.now = { layout = now_layout, x = panel_x + padding, y = y, h = now_h }
-    y = y + now_h + media_space
+    if media.available or show_integration then
+      local now_layout, _, now_h = layout_text(cr, "Now Playing", desc_label, inner_w)
+      L.now = { layout = now_layout, x = panel_x + padding, y = y, h = now_h }
+      y = y + now_h + media_space
+    end
 
-    local media = state.media
     if media.available then
       local thumb_pb = load_art(media.art_url)
       local thumb_size = math.max(56, math.floor(base_font * 96 / 72 * 9 + 0.5))
@@ -310,16 +335,26 @@ function M.run()
       end
       L.controls = { x = controls_x, y = by, w = total_w, h = btn_size, size = btn_size }
       y = y + btn_size + media_pad
-    else
-      local empty_layout, _, empty_h = layout_text(cr, "Nothing playing", desc_text, inner_w)
-      L.empty = { layout = empty_layout, x = panel_x + padding, y = y, h = empty_h }
-      y = y + empty_h + media_pad
+    elseif show_integration then
+      local btn_layout, btn_w, btn_h =
+        layout_text(cr, integration.label, desc_label, math.max(20, inner_w - 2 * button_padding))
+      local btn_box_h = btn_h + 2 * button_padding
+      local rect = {
+        x = panel_x + padding, y = y, w = inner_w, h = btn_box_h,
+        kind = "integration", layout = btn_layout, text_w = btn_w, text_h = btn_h,
+        browser_name = integration.browser_name,
+      }
+      L.hits[#L.hits + 1] = rect
+      L.integration = rect
+      y = y + btn_box_h + media_pad
     end
 
-    -- Divider below Now Playing / above Output with Spacing on both sides.
-    y = y + gap
-    L.divider_y = y
-    y = y + gap
+    if L.now then
+      -- Divider below Now Playing / above Output with Spacing on both sides.
+      y = y + gap
+      L.divider_y = y
+      y = y + gap
+    end
 
     -- Output section (styled like Wi-Fi selections: icon, name/subtitle, check).
     local out_layout, _, out_h = layout_text(cr, "Output", desc_label, inner_w)
@@ -363,7 +398,9 @@ function M.run()
     UIKit.draw_panel(cr, L.x, L.y, L.w, L.h, corner, t)
 
     -- Media.
-    draw_text(cr, L.now.layout, L.now.x, L.now.y, t.fg, 1)
+    if L.now then
+      draw_text(cr, L.now.layout, L.now.x, L.now.y, t.fg, 1)
+    end
     if L.art then
       local r, pb = L.art, L.art.pb
       local art_radius = math.max(2, corner / 2)
@@ -404,8 +441,19 @@ function M.run()
         draw_text(cr, line.layout, line.x, line.y, line.color, line.alpha)
       end
     end
-    if L.empty then
-      draw_text(cr, L.empty.layout, L.empty.x, L.empty.y, t.muted, 1)
+    if L.integration then
+      local b = L.integration
+      local hover = point_in(b, state.pointer.x, state.pointer.y)
+      cr:new_path()
+      rounded_rect(cr, b.x, b.y, b.w, b.h, math.max(2, corner / 2))
+      set_color(cr, hover and t.accent or t.surface_alt, 1)
+      cr:fill_preserve()
+      cr:set_line_width(1)
+      set_color(cr, hover and t.accent or t.border, 1)
+      cr:stroke()
+      local tx = b.x + math.floor((b.w - b.text_w) / 2)
+      local ty = b.y + math.floor((b.h - b.text_h) / 2)
+      draw_text(cr, b.layout, tx, ty, hover and t.accent_fg or t.fg, 1)
     end
     for _, hit in ipairs(L.hits) do
       if hit.kind == "action" then
@@ -424,7 +472,9 @@ function M.run()
     end
 
     -- Divider.
-    UIKit.draw_divider(cr, L.x + padding, L.x + L.w - padding, L.divider_y, t)
+    if L.divider_y then
+      UIKit.draw_divider(cr, L.x + padding, L.x + L.w - padding, L.divider_y, t)
+    end
 
     -- Output devices (styled like network selection rows).
     draw_text(cr, L.output.layout, L.output.x, L.output.y, t.fg, 1)
@@ -565,6 +615,21 @@ function M.run()
         area:queue_draw()
         return false
       end)
+    elseif hit.kind == "integration" then
+      local logs = {}
+      local ok, result = pcall(Firefox.sync, false, function(line)
+        logs[#logs + 1] = line
+      end)
+      if ok then
+        pcall(function()
+          require("signal.install_choices").set_browser_integration(true)
+        end)
+      else
+        io.stderr:write("signal-de-media: integration install failed: " ..
+          tostring(result) .. "\n")
+      end
+      refresh_integration()
+      area:queue_draw()
     elseif hit.kind == "output" then
       local ok, err = A.select_output(hit.item)
       if not ok then

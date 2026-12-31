@@ -60,6 +60,8 @@ local ROLES = {
     preferred = {
       "firefox-esr.desktop",
       "firefox.desktop",
+      "iceweasel.desktop",
+      "icecat.desktop",
       "org.gnome.Epiphany.desktop",
       "epiphany.desktop",
       "chromium.desktop",

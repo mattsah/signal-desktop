@@ -7,7 +7,7 @@
 "use strict";
 
 const browser = globalThis.browser ?? chrome;
-const HOST_NAME = "signal-de.media_bridge";
+const HOST_NAME = "signal_de.media_bridge";
 const VERSION = browser.runtime.getManifest().version;
 
 let hostPort = null;

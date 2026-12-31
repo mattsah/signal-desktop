@@ -185,11 +185,27 @@ Runtime locations (never in the source tree):
   configures greetd only when selected; otherwise leave the existing login
   manager untouched. No separate login-manager selection step or
   `--login-manager` option.
-- **Browser integration:** ask only when Firefox needs it; prompt concisely
-  (`Integrate Firefox ESR?`). Selected Firefox ESR takes precedence even if not
-  yet installed; otherwise detect installed Firefox entries. Chromium-family
-  browsers use native MPRIS/Media Session + system theming, so never prompt for
-  them.
+- **Browser integration:** ask only when a Firefox-family browser needs it;
+  prompt concisely (`Integrate Firefox ESR?`). Selected Firefox ESR takes
+  precedence even if not yet installed; otherwise the preferred browser
+  (`Apps.get("browser")`) is classified by desktop id, recognizing Firefox
+  ESR/Firefox, Iceweasel/IceCat, LibreWolf, Waterfox, Floorp, Zen and Mullvad
+  Browser. `signal.firefox` syncs userChrome prefs, the media-bridge extension
+  and native-messaging host into `~/.mozilla/{firefox,firefox-esr,iceweasel,icecat}`
+  and the variant profile roots; Chromium/Chrome/Brave/Vivaldi/Opera/Edge use
+  native MPRIS/Media Session + system theming, are treated as already
+  integrated and are never prompted or shown an installer button. If the
+  preferred Firefox-family browser has profiles but missing integration, the
+  volume/media dropdown's empty media section shows the `Now Playing` heading
+  and a one-click `Install <browser> integration` button that runs
+  `firefox.sync` and records the choice as enabled. Never render a "Nothing
+  playing" placeholder: when nothing is playing and integration is already
+  installed, omit the media heading/section entirely; when media is playing,
+  show the heading and track and never the integration button. The
+  native-messaging host name is `signal_de.media_bridge` (underscore, no
+  hyphen); Firefox `connectNative` rejects hyphens in the application name, so
+  sync/remove also clean up the obsolete `signal-de.media_bridge.json`
+  manifest.
 - **Debian packages:** do not list already-installed/unchanged packages in dry
   runs or summaries; report only packages installed/refreshed/built. The
   installer owns apt dependencies through a local `signal-de` metapackage

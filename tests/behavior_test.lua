@@ -2531,6 +2531,72 @@ tests["Waybar dropdown width scales with virtual resolution and caps at 480px"] 
     "uikit dropdown_width delegates to the shared formula")
 end
 
+tests["Firefox-family integration check recognizes variants and repairs missing profiles"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local code = [[
+      local Firefox = require("signal.firefox")
+      local U = require("signal.util")
+      local S = require("signal")
+      U.mkdir(S.USER_CONFIG .. "/firefox")
+      assert(U.write(S.USER_CONFIG .. "/firefox/userChrome.css", "css\n"))
+      U.mkdir(S.HOME .. "/.mozilla/firefox/test.default")
+      assert(U.write(S.HOME .. "/.mozilla/firefox/test.default/prefs.js", ""))
+      U.mkdir(S.HOME .. "/.mozilla/native-messaging-hosts")
+      assert(U.write(S.HOME .. "/.mozilla/native-messaging-hosts/signal-de.media_bridge.json",
+        '{"name":"signal-de.media_bridge"}'))
+      local check = Firefox.integration_check("firefox-esr.desktop")
+      assert(check and check.kind == "firefox" and check.family == "firefox")
+      assert(#check.profiles == 1 and check.needed and not check.installed)
+      for _, id in ipairs({ "firefox.desktop", "iceweasel.desktop", "icecat.desktop" }) do
+        local c = Firefox.integration_check(id)
+        assert(c and c.kind == "firefox" and c.family == "firefox", id)
+        assert(c.needed and not c.installed, id)
+      end
+      for _, id in ipairs({ "chromium.desktop", "google-chrome.desktop", "brave-browser.desktop" }) do
+        local c = Firefox.integration_check(id)
+        assert(c and c.kind == "native" and c.installed and not c.needed, id)
+      end
+      local logs = {}
+      local count = Firefox.sync(false, function(line) logs[#logs + 1] = line end)
+      assert(count == 1, tostring(count))
+      local after = Firefox.integration_check("firefox-esr.desktop")
+      assert(after and after.installed and not after.needed and after.native_host,
+        "integration should be complete after sync")
+      assert(U.exists(S.HOME .. "/.mozilla/native-messaging-hosts/signal_de.media_bridge.json"))
+      assert(not U.exists(S.HOME .. "/.mozilla/native-messaging-hosts/signal-de.media_bridge.json"))
+      local manifest = assert(U.read(S.HOME .. "/.mozilla/native-messaging-hosts/signal_de.media_bridge.json"))
+      assert(manifest:find('"name":"signal_de.media_bridge"', 1, true))
+      local name = require("signal.json").decode(manifest).name
+      assert(name and not name:find("-", 1, true))
+      assert(U.exists(S.HOME .. "/.mozilla/firefox/test.default/extensions/" ..
+        "signal-de-media-bridge@signal-de.local/manifest.json"))
+      -- A second Firefox variant profile is detected under its own root and
+      -- marks the preferred Iceweasel integration incomplete until synced.
+      U.mkdir(S.HOME .. "/.mozilla/iceweasel/iw.default")
+      assert(U.write(S.HOME .. "/.mozilla/iceweasel/iw.default/prefs.js", ""))
+      local ice = Firefox.integration_check("iceweasel.desktop")
+      assert(ice and #ice.profiles == 2 and ice.needed and not ice.installed)
+      print("FIREFOX_INTEGRATION_OK")
+    ]]
+    local ok, _, out = run_isolated(tmp,
+      "lua5.4 -e " .. U.shell_quote(code), { "LUA_PATH=" .. lua_path() }, 20)
+    if not ok then error("Firefox integration check failed:\n" .. tostring(out), 0) end
+    H.contains(out, "FIREFOX_INTEGRATION_OK", "variant detection and sync")
+    local gui = assert(U.read(S.ROOT .. "/lib/media/gui.lua"))
+    H.contains(gui, 'kind = "integration"', "media dropdown has one-click integration button")
+    H.contains(gui, "Firefox.sync", "integration button installs the browser bridge")
+    H.contains(gui, "refresh_integration()", "media dropdown checks preferred browser integration")
+    H.ok(not gui:find("Nothing playing", 1, true),
+      "media dropdown never renders a Nothing playing placeholder")
+    H.contains(gui, "if L.now then", "media dropdown hides the Now Playing header when empty")
+    H.contains(gui, "if L.divider_y then",
+      "media dropdown collapses the media divider when empty")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
 tests["metapackage version advances past a higher installed version with an epoch"] = function()
   local Meta = require("signal.meta_package")
   H.eq(Meta.next_version("", { base = "0.1.0", timestamp = "100" }),
