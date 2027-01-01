@@ -160,23 +160,25 @@ local function ensure_greetd_user(log, opts)
     log("login screen: _greetd added to groups " .. table.concat(added, ", "))
   end
   -- Home access and migration off the old group+chmod scheme, each gated by the
-  -- installer's confirmed permission decisions.
+  -- installer's confirmed permission decisions. Order matters: the legacy
+  -- cleanup (gpasswd/chmod) must run before the ACL grant, because `chmod`
+  -- resets the ACL mask and would clobber a grant applied first.
   local Access = require("signal.login_access")
-  if opts.grant_access ~= false then
-    Access.grant(log, { dry_run = opts.dry_run == true })
-  end
   if opts.remove_group == true then
     Access.remove_from_groups(log, { dry_run = opts.dry_run == true })
   end
   if opts.reset_home == true then
-    Access.reset_homes(log, { dry_run = opts.dry_run == true })
+    Access.set_homes_750(log, { dry_run = opts.dry_run == true })
+  end
+  if opts.grant_access ~= false then
+    Access.grant(log, { dry_run = opts.dry_run == true })
   end
 end
 
--- After adding _greetd to the user groups, confirm it can actually read the
--- generated login assets. A restrictive home (e.g. mode 700, which denies the
--- group traversal) still blocks the greeter, so surface a clear, actionable
--- warning instead of shipping a bare, wallpaper-less login screen.
+-- After granting _greetd access, confirm it can actually read the generated
+-- login assets. A masked or missing ACL (e.g. a `chmod` that reset the mask)
+-- still blocks the greeter, so surface a clear, actionable warning instead of
+-- shipping a bare, wallpaper-less login screen.
 local function validate_login_access(log)
   local probe = S.GREETD_DIR .. "/niri.kdl"
   if not U.exists(probe) then return true end
@@ -187,7 +189,7 @@ local function validate_login_access(log)
   local home_mode = U.trim(mode or "")
   if log then
     log("! the login greeter (_greetd) cannot read " .. probe ..
-      " (home mode " .. (home_mode ~= "" and home_mode or "?") .. "); run: chmod g+rx " ..
+      " (home mode " .. (home_mode ~= "" and home_mode or "?") .. "); run: setfacl -m u:_greetd:x " ..
       S.HOME)
   end
   return false
@@ -242,15 +244,20 @@ function M.install(log, opts)
   ensure_greetd_user(log, opts)
   validate_login_access(log)
 
-  -- Symlink generated theme files so Settings/theme changes apply to the
-  -- login screen without needing to re-run the installer with sudo.
-  local ok1, err1 = install_repo_file(S.GREETD_DIR .. "/regreet.toml",
+  -- Install the default bundle first: it is the greeter's seed + fallback.
+  -- /etc/greetd/* symlink to it (not any user's home), so startup never depends
+  -- on home traversal. The resolver re-points the compositor + ReGreet at the
+  -- selected user's staging at runtime.
+  local Default = require("signal.greeter_default")
+  local ok_def, err_def = Default.install(log, {})
+  if not ok_def then return false, err_def end
+  local ok1, err1 = install_repo_file(Default.OUT_DIR .. "/regreet.toml",
     "/etc/greetd/regreet.toml")
   if not ok1 then return false, err1 end
-  local ok2, err2 = install_repo_file(S.GREETD_DIR .. "/regreet.css",
+  local ok2, err2 = install_repo_file(Default.OUT_DIR .. "/regreet.css",
     "/etc/greetd/regreet.css")
   if not ok2 then return false, err2 end
-  local ok3, err3 = install_repo_file(S.GREETD_DIR .. "/niri.kdl",
+  local ok3, err3 = install_repo_file(Default.OUT_DIR .. "/niri.kdl",
     "/etc/greetd/niri.kdl")
   if not ok3 then return false, err3 end
   local ok4, err4 = write_root("/etc/greetd/config.toml",
@@ -263,8 +270,6 @@ function M.install(log, opts)
   end
   local ok_state, err_state = update_regreet_state()
   if not ok_state then return false, err_state end
-  local ok_def, err_def = require("signal.greeter_default").install(log, {})
-  if not ok_def then return false, err_def end
   log("login screen: ReGreet (greetd)")
   return true
 end

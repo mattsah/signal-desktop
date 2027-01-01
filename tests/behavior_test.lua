@@ -903,16 +903,26 @@ tests["greeter resolver renders display blocks for stored prefs"] = function()
   D.outputs = saved
 end
 
-tests["login disc is a CSS scrim over the scaled wallpaper"] = function()
+tests["login wallpaper fit maps to the ReGreet BgFit vocabulary"] = function()
+  local Bg = require("signal.login_bg")
+  local saved = Bg.effective
+  Bg.effective = function() return "/w", "fill", true end
+  H.eq(Bg.login_fit({}), "cover", "fill -> cover")
+  Bg.effective = function() return "/w", "fit", true end
+  H.eq(Bg.login_fit({}), "contain", "fit -> contain")
+  Bg.effective = function() return "/w", "stretch", true end
+  H.eq(Bg.login_fit({}), "fill", "stretch -> fill")
+  Bg.effective = saved
+  H.contains(assert(U.read(S.ROOT .. "/lib/signal/lock.lua")), "--background-fit",
+    "lock passes the mapped fit to gtklock")
+end
+
+tests["login disc is a CSS scrim over the raw wallpaper"] = function()
   local LoginBg = assert(U.read(S.ROOT .. "/lib/signal/login_bg.lua"))
   local regreet_css = assert(U.read(S.ROOT .. "/config/greetd/regreet.css.tmpl"))
   local lock_css = assert(U.read(S.ROOT .. "/config/gtklock/style.css.tmpl"))
-  H.contains(LoginBg, "display_image",
-    "login background reuses the scaled wallpaper cache")
-  H.contains(LoginBg, "* 0.55",
-    "disc diameter scales with resolution")
-  H.contains(LoginBg, "* 0.12",
-    "clock font scales from the disc")
+  H.contains(LoginBg, "login-raw",
+    "login background is the raw wallpaper (no pre-scaling)")
   H.not_contains(LoginBg, "-blur", "no baked-in blur remains")
   H.contains(regreet_css, "alpha({{bg}}, 0.75)",
     "greeter disc is a 75% appearance-matched scrim")
@@ -2219,7 +2229,7 @@ tests["lock launch prepares composed background before starting animation"] = fu
     local recorded = assert(U.read(marker), "stub gtklock must be launched")
     H.contains(recorded, "--background", "launched background arg")
     H.contains(recorded, "login-", "launched login wallpaper")
-    H.contains(recorded, "-display-v2-", "launched scaled wallpaper cache")
+    H.contains(recorded, "-raw-", "launched raw wallpaper (no pre-scaling)")
   end)
   cleanup(tmp)
   if not ok_call then error(err, 0) end
@@ -2532,6 +2542,8 @@ tests["login access discovery finds human users, homes and primary groups"] = fu
   H.eq(Access.needs_grant("--x"), false, "x entry is already sufficient")
   H.eq(Access.needs_grant("r-x"), false, "broader entry carrying x is left alone")
   H.eq(Access.needs_grant("rw-"), true, "entry without x still needs traverse")
+  H.eq(Access.needs_grant("---"), true,
+    "mask-clobbered entry (effective ---) needs a re-grant")
 end
 
 tests["logout dry-run and stubbed quit path avoid a real logout"] = function()

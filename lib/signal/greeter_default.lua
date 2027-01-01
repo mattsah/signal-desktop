@@ -61,8 +61,13 @@ function M.mapping()
     login_date_px = "20",
     greeter_wallpaper = M.OUT_DIR .. "/wallpaper.jpg",
     greeter_prefer_dark = "true",
+    login_fit = "cover",
     greeter_font_size = fmt((tonumber(c.font_size) or 12) * 1.25),
     login_icon_theme = "Signal-Candy-Dark",
+    -- No per-user display prefs in the default bundle: the compositor
+    -- auto-arranges until the resolver re-renders for the selected user.
+    greeter_outputs_kdl = "",
+    login_icon_data_dir = "/usr/local/share:/usr/share",
     clock_time_pattern = DT.time_pattern(t),
     clock_date_long = DT.date_long(t),
   }
@@ -77,6 +82,7 @@ function M.render(out_dir, log)
   for _, pair in ipairs({
     { S.ROOT .. "/config/greetd/regreet.toml.tmpl", out_dir .. "/regreet.toml" },
     { S.ROOT .. "/config/greetd/regreet.css.tmpl", out_dir .. "/regreet.css" },
+    { S.ROOT .. "/config/greetd/niri.kdl.tmpl", out_dir .. "/niri.kdl" },
   }) do
     local tmpl = assert(U.read(pair[1]), "missing template " .. pair[1])
     assert(U.write(pair[2], U.render(tmpl, m)))
@@ -106,6 +112,7 @@ function M.install(log, opts)
     " && " .. Sudo.prefix() .. "install -m 0644 " ..
     U.shell_quote(staging .. "/regreet.toml") .. " " ..
     U.shell_quote(staging .. "/regreet.css") .. " " ..
+    U.shell_quote(staging .. "/niri.kdl") .. " " ..
     U.shell_quote(staging .. "/wallpaper.jpg") .. " " ..
     U.shell_quote(M.OUT_DIR), { log = "/dev/null" })
   if not ok2 then return false, "could not install the greeter default bundle" end

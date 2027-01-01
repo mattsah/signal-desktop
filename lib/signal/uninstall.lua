@@ -103,9 +103,10 @@ function M.remove_login_manager(log, opts)
   return true
 end
 
--- Restore home permissions the greeter access touched: remove the _greetd ACL
--- and undo the old group+chmod scheme. All three are idempotent (they skip when
--- nothing matches), so calling them together fully restores stock Unix.
+-- Restore home permissions the greeter access touched: remove the _greetd ACL,
+-- undo the old group membership, and reset the home back to 700. All three are
+-- idempotent (they skip when nothing matches), so calling them together fully
+-- restores stock Unix.
 function M.remove_login_access(log, opts)
   opts = opts or {}
   log = log or function() end
@@ -113,7 +114,7 @@ function M.remove_login_access(log, opts)
   local Access = require("signal.login_access")
   Access.restore(log, { dry_run = dry_run })
   Access.remove_from_groups(log, { dry_run = dry_run })
-  Access.reset_homes(log, { dry_run = dry_run })
+  Access.restore_homes_700(log, { dry_run = dry_run })
   return true
 end
 

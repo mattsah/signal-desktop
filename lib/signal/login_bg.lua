@@ -44,7 +44,18 @@ function M.effective(raw)
   return src, mode or "fill", use_desktop
 end
 
-local MODES = { fill = true, fit = true, stretch = true, center = true, tile = true }
+local MODES = { fill = true, fit = true, stretch = true }
+
+-- The ReGreet `BgFit` value for the effective login wallpaper mode. Signal's
+-- `fill`/`fit`/`stretch` map to `cover`/`contain`/`fill`; `center` and `tile`
+-- are intentionally dropped (no ReGreet equivalent and low value).
+function M.login_fit(raw)
+  raw = raw or require("signal.theme").load_raw()
+  local _, mode = M.effective(raw)
+  if mode == "fit" then return "contain" end
+  if mode == "stretch" then return "fill" end
+  return "cover"
+end
 
 -- Palette for the lock/login surfaces. When the effective login wallpaper
 -- matches the desktop wallpaper this is exactly the desktop theme palette;
@@ -101,44 +112,29 @@ function M.screen_geometry()
   return M.geometry(w, h)
 end
 
--- Return the exact-output-size wallpaper, copied into the world-readable login
--- directory (~/.signal-de-login-bg) so the _greetd user can read it. The scaled
--- source is the session's own display cache, so login and unlock show the same
--- image; it is pre-warmed with the rest of the wallpaper caches, so locking no
--- longer blocks on ImageMagick composition.
+-- Return the raw wallpaper copied into the world-readable login directory
+-- (~/.signal-de-login-bg) so the _greetd user can read it. No pre-scaling: the
+-- greeter and lock screen scale it at runtime via their fit setting, so the
+-- login background is resolution-independent (no per-size display-v2 cache).
 function M.prepare(raw, log, palette)
   raw = raw or require("signal.theme").load_raw()
-  local src, mode = M.effective(raw)
+  local src = M.effective(raw)
   if not src or not U.exists(src) then return nil end
-  if not MODES[mode] then mode = "fill" end
-  local pal = palette
-  if not pal then
-    local ok, got = pcall(M.palette, raw)
-    if ok then pal = got end
-  end
-  local bg = tostring((pal and pal.bg) or raw.bg or "#121315")
-  if not bg:match("^#%x%x%x%x%x%x$") then bg = "#121315" end
   local WP = require("signal.wallpapers")
-  local display = WP.display_image(src, { mode = mode, bg = bg })
-  if not display then return src end
-
   local sha = (WP.sha1(src) or "unknown"):sub(1, 12)
   local dir = S.HOME .. "/.signal-de-login-bg"
   U.mkdir(dir)
   os.execute("chmod 755 " .. U.shell_quote(dir) .. " 2>/dev/null")
-  local base = display:match("([^/]+)$") or "display.jpg"
-  local dest = string.format("%s/login-%s-%s", dir, sha, base)
+  local dest = string.format("%s/login-raw-%s%s", dir, sha, src:match("(%.[^%.]+)$") or "")
   if U.exists(dest) and U.file_size(dest) > 0 then
     os.execute("chmod 644 " .. U.shell_quote(dest) .. " 2>/dev/null")
     return dest
   end
-  local tmp = dest .. ".tmp"
-  local ok = U.run("cp -f -- " .. U.shell_quote(display) .. " " ..
-    U.shell_quote(tmp), { log = "/dev/null" })
-  if ok and U.exists(tmp) then
-    os.rename(tmp, dest)
+  local ok = U.run("cp -f -- " .. U.shell_quote(src) .. " " ..
+    U.shell_quote(dest), { log = "/dev/null" })
+  if ok and U.exists(dest) then
     os.execute("chmod 644 " .. U.shell_quote(dest) .. " 2>/dev/null")
-    if log then log("login wallpaper prepared from " .. src .. " (" .. mode .. ")") end
+    if log then log("login wallpaper prepared from " .. src) end
     return dest
   end
   return src

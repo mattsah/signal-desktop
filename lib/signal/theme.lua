@@ -603,6 +603,7 @@ function M.mapping(t, lock_palette)
     greeter_wp = require("signal.wallpaper").expand(t.wallpaper) or tostring(t.wallpaper or "")
   end
   m.greeter_wallpaper = greeter_wp:gsub("\\", "\\\\"):gsub('"', '\\"')
+  m.login_fit = LoginBg.login_fit(t)
   -- Login/lock disc + clock geometry: one shared scale so the greeter and the
   -- lock screen stay pixel-identical and the clock always fits the disc.
   local geo = LoginBg.screen_geometry()
@@ -1385,6 +1386,20 @@ local function niri_config_valid(log)
   return true
 end
 
+-- The login greeter's staging files must be world-readable so _greetd can read
+-- them regardless of the user's umask. The home ACL grants only traverse (`x`);
+-- the read access comes from these explicit world-readable permissions.
+local function chmod_greeter_staging()
+  local dir = S.GREETD_DIR
+  local parent = S.HOME .. "/.signal-de-login-bg"
+  if U.exists(parent) then
+    os.execute("chmod 755 " .. U.shell_quote(parent) .. " 2>/dev/null")
+  end
+  if not U.exists(dir) then return end
+  os.execute("chmod 755 " .. U.shell_quote(dir) .. " 2>/dev/null")
+  os.execute("chmod 644 " .. U.shell_quote(dir) .. "/* 2>/dev/null")
+end
+
 function M.render(opts)
   opts = opts or {}
   local t = M.load()
@@ -1404,6 +1419,7 @@ function M.render(opts)
   else
     M.render_display_outputs(t)
   end
+  chmod_greeter_staging()
   ConfigLayout.ensure(function() end, false)
   -- Validate the composed Niri config before reporting success. An unknown
   -- rule keyword makes Niri reject the whole config and fall back to defaults,

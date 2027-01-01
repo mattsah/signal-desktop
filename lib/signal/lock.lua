@@ -83,6 +83,7 @@ function M.command(log, bin, libdir, opts)
   add("--date-format", DT.date_long(raw))
   if image and image ~= false and U.exists(image) then
     add("--background", image)
+    add("--background-fit", require("signal.login_bg").login_fit(raw))
   end
 
   local envs = {}

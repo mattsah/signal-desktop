@@ -68,15 +68,22 @@ end
 
 -- Current _greetd ACL entry permissions (e.g. "x", "r-x") on a home, or nil
 -- when absent or when getfacl is unavailable. Read-only.
+-- Current _greetd ACL entry permissions (e.g. "x", "r-x") on a home, or nil
+-- when absent or when getfacl is unavailable. Returns the *effective* perms:
+-- getfacl appends "#effective:..." when the ACL mask limits the entry (e.g.
+-- after a `chmod` clobbered the mask), and that is what actually takes effect.
 function M.greeter_acl(home)
   if not home or not U.exists(home) then return nil end
   local ok, _, out = U.run("getfacl -cp " .. U.shell_quote(home) .. " 2>/dev/null",
     { log = "/dev/null" })
   if not ok or not out then return nil end
-  local pattern = "^user:" .. M.GREETER:gsub("([^%w])", "%%%1") .. ":(.*)$"
+  local prefix = "^user:" .. M.GREETER:gsub("([^%w])", "%%%1") .. ":([^%s#]*)"
   for line in (out or ""):gmatch("[^\n]+") do
-    local perms = line:match(pattern)
-    if perms ~= nil then return perms end
+    local stored = line:match(prefix)
+    if stored ~= nil then
+      local effective = line:match("#effective:([^%s]*)")
+      return effective or stored
+    end
   end
   return nil
 end
@@ -99,7 +106,7 @@ function M.detect()
     }
     if not record.acl_has_x then out.needs_grant = true end
     if in_group then out.legacy_group = true end
-    if mode and mode ~= "700" then out.legacy_mode = true end
+    if mode and mode ~= "750" then out.legacy_mode = true end
     out.users[#out.users + 1] = record
   end
   return out
@@ -155,8 +162,30 @@ function M.remove_from_groups(log, opts)
   return true
 end
 
--- Legacy: reset each home to 700 when the old scheme left it group-traversable.
-function M.reset_homes(log, opts)
+-- Ensure each home is 750 so the greeter ACL can grant _greetd traverse. 750
+-- keeps the group bits at r-x (the ACL mask follows them); the ACL entry itself
+-- is still just `x`, and the group is the user's own private group.
+function M.set_homes_750(log, opts)
+  opts = opts or {}
+  local dry_run = opts.dry_run == true
+  local users = opts.users or M.human_users()
+  for _, u in ipairs(users) do
+    local mode = M.home_mode(u.home)
+    if mode and mode ~= "750" then
+      if dry_run then
+        log("would set " .. u.home .. " to 750 (was " .. mode .. ")")
+      else
+        local ok = U.run(Sudo.prefix() .. "chmod 750 " .. U.shell_quote(u.home),
+          { log = "/dev/null" })
+        if ok then log("set " .. u.home .. " to 750") end
+      end
+    end
+  end
+  return true
+end
+
+-- Reverse the 750 change on remove/purge: back to the stock 700.
+function M.restore_homes_700(log, opts)
   opts = opts or {}
   local dry_run = opts.dry_run == true
   local users = opts.users or M.human_users()

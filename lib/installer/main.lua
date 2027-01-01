@@ -788,7 +788,7 @@ local function main()
         REMOVE_GROUP = T.confirm("Remove _greetd from your group (recommended: yes)", true)
       end
       if access.legacy_mode then
-        RESET_HOME = T.confirm("Reset your home directory to 700 (recommended: yes)", true)
+        RESET_HOME = T.confirm("Set your home directory to 750 (recommended: yes)", true)
       end
       GRANT_ACCESS = T.confirm("Grant the login greeter access to your home(s) — " ..
         "enables the custom login screen (recommended: yes)", true)

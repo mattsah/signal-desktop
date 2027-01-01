@@ -78,7 +78,7 @@ under the XDG cache/source directories.
 | Alacritty | v0.17.0 | https://github.com/alacritty/alacritty | MIT OR Apache-2.0 | Desktop entry/icon wrapper and Signal terminal theme |
 | xwayland-satellite | v0.8.3 | https://github.com/Supreeeme/xwayland-satellite | MPL-2.0 | Signal integration only |
 | ReGreet | 0.5.0 | https://github.com/rharish101/ReGreet | GPL-3.0-or-later | `patches/regreet-0.5.0-signal-login.patch` (Signal login layout) |
-| gtklock | 4.0.0 | https://github.com/jovanlanik/gtklock | GPL-3.0-or-later | `patches/gtklock-4.0.0-signal-geometry.patch` (dynamic disc geometry) |
+| gtklock | 4.0.0 | https://github.com/jovanlanik/gtklock | GPL-3.0-or-later | `patches/gtklock-4.0.0-signal-geometry.patch` (dynamic disc geometry + wallpaper fit) |
 
 ## Recommended source applications
 

@@ -1,3 +1,45 @@
+diff -ruN a/src/source.c b/src/source.c
+--- a/src/source.c	2027-01-01 09:04:10.893862129 -0800
++++ b/src/source.c	2027-01-01 09:31:33.173510803 -0800
+@@ -49,6 +49,7 @@
+ static gchar *layout_path = NULL;
+ static gchar **module_path = NULL;
+ static gchar *background_path = NULL;
++static gchar *background_fit = NULL;
+ static gchar *time_format = NULL;
+ static gchar *date_format = NULL;
+ static gchar *lock_command = NULL;
+@@ -68,6 +69,7 @@
+ 	{ "layout", 'x', 0, G_OPTION_ARG_FILENAME, &layout_path, "Load XML layout file", NULL },
+ 	{ "modules", 'm', 0, G_OPTION_ARG_FILENAME_ARRAY, &module_path, "Load gtklock modules", NULL },
+ 	{ "background", 'b', 0, G_OPTION_ARG_FILENAME, &background_path, "Load background", NULL },
++	{ "background-fit", 0, 0, G_OPTION_ARG_STRING, &background_fit, "Set background fit (cover/contain/fill)", NULL },
+ 	{ "time-format", 't', 0, G_OPTION_ARG_STRING, &time_format, "Set time format", NULL },
+ 	{ "date-format", 'D', 0, G_OPTION_ARG_STRING, &date_format, "Set date format", NULL },
+ 	{ "follow-focus", 'f', 0, G_OPTION_ARG_NONE, &follow_focus, "Follow focus between monitors", NULL },
+@@ -360,13 +362,20 @@
+ 		GFile *file = g_file_new_for_path(background_path);
+ 		char *path = g_file_get_path(file);
+ 		g_object_unref(file);
++		/* Signal: map the login wallpaper fit (cover/contain/fill) to
++		   CSS background-size so login and lock scale identically. */
++		const char *size = "100% 100%";
++		if (background_fit != NULL) {
++			if (g_strcmp0(background_fit, "cover") == 0) size = "cover";
++			else if (g_strcmp0(background_fit, "contain") == 0) size = "contain";
++		}
+ 		attach_style(
+ 			"window {"
+ 			"background-color: black;"
+ 			"background-image: url(\"%s\");"
+-			"background-size: 100%% 100%%;"
++			"background-size: %s;"
+ 			"}",
+-			path
++			path, size
+ 		);
+ 	}
+ 
 diff -ruN a/src/window.c b/src/window.c
 --- a/src/window.c	2027-01-01 09:04:10.893862129 -0800
 +++ b/src/window.c	2027-01-01 09:08:34.404115565 -0800
