@@ -147,8 +147,8 @@ function M.run()
       L.notif_title = { layout = n_title_layout, x = x, y = y, h = n_title_h }
       y = y + n_title_h + gap
 
-      local btn_text = state.notifications == 1 and "Dismiss notification"
-        or ("Dismiss all (" .. state.notifications .. ")")
+      local btn_text = state.notifications == 1 and "Dismiss Notification"
+        or ("Dismiss All (" .. state.notifications .. ")")
       local btn_layout =
         layout_text(cr, btn_text, desc_label, math.max(20, inner_w - 2 * button_padding))
       local btn_box_h = math.max(30, math.floor(button_padding_v * 2 +

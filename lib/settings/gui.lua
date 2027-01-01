@@ -2058,7 +2058,7 @@ end
 
 local function format_notification_timeout(ms)
   ms = tonumber(ms)
-  if not ms or ms <= 0 then return "Until dismissed" end
+  if not ms or ms <= 0 then return "Never" end
   if ms >= 60000 and ms % 60000 == 0 then
     local n = ms / 60000
     return tostring(n) .. " minute" .. (n == 1 and "" or "s")
@@ -2100,28 +2100,28 @@ local function build_notifications(box)
     local label = format_notification_timeout(ms)
     timeout_options[#timeout_options + 1] = {
       label = label, value = tostring(ms),
-      search = label .. " notification duration timeout",
+      search = label .. " automatic dismiss notification timeout",
     }
   end
   if not seen_timeout[timeout] then
     local label = format_notification_timeout(timeout)
     timeout_options[#timeout_options + 1] = {
       label = label, value = tostring(timeout),
-      search = label .. " notification duration timeout",
+      search = label .. " automatic dismiss notification timeout",
     }
     table.sort(timeout_options, function(a, b)
       return tonumber(a.value) < tonumber(b.value)
     end)
   end
-  local timing_card = card(box, "Timing")
-  timing_card:pack_start(setting_row("Duration", timeout_options,
+  local timing_card = card(box, "Behavior")
+  timing_card:pack_start(setting_row("Automatic dismiss", timeout_options,
     format_notification_timeout(timeout), function(value)
       if state.refreshing then return end
       local text = tostring(value)
       if tostring(T.load_raw().notifications_timeout or "0") == text then return end
       T.set_many({ notifications_timeout = text })
       state.raw = T.load_raw()
-      set_status("Notification duration: " .. format_notification_timeout(tonumber(value)))
+      set_status("Automatic dismiss: " .. format_notification_timeout(tonumber(value)))
     end, { placeholder = "Search durations…", height = 190 }),
     false, false, 0)
 
@@ -2669,7 +2669,7 @@ local function build_display(box)
     hint:set_xalign(0.5)
     hint:set_margin_top(2)
     arr:pack_start(hint, false, false, 0)
-    local reset = styled_button("Reset arrangement", nil, function()
+    local reset = styled_button("Reset Arrangement", nil, function()
       Display.reset_positions()
       apply({ setting = "display:reset-arrangement",
         skip_wallpaper = true, skip_mako = true, skip_waybar_fade = true, rebuild = true })
@@ -3006,13 +3006,13 @@ local function build_datetime(box)
     end
   end)), false, false, 0)
   clock:pack_start(row("Date", pill_group({
-    { label = "Month day", value = "month_day" },
-    { label = "Day month", value = "day_month" },
+    { label = "Month Day", value = "month_day" },
+    { label = "Day Month", value = "day_month" },
   }, raw.date_format or "month_day", function(value)
     T.set_many({ date_format = value })
     if render_clock_formats({ date_format = value }, update_preview) then
       set_status("Date format: " ..
-        (value == "day_month" and "Day month" or "Month day"))
+        (value == "day_month" and "Day Month" or "Month Day"))
     end
   end)), false, false, 0)
   clock:pack_start(row("Week start", pill_group({
@@ -3101,7 +3101,8 @@ local function build_applications(box)
   end
 
   -- Startup applications (XDG autostart). Toggling writes Hidden=true/removes
-  -- it; changes apply when the user next logs in.
+  -- it; changes apply when the user next logs in. User items come first, then
+  -- system items, each under its own heading.
   local Autostart = require("signal.autostart")
   local startup_body = card(box, "Startup")
   local startup = Autostart.list()
@@ -3110,7 +3111,7 @@ local function build_applications(box)
       false, false, 0)
   else
     local m = metrics()
-    for _, entry in ipairs(startup) do
+    local function pack_entry(parent, entry)
       local block = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.spacing })
       block:get_style_context():add_class("sig-startup")
       block:set_halign(Gtk.Align.FILL)
@@ -3122,11 +3123,8 @@ local function build_applications(box)
       local name = label(entry.name, "sig-startup-title")
       name:set_ellipsize(Pango.EllipsizeMode.END)
       text:pack_start(name, false, false, 0)
-      local parts = {}
-      if entry.comment and entry.comment ~= "" then parts[#parts + 1] = entry.comment end
-      if not entry.user then parts[#parts + 1] = "system" end
-      if #parts > 0 then
-        local comment = label(table.concat(parts, " · "), "sig-startup-sub")
+      if entry.comment and entry.comment ~= "" then
+        local comment = label(entry.comment, "sig-startup-sub")
         comment:set_ellipsize(Pango.EllipsizeMode.END)
         text:pack_start(comment, false, false, 0)
       end
@@ -3140,7 +3138,20 @@ local function build_applications(box)
         end
         set_status(entry.name .. ": " .. (on and "starts at login" or "disabled at login"))
       end), false, false, 0)
-      startup_body:pack_start(block, false, false, 0)
+      parent:pack_start(block, false, false, 0)
+    end
+    local user_entries, system_entries = {}, {}
+    for _, entry in ipairs(startup) do
+      if entry.user then user_entries[#user_entries + 1] = entry
+      else system_entries[#system_entries + 1] = entry end
+    end
+    if #user_entries > 0 then
+      local body = subsection(startup_body, "User")
+      for _, entry in ipairs(user_entries) do pack_entry(body, entry) end
+    end
+    if #system_entries > 0 then
+      local body = subsection(startup_body, "System")
+      for _, entry in ipairs(system_entries) do pack_entry(body, entry) end
     end
     local note = label("Changes apply when you next log in", "sig-help")
     note:set_margin_top(metrics().spacing)
@@ -3304,7 +3315,7 @@ local function build_network(box)
   local has_wifi = wifi_st.available and wifi_st.device ~= ""
   if has_wifi then
     local controls = button_row()
-    local power_btn = styled_button(wifi_st.enabled and "Turn off" or "Turn on",
+    local power_btn = styled_button(wifi_st.enabled and "Turn Off" or "Turn On",
       nil, function()
         defer(function()
           local want = not wifi_st.enabled
@@ -3724,7 +3735,7 @@ local function build_bluetooth(box)
   end
 
   local controls = button_row()
-  local power_btn = styled_button(st.powered and "Turn off" or "Turn on", nil, function()
+  local power_btn = styled_button(st.powered and "Turn Off" or "Turn On", nil, function()
     defer(function()
       local want = not st.powered
       require("signal.quick").clear_airplane()
@@ -4016,7 +4027,7 @@ local function build_accounts(box)
   })
   avatar_row:set_halign(Gtk.Align.START)
   avatar_row:pack_start(avatar_area, false, false, 0)
-  local choose_avatar = styled_button("Choose image…", nil, function()
+  local choose_avatar = styled_button("Choose Image…", nil, function()
     defer(function()
       if not state.window then return end
       local dlg = Gtk.FileChooserDialog({
@@ -4219,7 +4230,7 @@ local function build_accounts(box)
     local online_actions = button_row()
     if goa_bin then
       online_actions:pack_start(styled_button(
-        #goa_accounts == 0 and "Add…" or "Manage…",
+        #goa_accounts == 0 and "Add" or "Manage",
         { "sig-action", "sig-primary" }, function()
           defer(function()
             U.spawn_detached("env -u LD_PRELOAD " .. U.shell_quote(goa_bin))
@@ -4298,7 +4309,7 @@ local function build_accounts(box)
   end
 
   local list_actions = button_row()
-  list_actions:pack_start(styled_button("Add account", { "sig-action", "sig-primary" }, function()
+  list_actions:pack_start(styled_button("Add Account", { "sig-action", "sig-primary" }, function()
     defer(function()
       state.accounts_selected = nil
       state.accounts_edit = "new"
@@ -4316,7 +4327,7 @@ local function build_accounts(box)
     end)
   end), false, false, 0)
   if #accounts > 0 or #goa_accounts > 0 then
-    list_actions:pack_start(styled_button("Sync now", nil, function()
+    list_actions:pack_start(styled_button("Sync Now", nil, function()
       defer(function()
         U.mkdir(S.CACHE .. "/calendar")
         U.spawn_detached(U.shell_quote(S.ROOT .. "/bin/signal-de-calendar") .. " --sync")
@@ -4378,7 +4389,7 @@ local function build_accounts(box)
       end), false, false, 0)
 
     local btns = button_row({ own_line = true })
-    btns:pack_start(styled_button("Save account", { "sig-action", "sig-primary" }, function()
+    btns:pack_start(styled_button("Save Account", { "sig-action", "sig-primary" }, function()
       defer(function()
         local f = state.accounts_form
         if not f then return end
@@ -4489,7 +4500,7 @@ local function build_accounts(box)
         schedule_rebuild()
       end)
     end), false, false, 0)
-    btns:pack_start(styled_button("Delete account", { "sig-action", "sig-danger" }, function()
+    btns:pack_start(styled_button("Delete Account", { "sig-action", "sig-danger" }, function()
       defer(function()
         local list = Cal.load_accounts()
         local out = {}
@@ -4757,7 +4768,7 @@ local function build_about(box)
   logout_actions:pack_start(styled_button("Later", nil, function()
     logout_box:hide()
   end), false, false, 0)
-  logout_actions:pack_start(styled_button("Log out", { "sig-action", "sig-primary" }, function()
+  logout_actions:pack_start(styled_button("Log Out", { "sig-action", "sig-primary" }, function()
     local helper = U.which("signal-de-logout") or (S.ROOT .. "/bin/signal-de-logout")
     U.spawn_detached(U.shell_quote(helper))
     logout_box:hide()
@@ -5341,7 +5352,7 @@ function M.run(args)
     -- Apply button sits across from the change counter. It keeps its layout
     -- slot reserved so the footer never grows/shrinks as changes come and go:
     -- hidden state is opacity + insensitive, not a visibility toggle.
-    local apply_btn = styled_button("Apply now", nil, flush_pending)
+    local apply_btn = styled_button("Apply Now", { "sig-action", "sig-primary" }, flush_pending)
     apply_btn:set_margin_top(wm.padding)
     apply_btn:set_margin_bottom(wm.window_pad)
     apply_btn:set_opacity(0)

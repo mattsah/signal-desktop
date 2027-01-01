@@ -1676,7 +1676,7 @@ tests["Wireless settings controls mirror Bluetooth radio and scan buttons"] = fu
   local net_start = assert(gui:find("local function build_network", 1, true))
   local bt_start = assert(gui:find("local function build_bluetooth", 1, true))
   local net = gui:sub(net_start, bt_start - 1)
-  H.contains(net, 'styled_button(wifi_st.enabled and "Turn off" or "Turn on"',
+  H.contains(net, 'styled_button(wifi_st.enabled and "Turn Off" or "Turn On"',
     "wireless page has Wi-Fi power toggle")
   H.contains(net, 'styled_button("Scan"', "wireless page has Scan button")
   H.contains(net, "N.rescan_async()", "Scan triggers Wi-Fi rescan")
@@ -1686,7 +1686,7 @@ tests["Wireless settings controls mirror Bluetooth radio and scan buttons"] = fu
   H.contains(net, 'row("Controls", controls)', "wireless controls grouped like Bluetooth")
   local account_start = assert(gui:find("local function account_summary", 1, true))
   local bt = gui:sub(bt_start, account_start - 1)
-  H.contains(bt, 'styled_button(st.powered and "Turn off" or "Turn on"',
+  H.contains(bt, 'styled_button(st.powered and "Turn Off" or "Turn On"',
     "Bluetooth page has radio toggle")
   H.contains(bt, 'styled_button("Scan"', "Bluetooth page has Scan")
   H.not_contains(bt, 'styled_button("Refresh"',
