@@ -13,6 +13,7 @@ local T = require("signal.theme")
 local UI = require("signal.ui")
 local Icons = require("signal.icons")
 local UIKit = require("signal.uikit")
+local Fade = require("signal.fade")
 
 local M = {}
 
@@ -99,8 +100,13 @@ function M.run()
     elseif action.id == "suspend" then
       cmd = U.shell_quote(S.ROOT .. "/bin/signal-de-suspend")
     elseif action.id == "reboot" then
+      -- Fade every monitor to black before the reboot takes hold.
+      local faded, ms = Fade.fade_to_black(log_activate, Fade.standard_ms())
+      if faded then Fade.sleep_ms(ms + 80) end
       cmd = U.shell_quote(systemctl) .. " reboot"
     elseif action.id == "shutdown" then
+      local faded, ms = Fade.fade_to_black(log_activate, Fade.standard_ms())
+      if faded then Fade.sleep_ms(ms + 80) end
       cmd = U.shell_quote(systemctl) .. " poweroff"
     else
       return
