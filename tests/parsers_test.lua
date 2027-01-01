@@ -367,6 +367,8 @@ tests["Niri display JSON parsing prefers current mode and falls back to logical"
   pw, ph = D.physical_size({ logical = { width = 2560, height = 1440, scale = 1.25 } })
   H.eq(pw, 3200); H.eq(ph, 1800)
   H.eq(D.stable_name({ make = "Unknown", model = "X", serial = "1", name = "DP-1" }), "DP-1")
+  H.eq(D.stable_name({ make = "", model = "", serial = "", name = "DP-1" }), "DP-1",
+    "empty EDID (hot-plug race) falls back to the connector name")
   H.eq(D.stable_name({ make = "Dell", model = "U2720Q", serial = "ABC", name = "DP-1" }),
     "Dell U2720Q ABC")
   -- Auto scale keeps the logical resolution near the 3072x1728 target: a
@@ -460,6 +462,28 @@ tests["display settings follow the connected-monitor profile"] = function()
   })
   H.contains(enc, "Samsung\\teDP-1", "profile key encoded")
   D.outputs = saved
+end
+
+tests["display primary resolves configured, then built-in, then first"] = function()
+  local D = require("signal.display")
+  local saved_outputs, saved_settings = D.outputs, D.settings_for
+  local outputs = {
+    { name = "DP-7", key = "Samsung" },
+    { name = "eDP-1", key = "eDP-1" },
+  }
+  D.outputs = function() return outputs end
+  D.settings_for = function() return { primary = "off" } end
+  H.eq(D.primary_output({}).name, "eDP-1", "no configured primary falls back to built-in")
+  D.settings_for = function(out)
+    return { primary = (out.key == "Samsung" and "on" or "off") }
+  end
+  H.eq(D.primary_output({}).name, "DP-7", "configured primary wins over built-in")
+  D.outputs = function()
+    return { { name = "DP-7", key = "Samsung" }, { name = "DP-8", key = "DP-8" } }
+  end
+  D.settings_for = function() return { primary = "off" } end
+  H.eq(D.primary_output({}).name, "DP-7", "no built-in falls back to first output")
+  D.outputs, D.settings_for = saved_outputs, saved_settings
 end
 
 -- Waybar JSON contract ------------------------------------------------------

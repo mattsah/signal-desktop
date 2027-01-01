@@ -89,6 +89,18 @@ function M.screen_logical_size()
   return w, h
 end
 
+-- Logical size of the primary output (the check-marked monitor), falling back
+-- to the first connected output's size when none is marked primary. The
+-- lock/login background and geometry use this so they render at the primary
+-- monitor's size rather than the alphabetically-first output's.
+function M.primary_logical_size(raw)
+  local out = M.primary_output(raw)
+  if not out then return nil, nil end
+  local w, h = M.logical_size(out)
+  if not w or not h then w, h = M.physical_size(out) end
+  return w, h
+end
+
 local TRANSFORMS = {
   normal = true, ["90"] = true, ["180"] = true, ["270"] = true,
   flipped = true, ["flipped-90"] = true, ["flipped-180"] = true, ["flipped-270"] = true,
@@ -333,14 +345,19 @@ function M.primary_of(out, raw)
   return M.settings_for(out, raw).primary == "on"
 end
 
--- The primary output (Waybar target + focus-at-startup). Falls back to the
--- first connected output when none is marked primary.
+-- The primary output (Waybar target + focus-at-startup). Resolution order:
+-- the check-marked configured primary, then the built-in screen (embedded
+-- DisplayPort), then the first connected output.
 function M.primary_output(raw)
   raw = raw or require("signal.theme").load_raw()
-  for _, out in ipairs(M.outputs()) do
+  local outputs = M.outputs()
+  for _, out in ipairs(outputs) do
     if M.settings_for(out, raw).primary == "on" then return out end
   end
-  return (M.outputs())[1]
+  for _, out in ipairs(outputs) do
+    if (out.name or ""):match("^eDP") then return out end
+  end
+  return outputs[1]
 end
 
 -- Connected outputs that are not disabled (used for layout and Waybar output).

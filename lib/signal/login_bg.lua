@@ -19,7 +19,8 @@ local function screen_size()
   local w, h = 1920, 1080
   local ok, Display = pcall(require, "signal.display")
   if ok and Display then
-    local lw, lh = Display.screen_logical_size()
+    local lw, lh = Display.primary_logical_size()
+    if not lw then lw, lh = Display.screen_logical_size() end
     if lw and lh then w, h = lw, lh end
   end
   screen_cache = { at = now, w = w, h = h }
