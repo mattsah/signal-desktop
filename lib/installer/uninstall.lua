@@ -101,48 +101,62 @@ local function main(args)
     return "LUA_PATH=" .. U.shell_quote(lua_path()) ..
       " lua5.4 -e " .. U.shell_quote(code)
   end
-  local flags = string.format("dry_run=%s,purge=%s,keep_packages=%s",
-    tostring(dry), tostring(opts.purge), tostring(opts.keep_packages))
+  local restore_access = true
+  local function flags()
+    return string.format("dry_run=%s,purge=%s,keep_packages=%s,restore_access=%s",
+      tostring(dry), tostring(opts.purge), tostring(opts.keep_packages),
+      tostring(restore_access))
+  end
   local step_defs = {
     {
       title = "Remove session integration",
       detail = "restore login manager, remove links and browser/shell hooks",
-      code = string.format([[local U=require("signal.uninstall")
+      code = function()
+        return string.format([[local U=require("signal.uninstall")
 local ok,err=U.remove_session(print,{%s})
 if not ok then io.stderr:write(tostring(err).."\n"); os.exit(1) end
-print("session integration removed")]], flags),
+print("session integration removed")]], flags())
+      end,
     },
     {
       title = "Remove components",
       detail = "source builds, recommended apps and marked configs",
-      code = string.format([[local U=require("signal.uninstall")
+      code = function()
+        return string.format([[local U=require("signal.uninstall")
 local ok,err=U.remove_components(print,{%s})
 if not ok then io.stderr:write(tostring(err).."\n"); os.exit(1) end
-print("installed components removed")]], flags),
+print("installed components removed")]], flags())
+      end,
     },
     {
       title = "Remove configs and assets",
       detail = "managed configs, themes, fonts, icons and bundled wallpaper",
-      code = string.format([[local U=require("signal.uninstall")
+      code = function()
+        return string.format([[local U=require("signal.uninstall")
 local ok,err=U.remove_configs(print,{%s})
 if not ok then io.stderr:write(tostring(err).."\n"); os.exit(1) end
-print("configs and assets cleaned")]], flags),
+print("configs and assets cleaned")]], flags())
+      end,
     },
     {
       title = "Clear caches",
       detail = "dependency sources, build caches, palettes and logs",
-      code = string.format([[local U=require("signal.uninstall")
+      code = function()
+        return string.format([[local U=require("signal.uninstall")
 local ok,err=U.remove_caches(print,{%s})
 if not ok then io.stderr:write(tostring(err).."\n"); os.exit(1) end
-print("caches cleared")]], flags),
+print("caches cleared")]], flags())
+      end,
     },
     {
       title = "Remove packages",
       detail = "remove signal-de metapackage and auto-installed dependencies",
-      code = string.format([[local U=require("signal.uninstall")
+      code = function()
+        return string.format([[local U=require("signal.uninstall")
 local ok,err=U.remove_packages(print,{%s})
 if not ok then io.stderr:write(tostring(err).."\n"); os.exit(1) end
-print("Debian packages cleaned")]], flags),
+print("Debian packages cleaned")]], flags())
+      end,
     },
   }
 
@@ -172,6 +186,21 @@ print("Debian packages cleaned")]], flags),
     T.println("  Cancelled.")
     return 0
   end
+  if not dry then
+    local access = require("signal.login_access").detect()
+    local has_access = false
+    for _, u in ipairs(access.users) do
+      if u.acl_has_x or u.in_group or (u.mode and u.mode ~= "700") then
+        has_access = true; break
+      end
+    end
+    if has_access then
+      T.println("")
+      T.note("Signal granted the login greeter access to your home(s).")
+      restore_access = T.confirm(
+        "Remove the login greeter's access and restore home permissions? (recommended: yes)", true)
+    end
+  end
   local sudo_prefix = ""
   if not dry then
     sudo_prefix = ensure_sudo()
@@ -186,7 +215,7 @@ print("Debian packages cleaned")]], flags),
   for i, step in ipairs(step_defs) do
     local log_file = S.LOGS .. string.format("/step-%02d.log", i)
     local status_file = S.LOGS .. string.format("/step-%02d.status", i)
-    local cmd = sudo_prefix .. lua_cmd(step.code)
+    local cmd = sudo_prefix .. lua_cmd(step.code())
     U.spawn(cmd, log_file, status_file)
     local code = nil
     while true do

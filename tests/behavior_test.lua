@@ -2440,12 +2440,9 @@ tests["source clone still pins a tag through the branch path"] = function()
   if not ok_call then error(err, 0) end
 end
 
-tests["greeter group discovery finds each human user's primary group"] = function()
-  local LM = require("signal.login_manager")
-  local names = { [1000] = "matt", [1001] = "alice", [100] = "users",
-                  [65534] = "nogroup" }
-  local function lookup(gid) return names[gid] end
-  local groups = LM.human_user_groups_from(table.concat({
+tests["login access discovery finds human users, homes and primary groups"] = function()
+  local Access = require("signal.login_access")
+  local passwd = table.concat({
     "matt:x:1000:1000:Matt:/home/matt:/bin/bash",
     "alice:x:1001:1001:Alice:/home/alice:/bin/bash",
     "bob:x:1002:1001:Bob:/home/bob:/bin/bash",
@@ -2453,9 +2450,23 @@ tests["greeter group discovery finds each human user's primary group"] = functio
     "daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin",
     "shared:x:1003:100:Shared:/home/shared:/bin/bash",
     "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin",
-  }, "\n"), lookup)
-  H.eq(table.concat(groups, ","), "matt,alice",
-    "human users only, deduplicated by shared primary group")
+  }, "\n")
+  local group_txt = table.concat({
+    "matt:x:1000:", "alice:x:1001:", "users:x:100:", "nogroup:x:65534:",
+  }, "\n")
+  local users = Access.human_users_from(passwd, group_txt)
+  H.eq(#users, 3, "human users only (root, daemon, shared-gid and nobody excluded)")
+  H.eq(users[1].name, "matt", "first user")
+  H.eq(users[1].home, "/home/matt", "home parsed")
+  H.eq(users[1].group, "matt", "primary group resolved")
+  H.eq(users[3].name, "bob", "shared primary group still lists each user")
+  H.eq(users[3].group, "alice", "bob shares alice's primary group")
+  H.eq(Access.greeter_groups_from("_greetd video input render matt")["matt"], true,
+    "id -Gn output parses into a set")
+  H.eq(Access.needs_grant(nil), true, "absent ACL entry needs the grant")
+  H.eq(Access.needs_grant("--x"), false, "x entry is already sufficient")
+  H.eq(Access.needs_grant("r-x"), false, "broader entry carrying x is left alone")
+  H.eq(Access.needs_grant("rw-"), true, "entry without x still needs traverse")
 end
 
 tests["logout dry-run and stubbed quit path avoid a real logout"] = function()

@@ -33,6 +33,13 @@ local ASSUME_YES = os.getenv("SIGNAL_YES") == "1"
 local NO_BROWSER_INTEGRATION = os.getenv("SIGNAL_BROWSER_INTEGRATION") == "0"
 local INTEGRATE_BROWSERS = not NO_BROWSER_INTEGRATION
 
+-- Login greeter home-access decisions, set by the permission questions asked
+-- up front and consumed by the "Configure session" step. Defaults: grant the
+-- minimal ACL; only clean up legacy group/chmod state when confirmed.
+local GRANT_ACCESS = true
+local REMOVE_GROUP = false
+local RESET_HOME = false
+
 -- Wording reflects the actual operation: `update` pulls upstream changes,
 -- `install` on an existing setup rebuilds the working copy in place, and a
 -- fresh install installs. None of these present themselves as "the installer".
@@ -245,13 +252,16 @@ local STEP_DEFS = {
       return lua_cmd(string.format([[
         local ok, err = require("signal.session").install(print, {
           dry_run=%s, browser_integration=%s,
+          grant_access=%s, remove_group=%s, reset_home=%s,
         })
         if not ok then io.stderr:write(err .. "\n"); os.exit(1) end
         require("signal.apps").configure_installed({ dry_run=%s }, print)
         local ok_seed, err_seed = require("signal.app_defaults").seed({ dry_run=%s }, print)
         if not ok_seed then io.stderr:write(tostring(err_seed) .. "\n"); os.exit(1) end
         print("hooks and defaults ready")
-      ]], tostring(DRY), tostring(INTEGRATE_BROWSERS), tostring(DRY), tostring(DRY)))
+      ]], tostring(DRY), tostring(INTEGRATE_BROWSERS),
+          tostring(GRANT_ACCESS), tostring(REMOVE_GROUP), tostring(RESET_HOME),
+          tostring(DRY), tostring(DRY)))
     end,
   },
   {
@@ -760,6 +770,25 @@ local function main()
         T.note("Browser integration skipped.")
         T.println("")
       end
+    end
+  end
+  -- Login greeter home access: confirm the minimal ACL and any migration off
+  -- the old group+chmod scheme. ReGreet reads each user's theme/wallpaper/avatar
+  -- from ~/.signal-de-login-bg; without this grant the greeter falls back to the
+  -- default theme. Declining is safe — the session itself is unaffected.
+  if not DRY and require("signal.recommended_apps").is_selected("regreet") then
+    local access = require("signal.login_access").detect()
+    if access.legacy_group or access.legacy_mode or access.needs_grant then
+      T.println("")
+      T.note("The login screen reads your theme, wallpaper, and avatar from your home.")
+      if access.legacy_group then
+        REMOVE_GROUP = T.confirm("Remove _greetd from your group (recommended: yes)", true)
+      end
+      if access.legacy_mode then
+        RESET_HOME = T.confirm("Reset your home directory to 700 (recommended: yes)", true)
+      end
+      GRANT_ACCESS = T.confirm("Grant the login greeter access to your home(s) — " ..
+        "enables the custom login screen (recommended: yes)", true)
     end
   end
   if not DRY then

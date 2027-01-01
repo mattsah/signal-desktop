@@ -499,6 +499,25 @@ tests["display output signature sorts stable names with |"] = function()
   H.eq(D.output_signature({}), "", "empty set has an empty signature")
 end
 
+tests["greeter output blocks omit position but keep scale and primary"] = function()
+  local D = require("signal.display")
+  local saved = D.outputs
+  D.outputs = function()
+    return { { name = "eDP-1", key = "eDP-1" } }
+  end
+  local raw = {
+    default_scale = "auto",
+    display_outputs = '{"eDP-1":{"eDP-1":{"position":"3072,386","primary":"on","scale":"1.25"}}}',
+  }
+  local blocks = D.render_blocks(raw)
+  H.contains(blocks, "position x=3072 y=386", "session blocks keep the arrangement")
+  local greeter = D.render_greeter_blocks(raw)
+  H.not_contains(greeter, "position", "greeter blocks omit the spatial arrangement")
+  H.contains(greeter, "focus-at-startup", "greeter blocks still mark the primary")
+  H.contains(greeter, "scale 1.25", "greeter blocks keep the scale")
+  D.outputs = saved
+end
+
 tests["display-watch reconciles a stale render at startup"] = function()
   local W = require("cli.display_watch")
   -- Stale render (dual monitor) vs live single monitor: reconcile after settle.

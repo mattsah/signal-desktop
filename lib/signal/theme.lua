@@ -626,7 +626,7 @@ function M.mapping(t, lock_palette)
   -- Greeter Niri runs its own compositor without ~/.config/niri/outputs.kdl;
   -- give it the same output scale/mode so the login screen uses the same
   -- logical resolution and CSS pixel size as the lock screen and session.
-  m.greeter_outputs_kdl = require("signal.display").render_blocks(t) or ""
+  m.greeter_outputs_kdl = require("signal.display").render_greeter_blocks(t) or ""
   -- Waybar renders on the primary output only when several outputs are enabled
   -- (single-output and mirrored setups keep the bar on every output).
   local Display = require("signal.display")

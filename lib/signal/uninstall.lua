@@ -103,6 +103,20 @@ function M.remove_login_manager(log, opts)
   return true
 end
 
+-- Restore home permissions the greeter access touched: remove the _greetd ACL
+-- and undo the old group+chmod scheme. All three are idempotent (they skip when
+-- nothing matches), so calling them together fully restores stock Unix.
+function M.remove_login_access(log, opts)
+  opts = opts or {}
+  log = log or function() end
+  local dry_run = opts.dry_run == true
+  local Access = require("signal.login_access")
+  Access.restore(log, { dry_run = dry_run })
+  Access.remove_from_groups(log, { dry_run = dry_run })
+  Access.reset_homes(log, { dry_run = dry_run })
+  return true
+end
+
 local function strip_kitty_include(cfg, options)
   local path = cfg .. "/kitty/kitty.conf"
   local text = U.read(path)
@@ -148,6 +162,9 @@ function M.remove_session(log, opts)
   log = log or function() end
   local dry_run = opts.dry_run == true
   M.remove_login_manager(log, opts)
+  if opts.restore_access == true then
+    M.remove_login_access(log, opts)
+  end
   local Session = require("signal.session")
   local files, dirs = Session.owned_paths()
   for _, path in ipairs(files) do remove_any(path, false, dry_run, log) end

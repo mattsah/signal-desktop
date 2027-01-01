@@ -457,8 +457,13 @@ end
 -- outputs plus any stored overrides. Shared by the session's outputs.kdl and
 -- the greetd compositor so the login screen renders at the same logical
 -- resolution and scale as the user session (GTK4 and GTK3 then agree).
-function M.render_blocks(raw)
+function M.render_blocks(raw, opts)
   raw = raw or require("signal.theme").load_raw()
+  opts = opts or {}
+  -- The greeter never needs the session's spatial arrangement: it renders a
+  -- single fullscreen surface on the primary and blacks out the rest, so it
+  -- omits `position` (auto-arrange) instead of inheriting stale coordinates.
+  local include_position = opts.position ~= false
   local map = M.decode_settings(raw)
   local outputs = M.outputs()
   local seen = {}
@@ -475,7 +480,7 @@ function M.render_blocks(raw)
       blocks[#blocks + 1] = "output " .. kdl_string(key) .. " {\n    off\n}"
       return
     end
-    if s.position ~= "auto" then
+    if include_position and s.position ~= "auto" then
       local x, y = M.parse_position(s.position)
       if x and y then
         lines[#lines + 1] = "    position x=" .. M.format_number(x) ..
@@ -528,6 +533,12 @@ function M.render_blocks(raw)
   table.sort(blocks)
   if #blocks == 0 then return nil end
   return table.concat(blocks, "\n")
+end
+
+-- Greeter output blocks: same scale/mode/transform/primary as the session, but
+-- no position (the greeter auto-arranges and never needs the session layout).
+function M.render_greeter_blocks(raw)
+  return M.render_blocks(raw, { position = false })
 end
 
 function M.render_kdl(raw)

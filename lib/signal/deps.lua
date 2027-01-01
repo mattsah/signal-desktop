@@ -78,7 +78,7 @@ M.runtime = {
   "gsettings-desktop-schemas",
   -- Desktop integration commands used by the scripts and settings surfaces.
   "xdg-utils", "desktop-file-utils", "gtk-update-icon-cache",
-  "procps", "util-linux", "systemd", "dbus-user-session", "passwd",
+  "procps", "util-linux", "systemd", "dbus-user-session", "passwd", "acl",
   -- Online accounts (GNOME Online Accounts + standalone GTK sign-in UI) and
   -- Evolution Data Server backends for calendars/mail, without GNOME Shell,
   -- GNOME Control Center or the Evolution application.

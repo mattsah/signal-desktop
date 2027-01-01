@@ -326,6 +326,9 @@ function M.install(log, opts)
   if require("signal.recommended_apps").is_selected("regreet") then
     local ok_lm, err_lm = require("signal.login_manager").install(log, {
       dry_run = dry_run,
+      grant_access = opts.grant_access,
+      remove_group = opts.remove_group,
+      reset_home = opts.reset_home,
     })
     if not ok_lm then return false, err_lm end
   else

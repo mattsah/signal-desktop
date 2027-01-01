@@ -61,6 +61,10 @@ the source tree, generated theme, or installed package.
   installed (and the initial random bootstrap picks) are copied into the
   user's hidden wallpaper library; the upstream license file remains in the
   cache clone.
+- The greeter's default (fallback) theme bundles one wallpaper from this
+  collection — `Catppuccin Mocha/17. Catppuccin Mocha.jpg`, committed as
+  `assets/greetd-default/wallpaper.jpg` and copied to
+  `/usr/share/signal-de/greetd-default/` at install.
 
 ## Built source components
 
