@@ -673,4 +673,95 @@ tests["version uses the latest version tag plus commits since then"] = function(
   H.eq(S.VERSION, V.detect(S.ROOT), "runtime version matches git detection")
 end
 
+tests["notification actions parser keeps explicit actions and drops the default"] = function()
+  local NA = require("signal.notification_actions")
+  -- mako lists actions in reverse order (see M.parse), so the fixture does too.
+  local sample = table.concat({
+    "Notification 13: Hello",
+    "  App name: testapp",
+    "  Urgency: normal",
+    "Notification 12: Test title",
+    "  App name: testapp",
+    "  Urgency: normal",
+    "  Actions:",
+    "    open: Open mail",
+    "    reply: Reply",
+    "    default: Open",
+  }, "\n")
+  local actions = NA.non_default_actions(sample, 12)
+  H.eq(#actions, 2, "default action is excluded, explicit actions kept")
+  H.eq(actions[1].key, "reply"); H.eq(actions[1].title, "Reply")
+  H.eq(actions[2].key, "open"); H.eq(actions[2].title, "Open mail")
+  H.eq(#NA.non_default_actions(sample, 13), 0, "notification without actions has none")
+  H.eq(#NA.non_default_actions("Notification 5: X\n  Actions:\n    default: Open\n", 5), 0,
+    "a default-only notification has no menu actions")
+end
+
+tests["notification action menu always ends with Dismiss"] = function()
+  local NA = require("signal.notification_actions")
+  local items = NA.menu_items({ { key = "reply", title = "Reply" } })
+  H.eq(#items, 2, "one explicit action plus Dismiss")
+  H.eq(items[1].key, "reply"); H.eq(items[1].title, "Reply")
+  H.eq(items[1].glyph, "\u{e15e}", "Reply maps to the reply icon")
+  H.eq(items[2].dismiss, true); H.eq(items[2].title, "Dismiss")
+  H.eq(items[2].glyph, "\u{e5cd}", "Dismiss maps to the close icon")
+  local only_dismiss = NA.menu_items({})
+  H.eq(#only_dismiss, 1, "no explicit actions still offers Dismiss")
+  H.eq(only_dismiss[1].dismiss, true)
+end
+
+tests["notification titled default action leads the menu"] = function()
+  local NA = require("signal.notification_actions")
+  local sample = table.concat({
+    "Notification 9: Hi",
+    "  App name: testapp",
+    "  Actions:",
+    "    reply: Reply",
+    "    default: Open wallpaper",
+  }, "\n")
+  local info = NA.parse(sample, 9)
+  H.eq(info.default_action.key, "default", "titled default is captured")
+  H.eq(info.default_action.title, "Open wallpaper")
+  H.eq(#info.actions, 1, "explicit actions stay separate")
+  local items = NA.menu_items(info.actions, info.default_action)
+  H.eq(#items, 3, "default + explicit + dismiss")
+  H.eq(items[1].key, "default", "default comes first")
+  H.eq(items[1].title, "Open wallpaper")
+  H.eq(items[2].key, "reply", "explicit actions follow")
+  H.eq(items[3].dismiss, true, "dismiss is last")
+end
+
+tests["notification title-less default is left-click only"] = function()
+  local NA = require("signal.notification_actions")
+  local info = NA.parse("Notification 9: Hi\n  Actions:\n    default: \n", 9)
+  H.eq(info.default_action, nil, "empty-title default is dropped")
+  local items = NA.menu_items(info.actions, info.default_action)
+  H.eq(#items, 1, "only Dismiss remains")
+  H.eq(items[1].dismiss, true)
+end
+
+tests["notification action icons match titles with a fallback"] = function()
+  local NA = require("signal.notification_actions")
+  H.eq(NA.action_glyph("Reply"), "\u{e15e}", "reply icon")
+  H.eq(NA.action_glyph("Reply All"), "\u{e15f}", "reply all icon")
+  H.eq(NA.action_glyph("Open"), "\u{e89e}", "open icon")
+  H.eq(NA.action_glyph("Mark as read"), "\u{f18c}", "mark as read icon")
+  H.eq(NA.action_glyph("Delete forever"), "\u{e92b}", "delete forever icon")
+  H.eq(NA.action_glyph("Archive"), "\u{e149}", "archive icon")
+  H.eq(NA.action_glyph("Call back"), "\u{e0b0}", "call icon")
+  H.eq(NA.action_glyph("Something unusual"), "\u{e8b8}", "unknown action falls back")
+end
+
+tests["notification body parses from busctl JSON"] = function()
+  local NA = require("signal.notification_actions")
+  local sample = '{"type":"aa{sv}","data":[['
+    .. '{"app-name":{"type":"s","data":"Telegram"},'
+    .. '"summary":{"type":"s","data":"New message"},'
+    .. '"body":{"type":"s","data":"Hello there"},'
+    .. '"id":{"type":"u","data":42},'
+    .. '"actions":{"type":"a{ss}","data":{"reply":"Reply"}}}]]}'
+  H.eq(NA.parse_busctl_body(sample, 42), "Hello there", "body is found by id")
+  H.eq(NA.parse_busctl_body(sample, 99), nil, "missing id returns nil")
+end
+
 return tests

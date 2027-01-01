@@ -27,20 +27,22 @@ max-visible=5
 anchor=bottom-right
 output={{mako_output}}
 layer=top
-format=<b>%s</b>\n%b
+format=<b><span foreground="#{{ansi6_raw}}">%s</span></b>\n%b
 # Group repeated notifications from the same app/summary (e.g. repeated
 # messages from one chat) while keeping different apps separate.
 group-by=app-name,summary
 # Generic action support for any app: left click runs its default action;
-# right click opens its action list in Fuzzel when it provides actions, and
-# dismisses ordinary notifications otherwise.
+# right click opens the action menu (explicit actions plus an always-available
+# Dismiss).
 on-button-left=invoke-default-action
 on-button-middle=none
-on-button-right=dismiss
+on-button-right=exec signal-de-notification-actions "$id"
+
+# A subtle accent-colored ellipsis marks actionable notifications (they open
+# the right-click action menu). mako's actionable criterion matches any action,
+# including a lone default, which is fine: even that offers Dismiss.
 [actionable]
-on-button-right=exec makoctl menu -n "$id" -- fuzzel --dmenu --prompt 'Select action: '
-# Signal which notifications offer extra actions.
-format=<b>%s</b>\n%b\n<span foreground="{{accent}}">right-click for actions</span>
+format=<b><span foreground="#{{ansi6_raw}}">%s</span></b>\n%b\n<span foreground="#{{ansi6_raw}}">…</span>
 
 [urgency=critical]
 border-color={{urgent_alpha}}

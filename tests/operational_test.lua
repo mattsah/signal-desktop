@@ -93,8 +93,12 @@ tests["theme render succeeds in fresh isolated HOME and writes standard configs"
       "Mako resolves locally installed app icons")
     H.contains(mako, "group-by=app-name,summary",
       "Mako groups repeated app notifications")
-    H.contains(mako, "on-button-right=exec makoctl menu",
-      "Mako exposes app notification actions on right click")
+    H.contains(mako, "on-button-right=exec signal-de-notification-actions",
+      "Mako right-click runs the notification action menu helper")
+    H.contains(mako, "[actionable]",
+      "actionable notifications get an action marker")
+    H.contains(mako, "…",
+      "the action marker is an accent-colored ellipsis")
     H.contains(mako, "ignore-timeout=1",
       "normal notifications always expire after the default timeout")
     H.contains(mako, "border-color=#f05a56ff",
@@ -107,8 +111,6 @@ tests["theme render succeeds in fresh isolated HOME and writes standard configs"
       "Mako outer-margin is 0; margin supplies the bottom/right gap")
     H.contains(mako, "anchor=bottom-right",
       "Mako anchors notifications bottom-right")
-    H.contains(mako, "right-click for actions",
-      "Mako flags which notifications expose actions")
     -- Regression guard: an unknown Niri rule keyword makes Niri reject the
     -- whole config and silently drop all Signal theme rules. Validate the
     -- rendered config with the installed compositor when available.

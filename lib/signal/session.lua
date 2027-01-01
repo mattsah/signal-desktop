@@ -18,7 +18,7 @@ M.COMMANDS = {
   "signal-de-wallpapers", "signal-de-file-picker", "signal-de-backdrop", "signal-de-waybar-fade",
   "signal-de-media", "signal-de-wifi", "signal-de-network", "signal-de-bluetooth",
   "signal-de-power", "signal-de-quick", "signal-de-battery", "signal-de-calendar",
-  "signal-de-notifications",
+  "signal-de-notifications", "signal-de-notification-actions",
   "signal-de-menu", "signal-de-launch",
   "signal-de-window", "signal-de-logout", "signal-de-lock", "signal-de-suspend",
   "signal-de-idle", "signal-de-screen", "signal-de-check", "signal-de-screenshot",

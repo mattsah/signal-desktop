@@ -6,7 +6,7 @@ local U = require("signal.util")
 local M = {}
 
 local DIR = S.CACHE .. "/ui"
-local NAMES = { "settings", "overview", "wallpapers", "media", "wifi", "bluetooth", "power", "calendar", "logout", "quick", "battery" }
+local NAMES = { "settings", "overview", "wallpapers", "media", "wifi", "bluetooth", "power", "calendar", "logout", "quick", "battery", "notification-actions" }
 local close_fn = nil
 local signal_installed = false
 
