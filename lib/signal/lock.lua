@@ -92,6 +92,15 @@ function M.command(log, bin, libdir, opts)
   envs[#envs + 1] = "GSETTINGS_BACKEND=keyfile"
   envs[#envs + 1] = "XDG_DATA_DIRS=" .. Avatar.theme_data_dir() ..
     ":/usr/local/share:/usr/share"
+  -- gtklock (GTK3) renders at the integer scale (ceil of the fractional scale),
+  -- so pass the real fractional scale so its dynamic geometry stays
+  -- pixel-identical to the GTK4 greeter.
+  do
+    local Display = require("signal.display")
+    local primary = Display.primary_output(raw)
+    local scale = primary and primary.logical and primary.logical.scale
+    if scale then envs[#envs + 1] = "SIGNAL_GTKLOCK_SCALE=" .. tostring(scale) end
+  end
   local parts = { "env" }
   for _, e in ipairs(envs) do parts[#parts + 1] = U.shell_quote(e) end
   for _, a in ipairs(args) do parts[#parts + 1] = U.shell_quote(a) end
@@ -264,6 +273,10 @@ function M.run(log, opts)
     if fade_ok then Fade.clear(log) end
     if log then log("gtklock did not confirm the lock screen") end
     return false, info
+  end
+  if fade_ok then
+    Fade.reveal_lock_fade(log)
+    info.reveal_ms = Fade.LOCK_REVEAL_MS
   end
   if log then log("session locked") end
   return true, info

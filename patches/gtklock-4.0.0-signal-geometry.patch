@@ -1,6 +1,6 @@
 diff -ruN a/src/source.c b/src/source.c
---- a/src/source.c	2027-01-01 10:49:59.808994163 -0800
-+++ b/src/source.c	2027-01-01 10:49:59.816994374 -0800
+--- a/src/source.c	2024-10-21 13:29:53.000000000 -0700
++++ b/src/source.c	2027-01-01 12:55:09.064194251 -0800
 @@ -49,6 +49,7 @@
  static gchar *layout_path = NULL;
  static gchar **module_path = NULL;
@@ -41,9 +41,9 @@ diff -ruN a/src/source.c b/src/source.c
  	}
  
 diff -ruN a/src/window.c b/src/window.c
---- a/src/window.c	2027-01-01 10:49:59.808994163 -0800
-+++ b/src/window.c	2027-01-01 10:49:59.816994374 -0800
-@@ -286,6 +286,49 @@
+--- a/src/window.c	2024-10-21 13:29:53.000000000 -0700
++++ b/src/window.c	2027-01-01 12:55:09.060194290 -0800
+@@ -286,6 +286,56 @@
  
  #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
  
@@ -54,9 +54,16 @@ diff -ruN a/src/window.c b/src/window.c
 +static void window_apply_geometry(struct Window *w, GdkMonitor *monitor, GtkBuilder *builder) {
 +	GdkRectangle geo;
 +	gdk_monitor_get_geometry(monitor, &geo);
-+	// gdk_monitor_get_geometry returns application (logical) pixels, so 50% of
-+	// the output height is directly geo.height / 2.
-+	gint disc = geo.height / 2;
++	// GTK3 renders at the integer scale (ceil of the fractional scale) while
++	// geo.height is the fractional-logical height, so scale it back so login
++	// and lock stay pixel-identical to the GTK4 greeter.
++	gint integer_scale = gdk_monitor_get_scale_factor(monitor);
++	gdouble fractional_scale = integer_scale;
++	const char *scale_env = g_getenv("SIGNAL_GTKLOCK_SCALE");
++	if (scale_env != NULL) fractional_scale = g_ascii_strtod(scale_env, NULL);
++	if (fractional_scale <= 0.0) fractional_scale = integer_scale;
++	gint disc = (gint)((gdouble)geo.height * fractional_scale /
++		(2.0 * (gdouble)integer_scale) + 0.5);
 +
 +	GtkWidget *disc_widget = GTK_WIDGET(gtk_builder_get_object(builder, "glass-disc"));
 +	if (disc_widget != NULL) gtk_widget_set_size_request(disc_widget, disc, disc);
@@ -66,7 +73,7 @@ diff -ruN a/src/window.c b/src/window.c
 +		gtk_widget_set_size_request(w->unlock_button, (gint)(disc * 0.333 + 0.5), -1);
 +
 +	gchar *css = g_strdup_printf(
-+		"/* signal-gtklock-dynamic-geometry-v2 */ "
++		"/* signal-gtklock-dynamic-geometry-v3 */ "
 +		".glass-disc { min-width: %dpx; min-height: %dpx; border-radius: 50%%; } "
 +		"window #clock-label { font-size: %dpx; } "
 +		"window #date-label { font-size: %dpx; } "
@@ -93,7 +100,7 @@ diff -ruN a/src/window.c b/src/window.c
  struct Window *create_window(GdkMonitor *monitor) {
  	struct Window *w = g_malloc0(sizeof(struct Window) + gtklock->modules->len * sizeof(void *));
  	if(!w) report_error_and_exit("Failed allocation");
-@@ -365,6 +408,8 @@
+@@ -365,6 +415,8 @@
  	w->date_label = GTK_WIDGET(gtk_builder_get_object(builder, "date-label"));
  	window_update_date(w);
  

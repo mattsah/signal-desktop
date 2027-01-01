@@ -345,7 +345,7 @@ end
 
 M.GTKLOCK_TARGET = S.CACHE .. "/gtklock-target"
 M.GTKLOCK_PATCH = S.ROOT .. "/patches/gtklock-4.0.0-signal-geometry.patch"
-M.GTKLOCK_PATCH_MARKER = "signal-gtklock-dynamic-geometry-v2"
+M.GTKLOCK_PATCH_MARKER = "signal-gtklock-dynamic-geometry-v3"
 
 function M.gtklock_current()
   local bin = D.GTKLOCK_BIN

@@ -551,7 +551,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
                      }
  
                      // Interaction with the active window, immediately update the active window's
-@@ -706,6 +886,43 @@
+@@ -706,6 +886,45 @@
                      self.niri.do_screen_transition(renderer, delay_ms);
                  });
              }
@@ -569,7 +569,9 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
 +            Action::SignalLockFade(duration_ms) => {
 +                let duration = Duration::from_millis(u64::from(duration_ms.unwrap_or(3000)));
 +                self.backend.with_primary_renderer(|renderer| {
-+                    self.niri.do_lock_fade(renderer, duration, true, None);
++                    // Hold black until the lock surface draws; the client
++                    // reveals it once the session is locked.
++                    self.niri.do_lock_fade(renderer, duration, false, None);
 +                });
 +            }
 +            Action::SignalIdleLockFade(duration_ms, cancel_path) => {
@@ -1433,7 +1435,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
 +    pub pending_theme_fade: Option<PendingThemeFade>,
 +
 +    /// Signal: hot-plug output change deferred until the fade-out completes.
-+    pub pending_output_change: Option<OutputChange>,
++    pub pending_output_change: Vec<OutputChange>,
 +
 +    /// Signal: safety timer for a deferred login fade-in.
 +    pub login_fade_fallback: Option<RegistrationToken>,
@@ -1507,7 +1509,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              display_handle,
              is_session_instance,
 +            pending_theme_fade,
-+            pending_output_change: None,
++            pending_output_change: Vec::new(),
 +            login_fade_fallback: None,
              start_time: Instant::now(),
              is_at_startup: true,
@@ -2184,7 +2186,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          if self.window_mru_ui.is_open() {
              return;
          }
-@@ -6311,6 +6790,301 @@
+@@ -6311,6 +6790,302 @@
          // bit, and even if the delay was zero, we're drawing the same contents anyway.
      }
  
@@ -2244,11 +2246,12 @@ diff -ruN a/src/niri.rs b/src/niri.rs
 +        // Outputs that connect during this transition start held black too.
 +        self.pending_theme_fade = Some(PendingThemeFade::Hold);
 +        // Defer the layout change until the smooth fade-out reaches black.
-+        self.pending_output_change = Some(change);
++        self.pending_output_change.push(change);
 +        let token = self.event_loop.insert_source(
 +            Timer::from_duration(FADE_DURATION + Duration::from_millis(25)),
 +            |_, _, state| {
-+                if let Some(change) = state.niri.pending_output_change.take() {
++                let changes: Vec<_> = state.niri.pending_output_change.drain(..).collect();
++                for change in changes {
 +                    match change {
 +                        OutputChange::Add(output, refresh, vrr) => {
 +                            state.niri.add_output(output, refresh, vrr);

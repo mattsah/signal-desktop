@@ -848,7 +848,8 @@ tests["gtklock is source-built with a dynamic-geometry patch"] = function()
   end
   H.ok(listed, "gtklock is downloaded with the other upstream sources")
   local patch = assert(U.read(S.ROOT .. "/patches/gtklock-4.0.0-signal-geometry.patch"))
-  H.contains(patch, "signal-gtklock-dynamic-geometry-v2", "patch embeds the geometry marker")
+  H.contains(patch, "signal-gtklock-dynamic-geometry-v3", "patch embeds the geometry marker")
+  H.contains(patch, "SIGNAL_GTKLOCK_SCALE", "gtklock corrects for the fractional scale")
   H.contains(patch, "window_apply_geometry", "patch adds the runtime geometry helper")
   H.contains(patch, "set_size_request(w->input_field", "patch sizes the input field from the disc")
   H.contains(patch, "set_size_request(w->unlock_button", "patch sizes the unlock button from the disc")
@@ -2707,6 +2708,29 @@ tests["explicit lock and logout use the uniform fade; fade setting only affects 
   end)
   cleanup(tmp)
   if not ok_call then error(err, 0) end
+end
+
+tests["lock fade holds black until the lock surface draws"] = function()
+  local lock = assert(U.read(S.ROOT .. "/lib/signal/lock.lua"))
+  H.contains(lock, "Fade.reveal_lock_fade(log)",
+    "explicit lock reveals only after confirming the session locked")
+  local patch = assert(U.read(S.ROOT .. "/patches/niri-26.04-opacity-fade.patch"))
+  H.contains(patch, "do_lock_fade(renderer, duration, false, None)",
+    "manual lock fade holds black instead of auto-revealing")
+end
+
+tests["lock passes the fractional scale so gtklock matches the greeter geometry"] = function()
+  local lock = assert(U.read(S.ROOT .. "/lib/signal/lock.lua"))
+  H.contains(lock, "SIGNAL_GTKLOCK_SCALE",
+    "lock passes the fractional scale to gtklock")
+end
+
+tests["hot-plug output changes queue instead of overwriting each other"] = function()
+  local patch = assert(U.read(S.ROOT .. "/patches/niri-26.04-opacity-fade.patch"))
+  H.contains(patch, "pending_output_change: Vec<OutputChange>",
+    "deferred output changes queue so two rapid outputs don't drop one")
+  H.contains(patch, "state.niri.pending_output_change.drain(..)",
+    "the hotplug timer drains every queued output change")
 end
 
 tests["Settings window CSS rounds only the headerbar top and content bottom corners"] = function()
