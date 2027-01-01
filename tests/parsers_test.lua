@@ -486,6 +486,41 @@ tests["display primary resolves configured, then built-in, then first"] = functi
   D.outputs, D.settings_for = saved_outputs, saved_settings
 end
 
+tests["display output signature sorts stable names with |"] = function()
+  local D = require("signal.display")
+  local list = {
+    { name = "eDP-1" },
+    { name = "DP-7", make = "Samsung", model = "LU28R55", serial = "HCP" },
+  }
+  H.eq(D.output_signature(list), "Samsung LU28R55 HCP|eDP-1",
+    "signature is sorted stable names joined by |")
+  H.eq(D.output_signature({ { name = "eDP-1" } }), "eDP-1",
+    "single output signature is its stable name")
+  H.eq(D.output_signature({}), "", "empty set has an empty signature")
+end
+
+tests["display-watch reconciles a stale render at startup"] = function()
+  local W = require("cli.display_watch")
+  -- Stale render (dual monitor) vs live single monitor: reconcile after settle.
+  local s = { last = nil, pending = nil, stable = 0 }
+  H.ok(not W.step(s, "eDP-1", "Samsung|eDP-1", 1), "first poll arms the reconcile")
+  H.ok(W.step(s, "eDP-1", "Samsung|eDP-1", 1), "second stable poll fires reload")
+  -- Matching render: nothing to do.
+  s = { last = nil, pending = nil, stable = 0 }
+  H.ok(not W.step(s, "eDP-1", "eDP-1", 1), "matching render arms nothing")
+  H.ok(not W.step(s, "eDP-1", "eDP-1", 1), "no reload when render matches live")
+  -- Missing signature (pre-sidecar version): reconcile to backfill it.
+  s = { last = nil, pending = nil, stable = 0 }
+  H.ok(not W.step(s, "eDP-1", nil, 1), "missing signature arms reconcile")
+  H.ok(W.step(s, "eDP-1", nil, 1), "missing signature reloads")
+  -- Hot-plug change is still detected after a matching startup.
+  s = { last = nil, pending = nil, stable = 0 }
+  H.ok(not W.step(s, "eDP-1", "eDP-1", 1), "startup: matching")
+  H.ok(not W.step(s, "eDP-1", "eDP-1", 1), "startup: still matching")
+  H.ok(not W.step(s, "Samsung|eDP-1", "eDP-1", 1), "change detected, not yet stable")
+  H.ok(W.step(s, "Samsung|eDP-1", "eDP-1", 1), "stable change reloads")
+end
+
 -- Waybar JSON contract ------------------------------------------------------
 
 tests["waybar Bluetooth payload covers states and multiple devices"] = function()

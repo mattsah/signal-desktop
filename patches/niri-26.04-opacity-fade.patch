@@ -1,6 +1,6 @@
 diff -ruN a/niri-config/src/binds.rs b/niri-config/src/binds.rs
 --- a/niri-config/src/binds.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/niri-config/src/binds.rs	2026-12-31 21:37:16.952889297 -0800
++++ b/niri-config/src/binds.rs	2027-01-01 06:07:45.239400944 -0800
 @@ -112,6 +112,17 @@
      Spawn(#[knuffel(arguments)] Vec<String>),
      SpawnSh(#[knuffel(argument)] String),
@@ -41,7 +41,7 @@ diff -ruN a/niri-config/src/binds.rs b/niri-config/src/binds.rs
              }
 diff -ruN a/niri-config/src/layer_rule.rs b/niri-config/src/layer_rule.rs
 --- a/niri-config/src/layer_rule.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/niri-config/src/layer_rule.rs	2026-12-31 21:37:16.952889297 -0800
++++ b/niri-config/src/layer_rule.rs	2027-01-01 06:07:45.239400944 -0800
 @@ -21,6 +21,9 @@
      pub place_within_backdrop: Option<bool>,
      #[knuffel(child, unwrap(argument))]
@@ -54,7 +54,7 @@ diff -ruN a/niri-config/src/layer_rule.rs b/niri-config/src/layer_rule.rs
      #[knuffel(child, default)]
 diff -ruN a/niri-config/src/lib.rs b/niri-config/src/lib.rs
 --- a/niri-config/src/lib.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/niri-config/src/lib.rs	2026-12-31 21:37:16.952889297 -0800
++++ b/niri-config/src/lib.rs	2027-01-01 06:07:45.239400944 -0800
 @@ -1492,6 +1492,7 @@
              hotkey_overlay: HotkeyOverlay {
                  skip_at_startup: true,
@@ -65,7 +65,7 @@ diff -ruN a/niri-config/src/lib.rs b/niri-config/src/lib.rs
                  disable_failed: false,
 diff -ruN a/niri-config/src/misc.rs b/niri-config/src/misc.rs
 --- a/niri-config/src/misc.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/niri-config/src/misc.rs	2026-12-31 21:37:16.956889265 -0800
++++ b/niri-config/src/misc.rs	2027-01-01 06:07:45.239400944 -0800
 @@ -64,23 +64,146 @@
      }
  }
@@ -217,7 +217,7 @@ diff -ruN a/niri-config/src/misc.rs b/niri-config/src/misc.rs
  
 diff -ruN a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
 --- a/niri-ipc/src/lib.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/niri-ipc/src/lib.rs	2026-12-31 21:37:16.956889265 -0800
++++ b/niri-ipc/src/lib.rs	2027-01-01 06:07:45.239400944 -0800
 @@ -220,6 +220,37 @@
          #[cfg_attr(feature = "clap", arg(short, long))]
          delay_ms: Option<u16>,
@@ -258,26 +258,41 @@ diff -ruN a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
          ///  Whether to show the mouse pointer by default in the screenshot UI.
 diff -ruN a/src/backend/tty.rs b/src/backend/tty.rs
 --- a/src/backend/tty.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/backend/tty.rs	2026-12-31 21:37:16.956889265 -0800
-@@ -1542,6 +1542,8 @@
++++ b/src/backend/tty.rs	2027-01-01 06:10:14.405125490 -0800
+@@ -64,7 +64,7 @@
+ use super::{IpcOutputMap, RenderResult};
+ use crate::backend::OutputId;
+ use crate::frame_clock::FrameClock;
+-use crate::niri::{Niri, RedrawState, State};
++use crate::niri::{Niri, OutputChange, RedrawState, State};
+ use crate::render_helpers::debug::draw_damage;
+ use crate::render_helpers::renderer::AsGlesRenderer;
+ use crate::render_helpers::{resources, shaders, RenderCtx, RenderTarget};
+@@ -1542,7 +1542,12 @@
          let res = device.surfaces.insert(crtc, surface);
          assert!(res.is_none(), "crtc must not have already existed");
  
-+        // Signal: hide the layout change behind black until the reload fades in.
-+        niri.fade_out_for_hotplug();
-         niri.add_output(output.clone(), Some(refresh_interval(mode)), vrr_enabled);
+-        niri.add_output(output.clone(), Some(refresh_interval(mode)), vrr_enabled);
++        // Signal: fade out, then add the output behind black, then fade in on reload.
++        niri.fade_out_for_hotplug(OutputChange::Add(
++            output.clone(),
++            Some(refresh_interval(mode)),
++            vrr_enabled,
++        ));
  
          if niri.monitors_active {
-@@ -1598,6 +1600,8 @@
+             // Redraw the new monitor.
+@@ -1598,7 +1603,8 @@
              })
              .cloned();
          if let Some(output) = output {
-+            // Signal: hide the layout change behind black until the reload fades in.
-+            niri.fade_out_for_hotplug();
-             niri.remove_output(&output);
+-            niri.remove_output(&output);
++            // Signal: fade out, then remove the output behind black, then fade in on reload.
++            niri.fade_out_for_hotplug(OutputChange::Remove(output.clone()));
          } else {
              error!("missing output for crtc {crtc:?}");
-@@ -1780,7 +1784,13 @@
+         };
+@@ -1780,7 +1786,13 @@
  
          output_state.frame_clock.presented(presentation_time);
  
@@ -294,7 +309,7 @@ diff -ruN a/src/backend/tty.rs b/src/backend/tty.rs
                  .non_continuous_frame(surface.vblank_frame_name);
 diff -ruN a/src/handlers/xdg_shell.rs b/src/handlers/xdg_shell.rs
 --- a/src/handlers/xdg_shell.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/handlers/xdg_shell.rs	2026-12-31 21:37:16.956889265 -0800
++++ b/src/handlers/xdg_shell.rs	2027-01-01 06:07:45.239400944 -0800
 @@ -155,6 +155,13 @@
          serial: Serial,
          edges: xdg_toplevel::ResizeEdge,
@@ -311,7 +326,7 @@ diff -ruN a/src/handlers/xdg_shell.rs b/src/handlers/xdg_shell.rs
          let mut grab_start_data = None;
 diff -ruN a/src/input/mod.rs b/src/input/mod.rs
 --- a/src/input/mod.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/input/mod.rs	2026-12-31 21:37:16.956889265 -0800
++++ b/src/input/mod.rs	2027-01-01 06:07:45.243400989 -0800
 @@ -2,7 +2,8 @@
  use std::cmp::min;
  use std::collections::hash_map::Entry;
@@ -768,7 +783,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
      )
 diff -ruN a/src/layer/mapped.rs b/src/layer/mapped.rs
 --- a/src/layer/mapped.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layer/mapped.rs	2026-12-31 21:37:16.956889265 -0800
++++ b/src/layer/mapped.rs	2027-01-01 06:07:45.243400989 -0800
 @@ -134,6 +134,10 @@
          &self.surface
      }
@@ -782,7 +797,7 @@ diff -ruN a/src/layer/mapped.rs b/src/layer/mapped.rs
      }
 diff -ruN a/src/layer/mod.rs b/src/layer/mod.rs
 --- a/src/layer/mod.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layer/mod.rs	2026-12-31 21:37:16.956889265 -0800
++++ b/src/layer/mod.rs	2027-01-01 06:07:45.243400989 -0800
 @@ -28,6 +28,9 @@
      /// Whether to bob this window up and down.
      pub baba_is_float: bool,
@@ -805,7 +820,7 @@ diff -ruN a/src/layer/mod.rs b/src/layer/mod.rs
  
 diff -ruN a/src/layout/floating.rs b/src/layout/floating.rs
 --- a/src/layout/floating.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layout/floating.rs	2026-12-31 21:37:16.956889265 -0800
++++ b/src/layout/floating.rs	2027-01-01 06:07:45.243400989 -0800
 @@ -1102,6 +1102,7 @@
              window,
              original_window_size,
@@ -816,7 +831,7 @@ diff -ruN a/src/layout/floating.rs b/src/layout/floating.rs
  
 diff -ruN a/src/layout/scrolling.rs b/src/layout/scrolling.rs
 --- a/src/layout/scrolling.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layout/scrolling.rs	2026-12-31 21:37:16.956889265 -0800
++++ b/src/layout/scrolling.rs	2027-01-01 06:07:45.243400989 -0800
 @@ -14,7 +14,7 @@
  use super::monitor::InsertPosition;
  use super::tab_indicator::{TabIndicator, TabIndicatorRenderElement, TabInfo};
@@ -1117,7 +1132,7 @@ diff -ruN a/src/layout/scrolling.rs b/src/layout/scrolling.rs
  
 diff -ruN a/src/layout/tests.rs b/src/layout/tests.rs
 --- a/src/layout/tests.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layout/tests.rs	2026-12-31 21:37:16.956889265 -0800
++++ b/src/layout/tests.rs	2027-01-01 06:07:45.243400989 -0800
 @@ -3086,6 +3086,79 @@
  }
  
@@ -1200,7 +1215,7 @@ diff -ruN a/src/layout/tests.rs b/src/layout/tests.rs
          Op::AddOutput(3),
 diff -ruN a/src/layout/tile.rs b/src/layout/tile.rs
 --- a/src/layout/tile.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layout/tile.rs	2026-12-31 21:37:16.956889265 -0800
++++ b/src/layout/tile.rs	2027-01-01 06:07:45.243400989 -0800
 @@ -35,6 +35,12 @@
      baba_is_float_offset, round_logical_in_physical, round_logical_in_physical_max1,
  };
@@ -1345,7 +1360,7 @@ diff -ruN a/src/layout/tile.rs b/src/layout/tile.rs
              let p = fullscreen_progress as f32;
 diff -ruN a/src/layout/workspace.rs b/src/layout/workspace.rs
 --- a/src/layout/workspace.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layout/workspace.rs	2026-12-31 21:37:16.960889232 -0800
++++ b/src/layout/workspace.rs	2027-01-01 06:07:45.243400989 -0800
 @@ -154,6 +154,16 @@
      pub window: W::Id,
      pub original_window_size: Size<f64, Logical>,
@@ -1365,7 +1380,7 @@ diff -ruN a/src/layout/workspace.rs b/src/layout/workspace.rs
  /// Resolved width or height in logical pixels.
 diff -ruN a/src/niri.rs b/src/niri.rs
 --- a/src/niri.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/niri.rs	2026-12-31 21:37:39.216717561 -0800
++++ b/src/niri.rs	2027-01-01 06:19:16.561263808 -0800
 @@ -153,6 +153,7 @@
  use crate::protocols::virtual_pointer::VirtualPointerManagerState;
  use crate::render_helpers::blur::BlurOptions;
@@ -1374,7 +1389,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
  use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
  use crate::render_helpers::renderer::NiriRenderer;
  use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
-@@ -168,8 +169,11 @@
+@@ -168,8 +169,12 @@
  use crate::ui::config_error_notification::ConfigErrorNotification;
  use crate::ui::exit_confirm_dialog::{ExitConfirmDialog, ExitConfirmDialogRenderElement};
  use crate::ui::hotkey_overlay::HotkeyOverlay;
@@ -1383,10 +1398,11 @@ diff -ruN a/src/niri.rs b/src/niri.rs
  use crate::ui::mru::{MruCloseRequest, WindowMruUi, WindowMruUiRenderElement};
  use crate::ui::screen_transition::{self, ScreenTransition};
 +use crate::ui::theme_fade::ThemeFade;
++use crate::ui::fade::FADE_DURATION;
  use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
  use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
  use crate::utils::spawning::{CHILD_DISPLAY, CHILD_ENV};
-@@ -184,13 +188,20 @@
+@@ -184,13 +189,20 @@
  use crate::window::mapped::MappedId;
  use crate::window::{InitialConfigureState, Mapped, ResolvedWindowRules, Unmapped, WindowRef};
  
@@ -1408,7 +1424,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
  pub struct Niri {
      pub config: Rc<RefCell<Config>>,
  
-@@ -211,6 +222,13 @@
+@@ -211,6 +223,16 @@
      /// Whether niri was run with `--session`
      pub is_session_instance: bool,
  
@@ -1416,13 +1432,16 @@ diff -ruN a/src/niri.rs b/src/niri.rs
 +    /// applied once the output is added.
 +    pub pending_theme_fade: Option<PendingThemeFade>,
 +
++    /// Signal: hot-plug output change deferred until the fade-out completes.
++    pub pending_output_change: Option<OutputChange>,
++
 +    /// Signal: safety timer for a deferred login fade-in.
 +    pub login_fade_fallback: Option<RegistrationToken>,
 +
      /// Name of the Wayland socket.
      ///
      /// This is `None` when creating `Niri` without a Wayland socket.
-@@ -387,6 +405,7 @@
+@@ -387,6 +409,7 @@
      pub screenshot_ui: ScreenshotUi,
      pub config_error_notification: ConfigErrorNotification,
      pub hotkey_overlay: HotkeyOverlay,
@@ -1430,7 +1449,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      pub exit_confirm_dialog: ExitConfirmDialog,
  
      pub window_mru_ui: WindowMruUi,
-@@ -482,10 +501,25 @@
+@@ -482,10 +505,33 @@
      pub lock_surface: Option<LockSurface>,
      pub lock_color_buffer: SolidColorBuffer,
      screen_transition: Option<ScreenTransition>,
@@ -1453,10 +1472,18 @@ diff -ruN a/src/niri.rs b/src/niri.rs
 +    Reveal,
 +}
 +
++/// A hot-plug layout change deferred until the smooth fade-out reaches black,
++/// so windows move/resize behind the black overlay.
++#[derive(Debug)]
++pub enum OutputChange {
++    Add(Output, Option<Duration>, bool),
++    Remove(Output),
++}
++
  #[derive(Debug, Default)]
  pub enum RedrawState {
      /// The compositor is idle.
-@@ -2411,7 +2445,7 @@
+@@ -2411,7 +2457,7 @@
          let config_error_notification =
              ConfigErrorNotification::new(animation_clock.clone(), config.clone());
  
@@ -1465,7 +1492,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          if !config_.hotkey_overlay.skip_at_startup {
              hotkey_overlay.show();
          }
-@@ -2481,6 +2515,9 @@
+@@ -2481,6 +2527,9 @@
              )
              .unwrap();
  
@@ -1475,16 +1502,17 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          drop(config_);
          let mut niri = Self {
              config,
-@@ -2493,6 +2530,8 @@
+@@ -2493,6 +2542,9 @@
              socket_name,
              display_handle,
              is_session_instance,
 +            pending_theme_fade,
++            pending_output_change: None,
 +            login_fade_fallback: None,
              start_time: Instant::now(),
              is_at_startup: true,
              clock: animation_clock,
-@@ -2598,6 +2637,7 @@
+@@ -2598,6 +2650,7 @@
              screenshot_ui,
              config_error_notification,
              hotkey_overlay,
@@ -1492,7 +1520,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              exit_confirm_dialog,
  
              window_mru_ui,
-@@ -2874,11 +2914,29 @@
+@@ -2874,11 +2927,29 @@
              lock_surface: None,
              lock_color_buffer: SolidColorBuffer::new(size, CLEAR_COLOR_LOCKED),
              screen_transition: None,
@@ -1522,7 +1550,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          // Must be last since it will call queue_redraw(output) which needs things to be filled-in.
          self.reposition_outputs(Some(&output));
      }
-@@ -3054,6 +3112,149 @@
+@@ -3054,6 +3125,149 @@
          Some((output, pos_within_output))
      }
  
@@ -1672,7 +1700,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      fn is_inside_hot_corner(&self, output: &Output, pos: Point<f64, Logical>) -> bool {
          let config = self.config.borrow();
          let hot_corners = output
-@@ -3627,6 +3828,24 @@
+@@ -3627,6 +3841,24 @@
              .find(|output| output_matches_name(output, target))
      }
  
@@ -1697,7 +1725,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      pub fn output_for_root(&self, root: &WlSurface) -> Option<&Output> {
          // Check the main layout.
          let win_out = self.layout.find_window_and_output(root);
-@@ -4057,6 +4276,7 @@
+@@ -4057,6 +4289,7 @@
          self.exit_confirm_dialog.advance_animations();
          self.screenshot_ui.advance_animations();
          self.window_mru_ui.advance_animations();
@@ -1705,7 +1733,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
  
          for state in self.output_state.values_mut() {
              if let Some(transition) = &mut state.screen_transition {
-@@ -4064,6 +4284,12 @@
+@@ -4064,6 +4297,12 @@
                      state.screen_transition = None;
                  }
              }
@@ -1718,7 +1746,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          }
      }
  
-@@ -4079,6 +4305,9 @@
+@@ -4079,6 +4318,9 @@
                  if let Some(transition) = &mut state.screen_transition {
                      transition.update_render_elements(scale, transform);
                  }
@@ -1728,7 +1756,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
  
                  let layer_map = layer_map_for_output(out);
                  for surface in layer_map.layers() {
-@@ -4146,6 +4375,21 @@
+@@ -4146,6 +4388,21 @@
          }
      }
  
@@ -1750,7 +1778,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      pub fn render_to_vec<R: NiriRenderer>(
          &self,
          ctx: RenderCtx<R>,
-@@ -4159,6 +4403,111 @@
+@@ -4159,6 +4416,111 @@
          elements
      }
  
@@ -1862,7 +1890,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      pub fn render<R: NiriRenderer>(
          &self,
          mut ctx: RenderCtx<R>,
-@@ -4213,6 +4562,16 @@
+@@ -4213,6 +4575,16 @@
              self.render_pointer(ctx.renderer, output, &mut |elem| push(elem.into()));
          }
  
@@ -1879,7 +1907,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          // Next, the screen transition texture.
          {
              if let Some(transition) = &state.screen_transition {
-@@ -4231,16 +4590,20 @@
+@@ -4231,16 +4603,20 @@
  
          // If the session is locked, draw the lock surface.
          if self.is_locked() {
@@ -1910,7 +1938,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              }
  
              // Draw the solid color background.
-@@ -4277,9 +4640,12 @@
+@@ -4277,9 +4653,12 @@
              return;
          }
  
@@ -1926,7 +1954,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          }
  
          // Then, the Alt-Tab switcher.
-@@ -4297,6 +4663,15 @@
+@@ -4297,6 +4676,15 @@
          // Get layer-shell elements.
          let layer_map = layer_map_for_output(output);
  
@@ -1942,7 +1970,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          // We use macros instead of closures to avoid borrowing issues (renderer and push() go
          // into different functions).
          macro_rules! push_popups_from_layer {
-@@ -4308,6 +4683,7 @@
+@@ -4308,6 +4696,7 @@
                      $layer,
                      $xray_pos,
                      $backdrop,
@@ -1950,7 +1978,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
                      $push,
                  );
              }};
-@@ -4334,6 +4710,7 @@
+@@ -4334,6 +4723,7 @@
                      $layer,
                      $xray_pos,
                      $backdrop,
@@ -1958,7 +1986,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
                      $push,
                  );
              }};
-@@ -4352,6 +4729,38 @@
+@@ -4352,6 +4742,38 @@
              }};
          }
  
@@ -1997,7 +2025,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          // The overlay layer elements go next.
          push_popups_from_layer!(Layer::Overlay);
          push_normal_from_layer!(Layer::Overlay);
-@@ -4359,6 +4768,11 @@
+@@ -4359,6 +4781,11 @@
          // When rendering above the top layer, we put the regular monitor elements first.
          // Otherwise, we will render all layer-shell pop-ups and the top layer on top.
          if mon.render_above_top_layer() {
@@ -2009,7 +2037,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              self.layout
                  .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
  
-@@ -4382,6 +4796,11 @@
+@@ -4382,6 +4809,11 @@
              push_popups_from_layer!(Layer::Top);
              push_normal_from_layer!(Layer::Top);
  
@@ -2021,7 +2049,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              self.layout
                  .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
  
-@@ -4427,6 +4846,7 @@
+@@ -4427,6 +4859,7 @@
  
          mon.render_workspace_shadows(ctx.renderer, &mut |elem| push(elem.into()));
  
@@ -2029,7 +2057,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          // Then the backdrop.
          push_popups_from_layer!(Layer::Background, true);
          push_normal_from_layer!(Layer::Background, true);
-@@ -4467,6 +4887,7 @@
+@@ -4467,6 +4900,7 @@
                  Layer::Background,
                  XrayPos::default(),
                  false,
@@ -2037,7 +2065,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
                  &mut |elem| elements.push(elem.into()),
              );
              // Avoid unused capacity remaining forever.
-@@ -4484,6 +4905,7 @@
+@@ -4484,6 +4918,7 @@
                  Layer::Background,
                  XrayPos::default(),
                  true,
@@ -2045,7 +2073,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
                  &mut |elem| elements.push(elem.into()),
              );
              // Avoid unused capacity remaining forever.
-@@ -4510,7 +4932,7 @@
+@@ -4510,7 +4945,7 @@
          let layer_map = layer_map_for_output(output);
          for for_backdrop in [false, true] {
              for (mapped, _geo) in
@@ -2054,7 +2082,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              {
                  if mapped.rules().block_out_from.is_some() {
                      return true;
-@@ -4525,6 +4947,7 @@
+@@ -4525,6 +4960,7 @@
          layer_map: &'a LayerMap,
          layer: Layer,
          for_backdrop: bool,
@@ -2062,7 +2090,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      ) -> impl Iterator<Item = (&'a MappedLayer, Rectangle<i32, Logical>)> {
          // LayerMap returns layers in reverse stacking order.
          layer_map.layers_on(layer).rev().filter_map(move |surface| {
-@@ -4534,6 +4957,13 @@
+@@ -4534,6 +4970,13 @@
                  return None;
              }
  
@@ -2076,7 +2104,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              let geo = layer_map.layer_geometry(surface)?;
              Some((mapped, geo))
          })
-@@ -4548,9 +4978,10 @@
+@@ -4548,9 +4991,10 @@
          layer: Layer,
          xray_pos: XrayPos,
          for_backdrop: bool,
@@ -2088,7 +2116,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              let loc = geo.loc.to_f64();
              let xray_pos = xray_pos.offset(loc);
              mapped.render_normal(ctx.r(), ns, loc, xray_pos, push);
-@@ -4566,9 +4997,10 @@
+@@ -4566,9 +5010,10 @@
          layer: Layer,
          xray_pos: XrayPos,
          for_backdrop: bool,
@@ -2100,7 +2128,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              let loc = geo.loc.to_f64();
              let xray_pos = xray_pos.offset(loc);
              mapped.render_popups(ctx.r(), ns, loc, xray_pos, push);
-@@ -4601,7 +5033,16 @@
+@@ -4601,7 +5046,16 @@
              state.unfinished_animations_remain |= self.exit_confirm_dialog.are_animations_ongoing();
              state.unfinished_animations_remain |= self.screenshot_ui.are_animations_ongoing();
              state.unfinished_animations_remain |= self.window_mru_ui.are_animations_ongoing();
@@ -2117,7 +2145,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
  
              // Also keep redrawing if the current cursor is animated.
              state.unfinished_animations_remain |= self
-@@ -5954,6 +6395,14 @@
+@@ -5954,6 +6408,14 @@
          for output_state in self.output_state.values_mut() {
              output_state.lock_surface = None;
          }
@@ -2132,7 +2160,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          self.queue_redraw_all();
      }
  
-@@ -6182,6 +6631,23 @@
+@@ -6182,6 +6644,23 @@
              return;
          }
  
@@ -2156,7 +2184,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          if self.window_mru_ui.is_open() {
              return;
          }
-@@ -6311,6 +6777,280 @@
+@@ -6311,6 +6790,301 @@
          // bit, and even if the delay was zero, we're drawing the same contents anyway.
      }
  
@@ -2202,19 +2230,40 @@ diff -ruN a/src/niri.rs b/src/niri.rs
 +        self.queue_redraw_all();
 +    }
 +
-+    /// Signal: snap the desktop to black and hold it while a hot-plug output
-+    /// connect/disconnect reconfigures the layout, hiding the window
++    /// Signal: smoothly fade the desktop to black and hold it while a hot-plug
++    /// output connect/disconnect reconfigures the layout, hiding the window
 +    /// move/resize behind black. The reload (or the safety timer) fades back in.
-+    pub fn fade_out_for_hotplug(&mut self) {
++    pub fn fade_out_for_hotplug(&mut self, change: OutputChange) {
 +        let _span = tracy_client::span!("Niri::fade_out_for_hotplug");
 +
 +        let clock = self.clock.clone();
 +        for (output, state) in self.output_state.iter_mut() {
 +            let size = output_size(output);
-+            state.theme_fade = Some(ThemeFade::new_black(size, clock.clone()));
++            state.theme_fade = Some(ThemeFade::new(size, clock.clone()));
 +        }
 +        // Outputs that connect during this transition start held black too.
 +        self.pending_theme_fade = Some(PendingThemeFade::Hold);
++        // Defer the layout change until the smooth fade-out reaches black.
++        self.pending_output_change = Some(change);
++        let token = self.event_loop.insert_source(
++            Timer::from_duration(FADE_DURATION + Duration::from_millis(25)),
++            |_, _, state| {
++                if let Some(change) = state.niri.pending_output_change.take() {
++                    match change {
++                        OutputChange::Add(output, refresh, vrr) => {
++                            state.niri.add_output(output, refresh, vrr);
++                        }
++                        OutputChange::Remove(output) => {
++                            state.niri.remove_output(&output);
++                        }
++                    }
++                }
++                TimeoutAction::Drop
++            },
++        );
++        if token.is_err() {
++            error!("failed to schedule hot-plug layout change");
++        }
 +        self.schedule_login_fade_fallback();
 +        self.queue_redraw_all();
 +    }
@@ -2437,7 +2486,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      pub fn recompute_window_rules(&mut self) {
          let _span = tracy_client::span!("Niri::recompute_window_rules");
  
-@@ -6523,6 +7263,7 @@
+@@ -6523,6 +7297,7 @@
          ScreenshotUi = ScreenshotUiRenderElement,
          WindowMruUi = WindowMruUiRenderElement<R>,
          ExitConfirmDialog = ExitConfirmDialogRenderElement,
@@ -2447,7 +2496,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          RelocatedMemoryBuffer = RelocateRenderElement<MemoryRenderBufferRenderElement<R>>,
 diff -ruN a/src/render_helpers/framebuffer_effect.rs b/src/render_helpers/framebuffer_effect.rs
 --- a/src/render_helpers/framebuffer_effect.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/render_helpers/framebuffer_effect.rs	2026-12-31 21:37:16.960889232 -0800
++++ b/src/render_helpers/framebuffer_effect.rs	2027-01-01 06:07:45.243400989 -0800
 @@ -38,6 +38,7 @@
      blur_options: Option<BlurOptions>,
      noise: f32,
@@ -2497,7 +2546,7 @@ diff -ruN a/src/render_helpers/framebuffer_effect.rs b/src/render_helpers/frameb
          )
 diff -ruN a/src/ui/fade.rs b/src/ui/fade.rs
 --- a/src/ui/fade.rs	1969-12-31 16:00:00.000000000 -0800
-+++ b/src/ui/fade.rs	2026-12-31 21:37:16.960889232 -0800
++++ b/src/ui/fade.rs	2027-01-01 06:07:45.243400989 -0800
 @@ -0,0 +1,144 @@
 +//! Shared timing and easing for Signal's compositor fades (theme/wallpaper
 +//! transitions, lock screen, login/unlock and screen transitions).
@@ -2645,7 +2694,7 @@ diff -ruN a/src/ui/fade.rs b/src/ui/fade.rs
 +}
 diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
 --- a/src/ui/hotkey_overlay.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/ui/hotkey_overlay.rs	2026-12-31 21:37:16.960889232 -0800
++++ b/src/ui/hotkey_overlay.rs	2027-01-01 06:07:45.247401033 -0800
 @@ -1,56 +1,204 @@
  use std::cell::RefCell;
 -use std::cmp::max;
@@ -4408,7 +4457,7 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
  fn prettify_keysym_name(screen_reader: bool, name: &str) -> String {
 diff -ruN a/src/ui/lock_fade.rs b/src/ui/lock_fade.rs
 --- a/src/ui/lock_fade.rs	1969-12-31 16:00:00.000000000 -0800
-+++ b/src/ui/lock_fade.rs	2026-12-31 21:37:16.960889232 -0800
++++ b/src/ui/lock_fade.rs	2027-01-01 06:07:45.247401033 -0800
 @@ -0,0 +1,121 @@
 +use std::path::{Path, PathBuf};
 +use std::time::Duration;
@@ -4533,7 +4582,7 @@ diff -ruN a/src/ui/lock_fade.rs b/src/ui/lock_fade.rs
 +}
 diff -ruN a/src/ui/mod.rs b/src/ui/mod.rs
 --- a/src/ui/mod.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/ui/mod.rs	2026-12-31 21:37:16.960889232 -0800
++++ b/src/ui/mod.rs	2027-01-01 06:07:45.247401033 -0800
 @@ -1,6 +1,10 @@
  pub mod config_error_notification;
  pub mod exit_confirm_dialog;
@@ -4547,7 +4596,7 @@ diff -ruN a/src/ui/mod.rs b/src/ui/mod.rs
 +pub mod theme_fade;
 diff -ruN a/src/ui/overview_close.rs b/src/ui/overview_close.rs
 --- a/src/ui/overview_close.rs	1969-12-31 16:00:00.000000000 -0800
-+++ b/src/ui/overview_close.rs	2026-12-31 21:37:16.960889232 -0800
++++ b/src/ui/overview_close.rs	2027-01-01 06:07:45.247401033 -0800
 @@ -0,0 +1,221 @@
 +use std::cell::RefCell;
 +use std::collections::HashMap;
@@ -4772,7 +4821,7 @@ diff -ruN a/src/ui/overview_close.rs b/src/ui/overview_close.rs
 +}
 diff -ruN a/src/ui/screen_transition.rs b/src/ui/screen_transition.rs
 --- a/src/ui/screen_transition.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/ui/screen_transition.rs	2026-12-31 21:37:16.960889232 -0800
++++ b/src/ui/screen_transition.rs	2027-01-01 06:07:45.247401033 -0800
 @@ -8,9 +8,10 @@
  use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
  use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
@@ -4796,7 +4845,7 @@ diff -ruN a/src/ui/screen_transition.rs b/src/ui/screen_transition.rs
          };
 diff -ruN a/src/ui/theme_fade.rs b/src/ui/theme_fade.rs
 --- a/src/ui/theme_fade.rs	1969-12-31 16:00:00.000000000 -0800
-+++ b/src/ui/theme_fade.rs	2026-12-31 21:37:16.960889232 -0800
++++ b/src/ui/theme_fade.rs	2027-01-01 06:07:45.247401033 -0800
 @@ -0,0 +1,100 @@
 +use std::time::Duration;
 +

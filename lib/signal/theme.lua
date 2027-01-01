@@ -1314,9 +1314,11 @@ end
 
 function M.render_display_outputs(raw)
   raw = raw or M.load_raw()
-  local content = require("signal.display").render_kdl(raw)
+  local Display = require("signal.display")
+  local content = Display.render_kdl(raw)
   local path = S.CONFIG_HOME .. "/niri/outputs.kdl"
   write_if_changed(path, content)
+  write_if_changed(Display.SIGNATURE_FILE, Display.output_signature())
   return content
 end
 

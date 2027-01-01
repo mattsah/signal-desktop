@@ -58,27 +58,35 @@ function M.reload(log, opts)
   local live = os.getenv("NIRI_SOCKET") ~= nil and os.getenv("NIRI_SOCKET") ~= ""
   local fade_out = false
   local fade_started_at = 0
+  local need_fade_in = false
   local function fade_in()
-    if fade_out then
-      -- Never interrupt the fade-out: wait for it to reach black before
-      -- beginning the fade-in of the new desktop.
-      local remaining = THEME_FADE_OUT_MS / 1000 + 0.02 -
-        (mono_seconds() - fade_started_at)
-      if remaining > 0 then
-        os.execute(string.format("sleep %.3f", remaining))
+    if need_fade_in then
+      if fade_out then
+        -- Never interrupt the fade-out: wait for it to reach black before
+        -- beginning the fade-in of the new desktop.
+        local remaining = THEME_FADE_OUT_MS / 1000 + 0.02 -
+          (mono_seconds() - fade_started_at)
+        if remaining > 0 then
+          os.execute(string.format("sleep %.3f", remaining))
+        end
       end
       if niri_action("signal-fade-in") then log("fade in") end
+      need_fade_in = false
       fade_out = false
     end
   end
 
   -- Full theme switches snapshot the whole desktop and fade it to black
   -- first, apply all changes behind black, then fade the new desktop back in.
-  -- Fading is the default: any reload (including hot-plug) fades every output
-  -- unless a caller explicitly opts out with fade=false.
+  -- Fading is the default: any reload fades every output unless a caller opts
+  -- out with fade=false. A hot-plug already faded to black in Niri
+  -- (fade_out_for_hotplug), so it skips its own fade-out and only fades in.
   if live and opts.fade ~= false and not opts.theme_only and U.exists(niri_bin()) then
-    if niri_action("signal-fade-out") then
+    if opts.hotplug then
+      need_fade_in = true
+    elseif niri_action("signal-fade-out") then
       fade_out = true
+      need_fade_in = true
       fade_started_at = mono_seconds()
       log("fade out")
       os.execute("sleep 0.17")
@@ -91,7 +99,7 @@ function M.reload(log, opts)
   -- crossfades smoothly from the old bar to the new one afterwards.
   local bar_fade = nil
   local function start_bar_fade()
-    if not live or fade_out or opts.skip_waybar or opts.skip_waybar_fade then return end
+    if not live or fade_out or opts.hotplug or opts.skip_waybar or opts.skip_waybar_fade then return end
     local p = io.popen("pgrep -x waybar 2>/dev/null")
     local waybar_pid = p and p:read("*l") or nil
     if p then p:close() end
@@ -307,8 +315,8 @@ function M.reload(log, opts)
   -- Keep the background snapshot fully opaque for a moment after GTK/portal
   -- settings, Niri, Waybar and portal-backed apps (Firefox, GTK windows) have
   -- received the changes. Without this settle hold, fade-in starts while some
-  -- windows are still painting their old palette.
-  if fade_out then
+  -- windows are still painting their old palette or resizing to the new scale.
+  if need_fade_in then
     local settle
     if opts.fade_settle ~= nil then
       settle = tonumber(opts.fade_settle) or 0

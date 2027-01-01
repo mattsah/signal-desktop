@@ -9,6 +9,11 @@ local Json = require("signal.json")
 local M = {}
 
 M.CACHE_FILE = S.USER_CONFIG .. "/outputs.json"
+-- Sidecar written alongside ~/.config/niri/outputs.kdl recording the output-set
+-- signature that render was built for. display-watch compares the live signature
+-- against it on startup so a stale render (e.g. a monitor unplugged while off)
+-- is reconciled at login.
+M.SIGNATURE_FILE = S.USER_CONFIG .. "/display-signature"
 
 M.DEFAULTS = {
   scale = "auto",
@@ -180,6 +185,19 @@ function M.profile_key()
   end
   table.sort(names)
   return table.concat(names, "\t")
+end
+
+-- Stable signature of a connected-output list: sorted stable names joined by
+-- "|". Used by display-watch and the render sidecar to detect when the rendered
+-- outputs.kdl no longer matches the connected monitors. Accepts raw output
+-- tables (no .key) or normalized ones; falls back to M.outputs() when omitted.
+function M.output_signature(list)
+  local names = {}
+  for _, out in ipairs(list or M.outputs()) do
+    names[#names + 1] = M.stable_name(out)
+  end
+  table.sort(names)
+  return table.concat(names, "|")
 end
 
 -- Decode the full per-profile settings map ({ profile -> { monitor -> settings } }),

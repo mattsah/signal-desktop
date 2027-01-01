@@ -4,7 +4,7 @@ spawn-sh-at-startup "pgrep -x swaybg >/dev/null || exec \"$HOME/.local/bin/signa
 spawn-sh-at-startup "exec \"$HOME/.local/bin/signal-de-media\" --volume-daemon"
 spawn-sh-at-startup "exec \"$HOME/.local/bin/signal-de-bluetooth\" --daemon"
 spawn-sh-at-startup "exec \"$HOME/.local/bin/signal-de-notifications\" --daemon"
-spawn-sh-at-startup "pgrep -f signal-de-display-watch >/dev/null || setsid \"$HOME/.local/bin/signal-de-display-watch\" >> \"$HOME/.cache/signal-de/logs/display-watch.log\" 2>&1 < /dev/null &"
+spawn-sh-at-startup "pgrep -f 'signal-de-display-watch$' >/dev/null || setsid \"$HOME/.local/bin/signal-de-display-watch\" >> \"$HOME/.cache/signal-de/logs/display-watch.log\" 2>&1 < /dev/null &"
 // Under niri-session (systemd), graphical-session.target starts
 // waybar.service, mako.service and signal-de-idle.service (and
 // xdg-desktop-autostart starts lxpolkit). niri itself always runs inside

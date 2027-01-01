@@ -1728,6 +1728,8 @@ tests["Notifications settings page exposes calendar, battery and disk controls"]
     "Notifications page is routed")
   local autostart = assert(U.read(S.ROOT .. "/config/niri/autostart.kdl"))
   H.contains(autostart, "signal-de-notifications", "notification daemon autostarts")
+  H.contains(autostart, "pgrep -f 'signal-de-display-watch$'",
+    "display-watch guard anchors the pattern so pgrep never self-matches the shell")
   -- Regression: INVOCATION_ID is set for niri launched via niri-session too,
   -- so it made autostart spawn a second Waybar alongside waybar.service.
   local active_lines = {}
