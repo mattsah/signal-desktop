@@ -259,9 +259,6 @@ function M.owned_paths()
     "/etc/greetd/regreet.css", "/etc/greetd/niri.kdl",
     "/etc/greetd/gtkgreet.css",
     S.HOME .. "/.xinputrc",
-    S.CONFIG_HOME .. "/autostart/blueman.desktop",
-    S.HOME .. "/.local/share/applications/blueman-manager.desktop",
-    S.HOME .. "/.local/share/applications/blueman-adapters.desktop",
     S.CONFIG_HOME .. "/GIMP/3.0/gimp.css",
     S.CONFIG_HOME .. "/pipewire/pipewire-pulse.conf.d/51-signal-switch-on-connect.conf",
     S.CONFIG_HOME .. "/wireplumber/wireplumber.conf.d/51-signal-bluetooth.conf",
@@ -322,16 +319,8 @@ function M.install(log, opts)
   Config.ensure(log, dry_run)
   ensure_kitty_theme(log, dry_run)
   -- Avoid IBus autostart notification/env hooks by default (no IM daemon needed
-  -- for plain keyboard input), and suppress any leftover Blueman tray applet
-  -- and desktop entries (Signal's own Bluetooth UI replaces Blueman entirely;
-  -- BlueZ/bluetoothctl is the only backend).
+  -- for plain keyboard input).
   U.ensure_link(S.HOME .. "/.xinputrc", S.ROOT .. "/config/im-config/xinputrc", dry_run, log)
-  U.ensure_link(S.CONFIG_HOME .. "/autostart/blueman.desktop",
-                S.ROOT .. "/config/autostart/blueman.desktop", dry_run, log)
-  U.ensure_link(S.HOME .. "/.local/share/applications/blueman-manager.desktop",
-                S.ROOT .. "/config/applications/blueman-manager.desktop", dry_run, log)
-  U.ensure_link(S.HOME .. "/.local/share/applications/blueman-adapters.desktop",
-                S.ROOT .. "/config/applications/blueman-adapters.desktop", dry_run, log)
   -- Configure ReGreet when it is selected in Recommended applications; never
   -- remove packages or overwrite an unselected login-manager setup.
   if require("signal.recommended_apps").is_selected("regreet") then

@@ -238,6 +238,9 @@ button.sig-conn.sig-selected { background-color: {{surface}}; box-shadow: inset 
 .sig-conn-title { color: {{fg}}; font-weight: 600; }
 .sig-conn-sub { color: {{muted}}; }
 .sig-conn-active { color: {{accent}}; }
+.sig-startup { background-color: {{surface_alt}}; border-radius: {{corner_radius}}px; padding: {{button_padding}}px; }
+.sig-startup-title { color: {{fg}}; font-weight: 600; }
+.sig-startup-sub { color: {{muted}}; }
 .sig-stepper { background-color: {{surface_alt}}; border: none; border-radius: {{corner_radius}}px; }
 .sig-stepper button { background-image: none; background-color: transparent; color: {{fg}}; border: none; border-radius: {{corner_radius}}px; box-shadow: none; min-width: 0; min-height: 0; padding: {{button_padding_half}}px {{button_padding}}px; }
 .sig-stepper button:hover { background-color: {{accent}}; color: {{accent_fg}}; }
@@ -3095,6 +3098,53 @@ local function build_applications(box)
       })
       card_body:pack_start(row(role.label, picker), false, false, 0)
     end
+  end
+
+  -- Startup applications (XDG autostart). Toggling writes Hidden=true/removes
+  -- it; changes apply when the user next logs in.
+  local Autostart = require("signal.autostart")
+  local startup_body = card(box, "Startup")
+  local startup = Autostart.list()
+  if #startup == 0 then
+    startup_body:pack_start(info_row("Startup applications", "None found", "sig-help"),
+      false, false, 0)
+  else
+    local m = metrics()
+    for _, entry in ipairs(startup) do
+      local block = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.spacing })
+      block:get_style_context():add_class("sig-startup")
+      block:set_halign(Gtk.Align.FILL)
+      local text = Gtk.Box({
+        orientation = Gtk.Orientation.VERTICAL,
+        spacing = math.max(1, math.floor(m.spacing / 4 + 0.5)),
+      })
+      text:set_hexpand(true)
+      local name = label(entry.name, "sig-startup-title")
+      name:set_ellipsize(Pango.EllipsizeMode.END)
+      text:pack_start(name, false, false, 0)
+      local parts = {}
+      if entry.comment and entry.comment ~= "" then parts[#parts + 1] = entry.comment end
+      if not entry.user then parts[#parts + 1] = "system" end
+      if #parts > 0 then
+        local comment = label(table.concat(parts, " · "), "sig-startup-sub")
+        comment:set_ellipsize(Pango.EllipsizeMode.END)
+        text:pack_start(comment, false, false, 0)
+      end
+      block:pack_start(text, true, true, 0)
+      block:pack_end(make_toggle_switch(entry.enabled, function(on)
+        if state.refreshing then return end
+        local ok, err = Autostart.set_enabled(entry.id, on)
+        if not ok then
+          set_status("Could not update startup app: " .. tostring(err), true)
+          return
+        end
+        set_status(entry.name .. ": " .. (on and "starts at login" or "disabled at login"))
+      end), false, false, 0)
+      startup_body:pack_start(block, false, false, 0)
+    end
+    local note = label("Changes apply when you next log in", "sig-help")
+    note:set_margin_top(metrics().spacing)
+    startup_body:pack_start(note, false, false, 0)
   end
 
 end

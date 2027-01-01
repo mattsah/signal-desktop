@@ -2816,6 +2816,60 @@ tests["install preserves an explicit preferred-app choice over the recommended a
     "install_selected consults keep_user_choice before setting a default")
 end
 
+tests["autostart lists and toggles user and system startup apps"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local udir = tmp .. "/.config/autostart"
+    local sdir = tmp .. "/xdg/autostart"
+    U.mkdir(udir)
+    U.mkdir(sdir)
+    assert(U.write(udir .. "/geary-autostart.desktop",
+      "[Desktop Entry]\nType=Application\nName=Geary\nExec=geary --gapplication-service\n"))
+    assert(U.write(sdir .. "/foo.desktop",
+      "[Desktop Entry]\nType=Application\nName=Foo\nExec=foo\n"))
+    assert(U.write(sdir .. "/service.desktop",
+      "[Desktop Entry]\nType=Application\nName=System Daemon\nExec=daemon\nNoDisplay=true\nX-GNOME-Autostart-Phase=Initialization\n"))
+    assert(U.write(sdir .. "/tool.desktop",
+      "[Desktop Entry]\nType=Application\nName=Tool\nExec=tool\nNoDisplay=true\n"))
+    local code = [[
+      local A = require("signal.autostart")
+      local U = require("signal.util")
+      local function entry(id)
+        for _, e in ipairs(A.list()) do if e.id == id then return e end end
+        return nil
+      end
+      local home = os.getenv("HOME")
+      assert(entry("geary-autostart.desktop").enabled, "user entry enabled")
+      assert(entry("foo.desktop").enabled, "system entry enabled")
+      assert(not entry("foo.desktop").user, "system entry is not a user override")
+      -- System services and NoDisplay tools are all listed (user can override).
+      assert(entry("service.desktop"), "system service listed")
+      assert(not entry("service.desktop").user, "system service is a system entry")
+      assert(entry("tool.desktop"), "NoDisplay background tool listed")
+      -- Disable/re-enable the user entry in place (Hidden toggled).
+      A.set_enabled("geary-autostart.desktop", false)
+      assert(not entry("geary-autostart.desktop").enabled, "user entry disabled")
+      A.set_enabled("geary-autostart.desktop", true)
+      assert(entry("geary-autostart.desktop").enabled, "user entry re-enabled")
+      -- Disable a system entry: a user override is written; enabling removes it.
+      A.set_enabled("foo.desktop", false)
+      assert(not entry("foo.desktop").enabled, "system entry disabled via override")
+      assert(U.exists(home .. "/.config/autostart/foo.desktop"), "override written")
+      A.set_enabled("foo.desktop", true)
+      assert(not U.exists(home .. "/.config/autostart/foo.desktop"), "override removed")
+      print("AUTOSTART_OK")
+    ]]
+    local ok, _, out = run_isolated(tmp, "lua5.4 -e " .. U.shell_quote(code), {
+      "LUA_PATH=" .. lua_path(),
+      "XDG_CONFIG_DIRS=" .. tmp .. "/xdg",
+    }, 20)
+    if not ok then error("autostart test failed:\n" .. tostring(out), 0) end
+    H.contains(out, "AUTOSTART_OK", "autostart toggle round-trip")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
 tests["terminal candidates include Signal's Alacritty wrapper but not internal apps"] = function()
   local Apps = require("signal.apps")
   local saved = Apps._entries

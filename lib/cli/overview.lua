@@ -14,8 +14,6 @@ local SKIP_APPS = {
   ["footclient.desktop"] = true,
   ["foot-server.desktop"] = true,
   ["org.gnome.Terminal.Preferences.desktop"] = true,
-  ["blueman-manager.desktop"] = true,
-  ["blueman-adapters.desktop"] = true,
 }
 
 local trim = U.trim
