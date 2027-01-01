@@ -78,6 +78,8 @@ function M.run()
   -- light themes, black in dark themes, at the shared 75% opacity.
   local scrim_light = UIKit.luminance(t.bg or "#000000") > 0.5
   local scrim_value = scrim_light and 1.0 or 0.0
+  -- Fade the menu + scrim in together (opacity 0 -> 1 like the shortcut helper).
+  local fade_alpha = 0
   local backdrops = {}
   do
     local function make_backdrop(monitor)
@@ -85,7 +87,6 @@ function M.run()
         title = "Power backdrop",
         namespace = "signal-de-power-backdrop",
         keyboard = false,
-        can_focus = false,
         events = { "BUTTON_PRESS" },
         monitor = monitor,
       })
@@ -98,7 +99,7 @@ function M.run()
         cr:paint()
         cr:restore()
         cr:set_operator(cairo.Operator.OVER)
-        cr:set_source_rgba(scrim_value, scrim_value, scrim_value, 0.75)
+        cr:set_source_rgba(scrim_value, scrim_value, scrim_value, 0.75 * fade_alpha)
         cr:rectangle(0, 0, W, H)
         cr:fill()
         return true
@@ -249,7 +250,29 @@ function M.run()
     return true
   end
 
-  area.on_draw = draw
+  area.on_draw = function(w, cr)
+    if fade_alpha >= 1 then return draw(w, cr) end
+    cr:push_group()
+    local ret = draw(w, cr)
+    cr:pop_group_to_source()
+    cr:paint_with_alpha(fade_alpha)
+    return ret
+  end
+
+  -- Animate the menu + scrim opacity 0 -> 1 over ~150ms (matches the shortcut
+  -- helper's fade-in) without fading the desktop to black.
+  do
+    local start = nil
+    area:add_tick_callback(function(widget, frame_clock)
+      local now = frame_clock.get_frame_time(frame_clock)
+      if not start then start = now end
+      local p = math.min(1, (now - start) / 150000)
+      fade_alpha = p
+      widget:queue_draw()
+      for _, b in ipairs(backdrops) do b.area:queue_draw() end
+      return p < 1
+    end)
+  end
 
   local function hit_at(x, y)
     for _, h in ipairs(state.hits) do

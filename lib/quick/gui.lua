@@ -303,8 +303,7 @@ function M.run()
       toggle_item(hit.item)
     elseif hit and hit.kind == "dismiss" then
       Quick.dismiss_all_notifications()
-      refresh_notifications()
-      area:queue_draw()
+      finish()
     end
     return true
   end
