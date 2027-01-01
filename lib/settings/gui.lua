@@ -25,6 +25,7 @@ local WP = require("signal.wallpapers")
 local LoginBg = require("signal.login_bg")
 local R = require("signal.reload")
 local Apps = require("signal.apps")
+local Preferred = require("signal.preferred_apps")
 local N = require("signal.network")
 local B = require("signal.bluetooth")
 local Cal = require("signal.calendar")
@@ -3041,39 +3042,40 @@ local function build_applications(box)
   local card_body = card(box, "Preferred")
 
   for _, role in ipairs(Apps.roles()) do
-    local candidates = Apps.candidates(role.id)
+    local installed = Apps.candidates(role.id)
     local current = Apps.get(role.id)
-    local ids, labels, seen = {}, {}, {}
-    local function add(id)
-      if not id or id == "" or seen[id] then return end
-      seen[id] = true
-      local e = Apps.find(id)
-      ids[#ids + 1] = id
-      labels[#labels + 1] = e and e.name or id
-    end
-    local current_in_candidates = false
-    for _, e in ipairs(candidates) do
-      if e.id == current then current_in_candidates = true end
-    end
-    if current and not current_in_candidates then add(current) end
-    for _, e in ipairs(candidates) do add(e.id) end
+    local pref_id = Preferred.preferred_id(role.id)
 
-    if #ids == 0 then
+    if #installed == 0 then
       card_body:pack_start(info_row(role.label, "No installed application", "sig-help"),
         false, false, 0)
     else
       local options = {}
       local current_label = current or ""
-      for i, id in ipairs(ids) do
-        local e = Apps.find(id)
-        local detail = e and e.generic ~= "" and e.generic or nil
+      local has_current = false
+      for _, e in ipairs(installed) do
         options[#options + 1] = {
-          label = labels[i],
-          detail = detail,
-          value = id,
-          search = id .. " " .. (e and (e.comment or "") or ""),
+          label = e.name or e.id,
+          detail = e.id == pref_id and "★" or nil,
+          value = e.id,
+          search = e.id .. " " .. (e.comment or ""),
         }
-        if id == current then current_label = labels[i] end
+        if e.id == current then
+          current_label = e.name or e.id
+          has_current = true
+        end
+      end
+      if current and not has_current then
+        local e = Apps.find(current)
+        if e then
+          table.insert(options, 1, {
+            label = e.name or current,
+            detail = current == pref_id and "★" or nil,
+            value = current,
+            search = current,
+          })
+          current_label = e.name or current
+        end
       end
       local picker = searchable_picker(current_label, options, function(id)
         if not state.window then return end

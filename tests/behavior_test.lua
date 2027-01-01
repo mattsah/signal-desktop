@@ -2797,6 +2797,105 @@ tests["Firefox-family integration check recognizes variants and repairs missing 
   if not ok_call then error(err, 0) end
 end
 
+tests["install preserves an explicit preferred-app choice over the recommended app"] = function()
+  local Rec = require("signal.recommended_apps")
+  -- No explicit default → install sets the recommended app.
+  H.eq(Rec.keep_user_choice(nil, "firefox-esr.desktop", true), false,
+    "no explicit default lets install set the recommended app")
+  -- Explicit default equals the recommended app → re-assert (idempotent).
+  H.eq(Rec.keep_user_choice("firefox-esr.desktop", "firefox-esr.desktop", true), false,
+    "recommended app already being default is re-asserted")
+  -- Explicit, different, still installed → keep the user's choice.
+  H.eq(Rec.keep_user_choice("librewolf.desktop", "firefox-esr.desktop", true), true,
+    "explicit installed choice is preserved")
+  -- Explicit, different, but uninstalled → fall back to the recommended app.
+  H.eq(Rec.keep_user_choice("librewolf.desktop", "firefox-esr.desktop", false), false,
+    "stale explicit choice falls back to the recommended app")
+  local src = assert(U.read(S.ROOT .. "/lib/signal/recommended_apps.lua"))
+  H.contains(src, "M.keep_user_choice(explicit, id, Apps.find(explicit) ~= nil)",
+    "install_selected consults keep_user_choice before setting a default")
+end
+
+tests["terminal candidates include Signal's Alacritty wrapper but not internal apps"] = function()
+  local Apps = require("signal.apps")
+  local saved = Apps._entries
+  local function mk(id, cat)
+    return { id = id, name = id, categories = { [cat] = true }, mimes = {}, no_display = false }
+  end
+  local list = {
+    mk("signal-de-alacritty.desktop", "TerminalEmulator"),
+    mk("Alacritty.desktop", "TerminalEmulator"),
+    mk("signal-de-settings.desktop", "Settings"),
+  }
+  local by_id = {}
+  for _, e in ipairs(list) do by_id[e.id] = e end
+  Apps._entries = { list = list, by_id = by_id }
+  local ids = {}
+  for _, c in ipairs(Apps.candidates("terminal")) do ids[#ids + 1] = c.id end
+  Apps._entries = saved
+  local function has(t, v) for _, x in ipairs(t) do if x == v then return true end end return false end
+  H.ok(has(ids, "signal-de-alacritty.desktop"),
+    "Signal's Alacritty wrapper is a terminal candidate")
+  H.ok(has(ids, "Alacritty.desktop"), "Alacritty is a terminal candidate")
+  H.ok(not has(ids, "signal-de-settings.desktop"), "Signal Settings is not a terminal")
+end
+
+tests["preferred app table covers every role and recognizes Firefox forks"] = function()
+  local Preferred = require("signal.preferred_apps")
+  local Firefox = require("signal.firefox")
+  local function has(list, id)
+    for _, v in ipairs(list) do if v == id then return true end end
+    return false
+  end
+  local browser_ids = {}
+  for _, role in ipairs(Preferred.roles()) do
+    H.ok(#role.apps > 0, role.id .. " has candidate apps")
+    local pref = Preferred.preferred_id(role.id)
+    H.ok(pref ~= nil, role.id .. " has a preferred app")
+    local listed = false
+    for _, app in ipairs(role.apps) do
+      H.ok(app.id and app.id:match("%.desktop$"), role.id .. " ids are desktop entries")
+      if app.id == pref and app.preferred then listed = true end
+      if role.id == "browser" then browser_ids[#browser_ids + 1] = app.id end
+    end
+    H.ok(listed, role.id .. " preferred id is marked in its app list")
+  end
+  -- The Firefox forks are detectable browser candidates (the gap we closed).
+  for _, id in ipairs({
+    "librewolf.desktop", "io.gitlab.librewolf-community.desktop",
+    "waterfox.desktop", "net.waterfox.waterfox.desktop",
+    "floorp.desktop", "one.ablaze.floorp.desktop",
+    "zen.desktop", "app.zen_browser.zen.desktop",
+    "mullvadbrowser.desktop", "net.mullvad.MullvadBrowser.desktop",
+  }) do
+    H.ok(has(browser_ids, id), "browser list includes " .. id)
+    local kind = Firefox.browser_kind(id)
+    H.ok(kind and kind.kind == "firefox", id .. " classifies as Firefox-family")
+  end
+  for _, id in ipairs({ "chromium.desktop", "brave-browser.desktop", "vivaldi-stable.desktop" }) do
+    local kind = Firefox.browser_kind(id)
+    H.ok(kind and kind.kind == "native", id .. " classifies as native (no bridge)")
+  end
+  -- recommended_apps.lua stays consistent: every installable app with a role
+  -- provides the desktop entry that preferred_apps marks as preferred.
+  local Recommended = require("signal.recommended_apps")
+  local function app_roles(app)
+    if app.roles and #app.roles > 0 then return app.roles end
+    return app.role and { app.role } or {}
+  end
+  for _, app in ipairs(Recommended.APPS) do
+    for _, role_id in ipairs(app_roles(app)) do
+      local pref = Preferred.preferred_id(role_id)
+      H.ok(pref ~= nil, app.id .. " role " .. role_id .. " has a preferred id")
+      local in_desktop = false
+      for _, id in ipairs(app.desktop_ids or {}) do if id == pref then in_desktop = true end end
+      local role_id_matches = app.role_desktop_ids and app.role_desktop_ids[role_id] == pref
+      H.ok(in_desktop or role_id_matches,
+        app.id .. " provides the preferred desktop id for " .. role_id)
+    end
+  end
+end
+
 tests["metapackage version advances past a higher installed version with an epoch"] = function()
   local Meta = require("signal.meta_package")
   H.eq(Meta.next_version("", { base = "0.1.0", timestamp = "100" }),

@@ -41,15 +41,19 @@ local PROFILE_ROOTS = {
   { family = "firefox", root = S.HOME .. "/.mozilla/iceweasel" },
   { family = "firefox", root = S.HOME .. "/.mozilla/icecat" },
   { family = "waterfox", root = S.HOME .. "/.mozilla/waterfox" },
+  { family = "waterfox", root = S.HOME .. "/.waterfox" },
   { family = "librewolf", root = S.HOME .. "/.librewolf" },
   { family = "zen", root = S.HOME .. "/.zen" },
   { family = "floorp", root = S.HOME .. "/.floorp" },
-  { family = "mullvad", root = S.HOME .. "/.mullvad/mullvadbrowser" },
+  { family = "mullvad", root = S.HOME .. "/.mullvadbrowser" },
+  { family = "mullvad", root = S.HOME .. "/.mullvad-browser" },
   { family = "firefox", root = S.HOME .. "/snap/firefox/common/.mozilla/firefox" },
   { family = "firefox", root = S.HOME .. "/.var/app/org.mozilla.firefox/.mozilla/firefox" },
   { family = "librewolf", root = S.HOME .. "/.var/app/io.gitlab.librewolf-community/.librewolf" },
   { family = "zen", root = S.HOME .. "/.var/app/app.zen_browser.zen/.zen" },
   { family = "floorp", root = S.HOME .. "/.var/app/one.ablaze.floorp/.floorp" },
+  { family = "waterfox", root = S.HOME .. "/.var/app/net.waterfox.waterfox/.waterfox" },
+  { family = "mullvad", root = S.HOME .. "/.var/app/net.mullvad.MullvadBrowser/.mullvadbrowser" },
 }
 
 local function profile_entries()
@@ -133,8 +137,10 @@ local function native_host_entries()
       U.exists(home .. "/.floorp") },
     { home .. "/.zen/native-messaging-hosts", "zen",
       U.exists(home .. "/.zen") },
-    { home .. "/.mullvad/native-messaging-hosts", "mullvad",
-      U.exists(home .. "/.mullvad") },
+    { home .. "/.mullvadbrowser/native-messaging-hosts", "mullvad",
+      U.exists(home .. "/.mullvadbrowser") },
+    { home .. "/.mullvad-browser/native-messaging-hosts", "mullvad",
+      U.exists(home .. "/.mullvad-browser") },
     { home .. "/snap/firefox/common/.mozilla/native-messaging-hosts", "firefox",
       U.exists(home .. "/snap/firefox") },
     { home .. "/.var/app/org.mozilla.firefox/.mozilla/native-messaging-hosts", "firefox",
@@ -145,6 +151,10 @@ local function native_host_entries()
       U.exists(home .. "/.var/app/app.zen_browser.zen") },
     { home .. "/.var/app/one.ablaze.floorp/.floorp/native-messaging-hosts", "floorp",
       U.exists(home .. "/.var/app/one.ablaze.floorp") },
+    { home .. "/.var/app/net.waterfox.waterfox/.waterfox/native-messaging-hosts", "waterfox",
+      U.exists(home .. "/.var/app/net.waterfox.waterfox") },
+    { home .. "/.var/app/net.mullvad.MullvadBrowser/.mullvadbrowser/native-messaging-hosts",
+      "mullvad", U.exists(home .. "/.var/app/net.mullvad.MullvadBrowser") },
   }
   local out, seen = {}, {}
   for _, item in ipairs(dirs) do

@@ -4,6 +4,7 @@
 -- Terminal (which has no XDG default key) lives in ~/.config/signal-de/apps.conf.
 local S = require("signal")
 local U = require("signal.util")
+local Preferred = require("signal.preferred_apps")
 
 local M = {}
 
@@ -28,27 +29,9 @@ local ROLES = {
   {
     id = "terminal", label = "Terminal",
     conf_key = "terminal",
-    preferred = {
-      -- Pinned Signal terminal first, then GNOME/GTK terminals, then common
-      -- Wayland/GTK/X11 options (the chosen terminal wraps Terminal=true apps).
-      "signal-de-alacritty.desktop",
-      "Alacritty.desktop",
-      "org.gnome.Console.desktop",
-      "org.gnome.Terminal.desktop",
-      "org.gnome.Ptyxis.desktop",
-      "kitty.desktop",
-      "foot.desktop",
-      "org.wezfurlong.wezterm.desktop",
-      "wezterm.desktop",
-      "terminator.desktop",
-      "org.kde.konsole.desktop",
-      "konsole.desktop",
-      "debian-xterm.desktop",
-    },
     match = function(e)
       return e.categories.TerminalEmulator == true
         and not TERMINAL_EXCLUDE[e.id]
-        and not e.id:match("^signal%-")
     end,
   },
   {
@@ -57,25 +40,6 @@ local ROLES = {
       "x-scheme-handler/http", "x-scheme-handler/https",
       "text/html", "application/xhtml+xml",
     },
-    preferred = {
-      "firefox-esr.desktop",
-      "firefox.desktop",
-      "iceweasel.desktop",
-      "icecat.desktop",
-      "org.gnome.Epiphany.desktop",
-      "epiphany.desktop",
-      "chromium.desktop",
-      "chromium-browser.desktop",
-      "google-chrome.desktop",
-      "google-chrome-stable.desktop",
-      "brave-browser.desktop",
-      "brave.desktop",
-      "vivaldi-stable.desktop",
-      "vivaldi.desktop",
-      "opera.desktop",
-      "microsoft-edge.desktop",
-      "microsoft-edge-stable.desktop",
-    },
     match = function(e)
       return e.categories.WebBrowser == true and not e.id:match("^signal%-")
     end,
@@ -83,17 +47,6 @@ local ROLES = {
   {
     id = "files", label = "Files",
     mimes = { "inode/directory" },
-    preferred = {
-      "org.gnome.Nautilus.desktop",
-      "nemo.desktop",
-      "caja.desktop",
-      "thunar.desktop",
-      "org.xfce.thunar.desktop",
-      "pcmanfm.desktop",
-      "pcmanfm-qt.desktop",
-      "dolphin.desktop",
-      "org.kde.dolphin.desktop",
-    },
     match = function(e)
       return e.categories.FileManager == true and not e.id:match("^signal%-")
     end,
@@ -101,16 +54,6 @@ local ROLES = {
   {
     id = "calculator", label = "Calculator",
     conf_key = "calculator",
-    preferred = {
-      "org.gnome.Calculator.desktop",
-      "gnome-calculator.desktop",
-      "org.kde.kcalc.desktop",
-      "kcalc.desktop",
-      "qalculate-gtk.desktop",
-      "galculator.desktop",
-      "mate-calc.desktop",
-      "speedcrunch.desktop",
-    },
     match = function(e)
       return e.categories.Calculator == true and not e.id:match("^signal%-")
     end,
@@ -118,27 +61,6 @@ local ROLES = {
   {
     id = "editor", label = "Text editor",
     mimes = { "text/plain" },
-    preferred = {
-      "org.gnome.TextEditor.desktop",
-      "org.xfce.mousepad.desktop",
-      "mousepad.desktop",
-      "org.gnome.gedit.desktop",
-      "gedit.desktop",
-      "pluma.desktop",
-      "geany.desktop",
-      "org.kde.kate.desktop",
-      "kate.desktop",
-      "code.desktop",
-      "code-oss.desktop",
-      "codium.desktop",
-      "dev.zed.Zed.desktop",
-      "io.github.pixdevsapps.Stet.desktop",
-      "proza.desktop",
-      "micro.desktop",
-      "nvim.desktop",
-      "vim.desktop",
-      "lvim.desktop",
-    },
     match = function(e)
       if e.id:match("^signal%-") then return false end
       if e.mimes["text/plain"] == true then return true end
@@ -150,14 +72,6 @@ local ROLES = {
   {
     id = "markdown", label = "Markdown editor",
     mimes = { "text/markdown", "text/x-markdown" },
-    preferred = {
-      "io.gitlab.ilshat_apps.manuscript.desktop",
-      "org.gnome.gitlab.somas.Apostrophe.desktop",
-      "marktext.desktop",
-      "io.github.marktext.marktext.desktop",
-      "md.obsidian.Obsidian.desktop",
-      "ghostwriter.desktop",
-    },
     match = function(e)
       if e.id:match("^signal%-") then return false end
       if e.mimes["text/markdown"] == true or e.mimes["text/x-markdown"] == true then
@@ -171,13 +85,6 @@ local ROLES = {
   {
     id = "mail", label = "Mail",
     mimes = { "x-scheme-handler/mailto", "message/rfc822" },
-    preferred = {
-      "com.flectar.mail.desktop",
-      "org.gnome.Geary.desktop",
-      "geary.desktop",
-      "thunderbird.desktop",
-      "thunderbird-esr.desktop",
-    },
     match = function(e)
       return (e.categories.EmailClient == true or e.categories.Email == true
         or e.mimes["x-scheme-handler/mailto"] == true)
@@ -187,16 +94,6 @@ local ROLES = {
   {
     id = "calendar", label = "Calendar",
     mimes = { "text/calendar" },
-    preferred = {
-      "com.flectar.mail.calendar.desktop",
-      "org.gnome.Calendar.desktop",
-      "gnome-calendar.desktop",
-      "org.gnome.Evolution.desktop",
-      "evolution.desktop",
-      "thunderbird.desktop",
-      "thunderbird-esr.desktop",
-      "org.kde.korganizer.desktop",
-    },
     match = function(e)
       return (e.categories.Calendar == true
         or e.mimes["text/calendar"] == true)
@@ -206,16 +103,6 @@ local ROLES = {
   {
     id = "contacts", label = "Contacts",
     mimes = { "text/vcard", "text/x-vcard" },
-    preferred = {
-      "com.flectar.mail.contacts.desktop",
-      "org.gnome.Contacts.desktop",
-      "gnome-contacts.desktop",
-      "org.kde.kaddressbook.desktop",
-      "org.gnome.Evolution.desktop",
-      "evolution.desktop",
-      "thunderbird.desktop",
-      "thunderbird-esr.desktop",
-    },
     match = function(e)
       return (e.categories.ContactManagement == true
         or e.categories.Contacts == true
@@ -227,21 +114,6 @@ local ROLES = {
   {
     id = "images", label = "Image viewer",
     mimes = { "image/png", "image/jpeg", "image/gif", "image/webp" },
-    preferred = {
-      "org.gnome.Loupe.desktop",
-      "org.gnome.eog.desktop",
-      "eog.desktop",
-      "org.gnome.gThumb.desktop",
-      "gthumb.desktop",
-      "org.gnome.Shotwell-Viewer.desktop",
-      "org.gnome.Shotwell.desktop",
-      "org.xfce.ristretto.desktop",
-      "ristretto.desktop",
-      "nomacs.desktop",
-      "qimgv.desktop",
-      "imv.desktop",
-      "feh.desktop",
-    },
     match = function(e)
       return e.categories.Viewer == true
         and (e.mimes["image/png"] == true or e.mimes["image/jpeg"] == true)
@@ -251,18 +123,6 @@ local ROLES = {
   {
     id = "music", label = "Music player",
     mimes = { "audio/mpeg", "audio/flac", "audio/ogg" },
-    preferred = {
-      "io.bassi.Amberol.desktop",
-      "io.github.celluloid_player.Celluloid.desktop",
-      "org.gnome.Rhythmbox3.desktop",
-      "org.gnome.Music.desktop",
-      "org.gnome.Lollypop.desktop",
-      "lollypop.desktop",
-      "audacious.desktop",
-      "vlc.desktop",
-      "org.kde.elisa.desktop",
-      "elisa.desktop",
-    },
     match = function(e)
       return e.categories.Player == true
         and (e.mimes["audio/mpeg"] == true or e.categories.Audio == true)
@@ -272,15 +132,6 @@ local ROLES = {
   {
     id = "video", label = "Video player",
     mimes = { "video/mp4", "video/x-matroska", "video/webm", "video/x-msvideo" },
-    preferred = {
-      "org.gnome.Showtime.desktop",
-      "io.github.celluloid_player.Celluloid.desktop",
-      "org.gnome.Totem.desktop",
-      "vlc.desktop",
-      "mpv.desktop",
-      "org.kde.haruna.desktop",
-      "haruna.desktop",
-    },
     match = function(e)
       return e.categories.Player == true
         and (e.mimes["video/mp4"] == true or e.mimes["video/x-matroska"] == true)
@@ -318,8 +169,8 @@ end
 -- is configured (first installed candidate in the role's preferred order).
 function M.preferred_id(role_id)
   local def = ROLE_BY_ID[role_id]
-  if not def or not def.preferred then return nil end
-  for _, id in ipairs(def.preferred) do
+  if not def then return nil end
+  for _, id in ipairs(Preferred.ids(role_id)) do
     if M.find(id) then return id end
   end
   return nil
@@ -527,7 +378,7 @@ end
 
 local function candidate_sort(list, def)
   local rank = {}
-  for i, id in ipairs(def.preferred or {}) do rank[id] = i end
+  for i, id in ipairs(Preferred.ids(def.id)) do rank[id] = i end
   table.sort(list, function(a, b)
     local ra, rb = rank[a.id], rank[b.id]
     if ra and rb then return ra < rb end
@@ -689,7 +540,7 @@ local function query_mime_default(mime)
 end
 
 local function fallback_id(role_id, def)
-  for _, pref in ipairs(def.preferred or {}) do
+  for _, pref in ipairs(Preferred.ids(role_id)) do
     if M.find(pref) then return pref end
   end
   local cands = M.candidates(role_id)

@@ -3,6 +3,7 @@
 -- cargo so Update Signal can rebuild them from upstream.
 local S = require("signal")
 local U = require("signal.util")
+local Preferred = require("signal.preferred_apps")
 
 local M = {}
 
@@ -167,6 +168,16 @@ for _, app in ipairs(M.APPS) do M.BY_ID[app.id] = app end
 local function app_roles(app)
   if app.roles and #app.roles > 0 then return app.roles end
   return app.role and { app.role } or {}
+end
+
+-- Decide whether install should preserve the user's explicit default for a role
+-- instead of re-asserting the recommended app. Pure so it can be tested: keep
+-- only when there is an explicit default, it differs from the recommended app,
+-- and it is still installed. Otherwise install (re)sets the recommended app.
+function M.keep_user_choice(explicit_default, recommended_id, explicit_installed)
+  return explicit_default ~= nil
+    and explicit_default ~= recommended_id
+    and explicit_installed == true
 end
 
 M.SELECTION_FILE = S.USER_CONFIG .. "/recommended-apps.json"
@@ -436,6 +447,10 @@ end
 local function desktop_for(app, role_id)
   local Apps = require("signal.apps")
   role_id = role_id or app.role or app_roles(app)[1]
+  -- The preferred_apps flag is the source of truth for which desktop entry is
+  -- recommended for a role; prefer it before the app's own list/aliases.
+  local preferred_id = role_id and Preferred.preferred_id(role_id) or nil
+  if preferred_id and Apps.find(preferred_id) then return preferred_id end
   if role_id and app.role_desktop_ids and app.role_desktop_ids[role_id] then
     local id = app.role_desktop_ids[role_id]
     if Apps.find(id) then return id end
@@ -814,13 +829,22 @@ function M.install_selected(log, opts)
       for _, role_id in ipairs(app_roles(app)) do
         local id = desktop_for(app, role_id)
         if id then
-          local ok, err = Apps.set(role_id, id)
-          if ok then
-            log(string.format("  ✓ %s set as default for %s", app.name,
-              Apps.role(role_id).label:lower()))
+          -- Preserve an explicit, still-installed user choice for this role
+          -- instead of re-asserting the recommended app on every install/update.
+          local explicit = Apps.default_id(role_id)
+          if M.keep_user_choice(explicit, id, Apps.find(explicit) ~= nil) then
+            local e = Apps.find(explicit)
+            log(string.format("  ✓ kept %s as the %s default (user choice)",
+              e and e.name or explicit, Apps.role(role_id).label:lower()))
           else
-            log(string.format("  ! could not set %s as default for %s: %s", app.name,
-              Apps.role(role_id).label:lower(), tostring(err)))
+            local ok, err = Apps.set(role_id, id)
+            if ok then
+              log(string.format("  ✓ %s set as default for %s", app.name,
+                Apps.role(role_id).label:lower()))
+            else
+              log(string.format("  ! could not set %s as default for %s: %s", app.name,
+                Apps.role(role_id).label:lower(), tostring(err)))
+            end
           end
         else
           log(string.format("  ! desktop entry not found for %s (%s)", app.name,
