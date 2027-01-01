@@ -2579,7 +2579,7 @@ local function build_arrangement(box)
       Display.set_primary(it.out)
       primary_key = it.out.key
       apply({ setting = "display:" .. it.out.key .. ":primary",
-        skip_wallpaper = true, skip_mako = true, skip_waybar_fade = true, rebuild = true })
+        skip_wallpaper = true, skip_waybar_fade = true, rebuild = true })
       set_status("Primary: " .. it.name)
       area:queue_draw()
       return true

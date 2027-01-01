@@ -592,9 +592,11 @@ function M.mapping(t, lock_palette)
     local pw = primary and Display.logical_size(primary) or nil
     m.mako_width = tostring(UI.dropdown_width(font_size_num, pw or 1920))
     m.mako_output = primary and primary.name and primary.name ~= "" and primary.name or ""
-    -- Mako adds `margin` on top of `outer-margin`, so outer-margin stays 0 and
-    -- margin supplies the bottom/right gap for the bottom-right anchor.
-    m.mako_outer_margin = "0"
+    -- Mako's outer-margin is the gap between the notification list and the
+    -- screen edge; margin adds to it for the first/last notification. Set the
+    -- outer-margin so the bottom-right corner keeps a visible gap from the
+    -- screen edge.
+    m.mako_outer_margin = tostring(tonumber(t.spacing) or 10)
   end
   local LoginBg = require("signal.login_bg")
   local lock_theme = lock_palette or t

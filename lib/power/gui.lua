@@ -34,16 +34,6 @@ function M.run()
   UIKit.init_app("signal-de-power", "Power")
 
   local t = T.load()
-  -- Backdrop surface: compositor-blurred desktop (see the layer-rule for
-  -- signal-de-power-backdrop) plus a dark scrim, like the wallpaper selector.
-  local backdrop_surface = UIKit.create_surface({
-    title = "Power backdrop",
-    namespace = "signal-de-power-backdrop",
-    keyboard = false,
-    can_focus = false,
-    events = {},
-  })
-  local backdrop_area = backdrop_surface.area
   local surface = UIKit.create_surface({
     title = "Power",
     namespace = "signal-de-power",
@@ -80,6 +70,59 @@ function M.run()
     Gtk.main_quit()
   end
   UI.on_close(finish)
+
+  -- Backdrop surfaces: compositor-blurred desktop (see the layer-rule for
+  -- signal-de-power-backdrop) plus an appearance-matched scrim, one per monitor
+  -- so the mask covers every screen and clicking anywhere off the menu closes
+  -- it. The scrim matches the shortcut helper and wallpaper selector: white in
+  -- light themes, black in dark themes, at the shared 75% opacity.
+  local scrim_light = UIKit.luminance(t.bg or "#000000") > 0.5
+  local scrim_value = scrim_light and 1.0 or 0.0
+  local backdrops = {}
+  do
+    local function make_backdrop(monitor)
+      local s = UIKit.create_surface({
+        title = "Power backdrop",
+        namespace = "signal-de-power-backdrop",
+        keyboard = false,
+        can_focus = false,
+        events = { "BUTTON_PRESS" },
+        monitor = monitor,
+      })
+      s.area.on_draw = function(_, cr)
+        local alloc = s.area:get_allocation()
+        local W, H = alloc.width, alloc.height
+        if W <= 0 or H <= 0 then return true end
+        cr:save()
+        cr:set_operator(cairo.Operator.CLEAR)
+        cr:paint()
+        cr:restore()
+        cr:set_operator(cairo.Operator.OVER)
+        cr:set_source_rgba(scrim_value, scrim_value, scrim_value, 0.75)
+        cr:rectangle(0, 0, W, H)
+        cr:fill()
+        return true
+      end
+      s.area.on_button_press_event = function()
+        finish()
+        return true
+      end
+      return s
+    end
+    local display = Gdk.Display.get_default()
+    local n = 0
+    if display then
+      local ok, count = pcall(function() return display:get_n_monitors() end)
+      if ok and type(count) == "number" then n = count end
+    end
+    if n > 0 then
+      for i = 0, n - 1 do
+        backdrops[#backdrops + 1] = make_backdrop(display:get_monitor(i))
+      end
+    else
+      backdrops[#backdrops + 1] = make_backdrop(nil)
+    end
+  end
 
   local function activate(action)
     if not action or closing then return end
@@ -208,22 +251,6 @@ function M.run()
 
   area.on_draw = draw
 
-  -- Dark scrim over the compositor-blurred desktop, drawn on the backdrop surface.
-  backdrop_area.on_draw = function(_, cr)
-    local alloc = backdrop_area:get_allocation()
-    local W, H = alloc.width, alloc.height
-    if W <= 0 or H <= 0 then return true end
-    cr:save()
-    cr:set_operator(cairo.Operator.CLEAR)
-    cr:paint()
-    cr:restore()
-    cr:set_operator(cairo.Operator.OVER)
-    cr:set_source_rgba(0, 0, 0, 0.75)
-    cr:rectangle(0, 0, W, H)
-    cr:fill()
-    return true
-  end
-
   local function hit_at(x, y)
     for _, h in ipairs(state.hits) do
       if UIKit.point_in(h, x, y) then return h end
@@ -287,14 +314,16 @@ function M.run()
   area.on_key_press_event = function(_, event) return handle_key(event) end
   win.on_key_press_event = function(_, event) return handle_key(event) end
 
-  UIKit.present(backdrop_surface, {
-    realize = false,
-    focus = false,
-    is_closing = function() return closing end,
-    on_idle = function()
-      backdrop_area:queue_draw()
-    end,
-  })
+  for _, backdrop in ipairs(backdrops) do
+    UIKit.present(backdrop, {
+      realize = false,
+      focus = false,
+      is_closing = function() return closing end,
+      on_idle = function()
+        backdrop.area:queue_draw()
+      end,
+    })
+  end
   UIKit.present(surface, {
     realize = false,
     is_closing = function() return closing end,
@@ -310,9 +339,11 @@ function M.run()
     win:destroy()
     win = nil
   end
-  if backdrop_surface.win then
-    backdrop_surface.win:hide()
-    backdrop_surface.win:destroy()
+  for _, backdrop in ipairs(backdrops) do
+    if backdrop.win then
+      backdrop.win:hide()
+      backdrop.win:destroy()
+    end
   end
 end
 

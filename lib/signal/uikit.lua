@@ -26,6 +26,12 @@ function M.hex_rgb(hex)
          tonumber(hex:sub(6, 7), 16) / 255
 end
 
+-- WCAG relative luminance of a "#rrggbb" colour (0..1); > 0.5 is "light".
+function M.luminance(hex)
+  local r, g, b = M.hex_rgb(hex)
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+end
+
 function M.set_color(cr, hex, alpha)
   local r, g, b = M.hex_rgb(hex)
   cr:set_source_rgba(r, g, b, alpha or 1)
@@ -237,6 +243,9 @@ function M.create_surface(opts)
   GtkLayerShell.set_namespace(win, opts.namespace or "signal-ui")
   local layer = GtkLayerShell.Layer[opts.layer or "OVERLAY"] or GtkLayerShell.Layer.OVERLAY
   GtkLayerShell.set_layer(win, layer)
+  if opts.monitor then
+    pcall(function() GtkLayerShell.set_monitor(win, opts.monitor) end)
+  end
   for _, edge in ipairs({
     GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT,
     GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM,

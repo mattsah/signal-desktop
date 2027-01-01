@@ -2719,6 +2719,13 @@ tests["lock fade holds black until the lock surface draws"] = function()
     "manual lock fade holds black instead of auto-revealing")
 end
 
+tests["power menu masks every monitor and closes on any backdrop click"] = function()
+  local gui = assert(U.read(S.ROOT .. "/lib/power/gui.lua"))
+  H.contains(gui, "get_n_monitors", "power backdrop enumerates monitors")
+  H.contains(gui, "on_button_press_event = function()",
+    "power backdrop closes on a click outside the menu")
+end
+
 tests["lock passes the fractional scale so gtklock matches the greeter geometry"] = function()
   local lock = assert(U.read(S.ROOT .. "/lib/signal/lock.lua"))
   H.contains(lock, "SIGNAL_GTKLOCK_SCALE",
