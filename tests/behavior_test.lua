@@ -1749,6 +1749,8 @@ tests["Notifications settings page exposes calendar, battery and disk controls"]
   H.contains(session_text, "systemctl --user set-environment SIGNAL_DE_NIRI_SESSION=1",
     "niri-session sets the session marker for niri autostart")
   H.contains(session_text, "niri-sde", "niri-session is rewritten for niri-sde")
+  H.contains(session_text, 'systemctl --user import-environment >> "$HOME/.cache/signal-de/logs/niri-session.log" 2>&1',
+    "niri-session captures import-environment output in the session log")
   H.contains(Build.niri_resource_text("niri-session", session_text),
     "systemctl --user set-environment SIGNAL_DE_NIRI_SESSION=1",
     "session marker transform is idempotent")

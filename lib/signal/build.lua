@@ -691,6 +691,13 @@ function M.niri_resource_text(name, text)
       end
     end
   end
+  if name == "niri-session" then
+    -- Suppress systemctl's deprecation warning ("Calling import-environment
+    -- without a list of variable names is deprecated") from the VT, but keep
+    -- the output (and any real error) in the session log for later inspection.
+    text = text:gsub("systemctl %-%-user import%-environment\n",
+                     'mkdir -p "$HOME/.cache/signal-de/logs" && systemctl --user import-environment >> "$HOME/.cache/signal-de/logs/niri-session.log" 2>&1\n')
+  end
   return text
 end
 
