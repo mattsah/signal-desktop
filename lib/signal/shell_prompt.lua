@@ -2,6 +2,7 @@
 local S = require("signal")
 local U = require("signal.util")
 local Features = require("signal.features")
+local Auto = require("signal.autotheme")
 
 local M = {}
 
@@ -237,13 +238,86 @@ function M.render_config(t, style_id)
   return U.render(template, vars)
 end
 
+-- Map semantic prompt roles to the terminal's ANSI palette (0-15) instead of
+-- emitting truecolor hex codes. ANSI-indexed cells are recolored by terminals
+-- such as Alacritty when their configured palette changes, so already-drawn
+-- prompts follow live theme updates too.
+local ANSI_NAMES = {
+  [0] = "black", [1] = "red", [2] = "green", [3] = "yellow",
+  [4] = "blue", [5] = "purple", [6] = "cyan", [7] = "white",
+  [8] = "bright-black", [9] = "bright-red", [10] = "bright-green",
+  [11] = "bright-yellow", [12] = "bright-blue", [13] = "bright-purple",
+  [14] = "bright-cyan", [15] = "bright-white",
+}
+local CHROMATIC_ANSI = { 1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14 }
+local NEUTRAL_ANSI = { 0, 7, 8, 15 }
+
+local function valid_hex(value)
+  return type(value) == "string" and value:match("^#%x%x%x%x%x%x$") ~= nil
+end
+
+local function ansi_distance(a, b)
+  local ar, ag, ab = Auto.hex_to_rgb(a)
+  local br, bg, bb = Auto.hex_to_rgb(b)
+  return (ar - br) ^ 2 + (ag - bg) ^ 2 + (ab - bb) ^ 2
+end
+
+local function pick_ansi(t, candidates, target, bg, exclude)
+  local function pick(skip)
+    local best_name, best_hex, best_idx, best_d
+    for _, idx in ipairs(candidates) do
+      if idx ~= skip then
+        local hex = t["ansi" .. idx]
+        if valid_hex(hex) and Auto.contrast(hex, bg) >= 4.5 then
+          local d = ansi_distance(target, hex)
+          if not best_d or d < best_d then
+            best_name, best_hex, best_idx, best_d =
+              ANSI_NAMES[idx], hex, idx, d
+          end
+        end
+      end
+    end
+    return best_name, best_hex, best_idx
+  end
+  local name, hex, idx = pick(exclude)
+  if name then return name, hex, idx end
+  if exclude then return pick(nil) end
+  return nil
+end
+
+function M.starship_colors(t)
+  t = t or {}
+  local bg = valid_hex(t.bg) and t.bg or "#141210"
+  local accent_target = valid_hex(t.accent) and t.accent or "#e08a5b"
+  local urgent_target = valid_hex(t.urgent) and t.urgent or "#d9534f"
+  local muted_target = valid_hex(t.muted) and t.muted or "#9a9086"
+  local accent_name, accent_hex, accent_idx =
+    pick_ansi(t, CHROMATIC_ANSI, accent_target, bg, nil)
+  local urgent_name, urgent_hex = pick_ansi(t, CHROMATIC_ANSI, urgent_target, bg, accent_idx)
+  local muted_name, muted_hex = pick_ansi(t, NEUTRAL_ANSI, muted_target, bg, nil)
+  local fg_target = valid_hex(t.accent_fg) and t.accent_fg or t.bg or "#141210"
+  local accent_fg_name, accent_fg_hex =
+    pick_ansi(t, NEUTRAL_ANSI, fg_target, accent_hex or accent_target, nil)
+  return {
+    accent = accent_name or "purple",
+    accent_hex = accent_hex or accent_target,
+    accent_fg = accent_fg_name or "bright-white",
+    accent_fg_hex = accent_fg_hex or fg_target,
+    urgent = urgent_name or "red",
+    urgent_hex = urgent_hex or urgent_target,
+    muted = muted_name or "bright-black",
+    muted_hex = muted_hex or muted_target,
+  }
+end
+
 -- Starship mapping values for the active theme and prompt style.
 function M.starship_vars(t)
   local style = M.style(t.prompt_style or M.DEFAULT_STYLE)
-  local accent = t.accent or "#e08a5b"
-  local accent_fg = t.accent_fg or t.bg or "#141210"
-  local urgent = t.urgent or "#d9534f"
-  local muted = t.muted or "#9a9086"
+  local colors = M.starship_colors(t)
+  local accent = colors.accent
+  local accent_fg = colors.accent_fg
+  local urgent = colors.urgent
+  local muted = colors.muted
   local vars = {
     starship_style = style.id,
     starship_prompt_symbol = "❯",
@@ -296,10 +370,11 @@ end
 -- palette color keys (and an optional background color key).
 function M.preview(id, t)
   local style = M.style(id)
-  local accent = t.accent or "#e08a5b"
-  local accent_fg = t.accent_fg or t.bg or "#141210"
-  local urgent = t.urgent or "#d9534f"
-  local muted = t.muted or "#9a9086"
+  local colors = M.starship_colors(t)
+  local accent = colors.accent_hex
+  local accent_fg = colors.accent_fg_hex
+  local urgent = colors.urgent_hex
+  local muted = colors.muted_hex
   if style.id == "custom" then
     return { { { text = "Using your own Starship config", fg = muted } } }
   end

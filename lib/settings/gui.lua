@@ -37,6 +37,7 @@ local Sudo = require("signal.sudo")
 local ShellPrompt = require("signal.shell_prompt")
 local SettingsPending = require("signal.settings_pending")
 local SettingsChanges = require("signal.settings_changes")
+local Components = require("settings.components")
 
 local M = {}
 
@@ -55,6 +56,8 @@ local state = {
   scroll_window = nil,
   status_label = nil,
   theme = nil,
+  applied_theme = nil,
+  preview_theme = nil,
   raw = nil,
   stepper_widgets = {},
   wp_deck = nil,
@@ -101,18 +104,31 @@ local state = {
 
 local SIDEBAR = {
   { id = "about", label = "About" },
-  { id = "appearance", label = "Theme" },
-  { id = "windows", label = "Windows" },
-  { id = "display", label = "Display" },
-  { id = "notifications", label = "Notifications" },
-  { id = "applications", label = "Applications" },
+  { id = "accounts", label = "Account" },
   { id = "datetime", label = "Date & time" },
+  { id = "appearance", label = "Appearance" },
+  { id = "behavior", label = "Behavior" },
+  { id = "display", label = "Display" },
   { id = "network", label = "Network" },
   { id = "bluetooth", label = "Bluetooth" },
-  { id = "power", label = "Power" },
-  { id = "lockscreen", label = "Lockscreen" },
-  { id = "accounts", label = "Account" },
+  { id = "applications", label = "Applications" },
+  { id = "notifications", label = "Notifications" },
 }
+
+-- Removed pages map to the pages that now own their settings, so existing
+-- command-line requests and saved last-page state never strand users.
+local PAGE_ALIASES = {
+  account = "accounts",
+  theme = "appearance",
+  windows = "appearance",
+  lockscreen = "appearance",
+  screenlocks = "appearance",
+  power = "behavior",
+}
+
+local function normalize_page(page)
+  return PAGE_ALIASES[page] or page
+end
 
 -- Layout metrics derived directly from the three Layout settings.
 local function metrics()
@@ -182,9 +198,7 @@ local function launch_wallpapers()
 end
 
 local function sidebar_index_for(page)
-  if page == "theme" then page = "appearance" end
-  if page == "account" then page = "accounts" end
-  if page == "screenlocks" then page = "lockscreen" end
+  page = normalize_page(page)
   for i, item in ipairs(SIDEBAR) do
     if item.id == page then return i end
   end
@@ -215,7 +229,7 @@ headerbar button.titlebutton.close:hover { background-color: {{border}}; color: 
 .sig-side-version { color: {{muted}}; }
 .sig-card { background-color: {{surface}}; border: none; border-radius: {{corner_radius}}px; }
 .sig-section { color: {{accent}}; font-weight: 600; }
-.sig-subsection { color: {{fg}}; font-weight: 600; }
+.sig-subsection, .sig-subsubsection { color: {{fg}}; font-weight: 600; }
 .sig-label { color: {{muted}}; }
 .sig-value { color: {{fg}}; }
 .sig-help { color: {{muted}}; }
@@ -301,9 +315,11 @@ local function css_for(t)
   end))
 end
 
+-- The Settings window itself keeps the last applied/committed theme until Apply
+-- Now (or close), even while controls rebuild against pending raw values.
 local function update_css()
   local ok, err = pcall(function()
-    local css = css_for(state.theme)
+    local css = css_for(state.applied_theme or state.theme)
     state.provider:load_from_data(css, #css)
   end)
   if not ok then io.stderr:write("signal-de-settings: CSS error: " .. tostring(err) .. "\n") end
@@ -386,6 +402,8 @@ local function apply_now(opts)
       state.touched_settings = {}
       if not state.window then return end
       state.theme = opts.theme_override or T.load()
+      state.applied_theme = state.theme
+      state.preview_theme = state.theme
       state.raw = T.load_raw()
       state.original_raw = state.raw
       state.original_conf_text = U.read(T.conf_path())
@@ -409,14 +427,19 @@ end
 -- the desktop. Deferred desktop refreshes happen once when the window closes.
 local function refresh_settings_ui(opts)
   if not state.window then return end
+  if opts.theme_override then
+    state.theme = opts.theme_override
+    state.applied_theme = opts.theme_override
+    state.preview_theme = opts.theme_override
+  end
   if opts.rebuild then
-    state.theme = opts.theme_override or T.load()
+    state.preview_theme = opts.theme_override or T.load({ preview = true })
     state.raw = T.load_raw()
     update_css()
     rebuild_all()
     if opts.after then pcall(opts.after) end
   elseif opts.theme_override or opts.after then
-    state.theme = opts.theme_override or T.load()
+    state.preview_theme = opts.theme_override or T.load({ preview = true })
     state.raw = T.load_raw()
     update_css()
     if opts.after then pcall(opts.after) end
@@ -455,7 +478,10 @@ update_footer = function()
   end
   local resettable = has_resettable_changes()
   if state.apply_button then
-    state.apply_button:set_opacity(count > 0 and 1 or 0)
+    -- show_all() ignores plain set_visible(false); no_show_all keeps Apply Now
+    -- out of the initial footer layout until deferred changes exist.
+    state.apply_button:set_no_show_all(count == 0)
+    state.apply_button:set_visible(count > 0)
     state.apply_button:set_sensitive(count > 0)
   end
   if state.reset_button then
@@ -744,6 +770,8 @@ local function reset_pending()
   pcall(function() ShellPrompt.take_force_render() end)
   state.raw = T.load_raw()
   state.theme = T.load()
+  state.applied_theme = state.theme
+  state.preview_theme = state.theme
   update_footer()
   update_css()
   rebuild_all()
@@ -790,16 +818,7 @@ local function forward_scroll(widget)
 end
 
 local function make_swatch(hex, w, h)
-  w, h = w or 18, h or 14
-  local r, g, b = Auto.hex_to_rgb(hex)
-  local area = Gtk.DrawingArea({ width_request = w, height_request = h })
-  area.on_draw = function(_, cr)
-    cr:set_source_rgb(r, g, b)
-    cr:rectangle(0, 0, w, h)
-    cr:fill()
-    return true
-  end
-  return area
+  return Components.swatch(hex, w, h)
 end
 
 local function label(text, class)
@@ -810,109 +829,39 @@ local function label(text, class)
 end
 
 local function card(box, title)
-  local m = metrics()
-  local c = Gtk.Box({ orientation = Gtk.Orientation.VERTICAL, spacing = m.spacing })
-  c:get_style_context():add_class("sig-card")
-  c:set_hexpand(true)
-  local h = label(title, "sig-section")
-  h:set_margin_start(m.window_pad); h:set_margin_end(m.window_pad); h:set_margin_top(m.window_pad)
-  c:pack_start(h, false, false, 0)
-  local body = Gtk.Box({ orientation = Gtk.Orientation.VERTICAL, spacing = m.spacing })
-  body:set_margin_start(m.window_pad); body:set_margin_end(m.window_pad); body:set_margin_bottom(m.window_pad)
-  c:pack_start(body, false, false, 0)
-  box:pack_start(c, false, false, 0)
-  return body
+  return Components.card(box, title)
 end
 
 local function row(label_text, widget)
-  local m = metrics()
-  local box = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.spacing })
-  local l = label(label_text, "sig-label")
-  l:set_size_request(156, -1)
-  box:pack_start(l, false, false, 0)
-  if widget then
-    if widget.set_hexpand then widget:set_hexpand(true) end
-    box:pack_start(widget, true, true, 0)
-  end
-  return box
+  return Components.row(label_text, widget)
 end
 
 local function info_row(label_text, value, class)
-  local m = metrics()
-  local box = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.spacing })
-  local l = label(label_text, "sig-label")
-  l:set_size_request(156, -1)
-  box:pack_start(l, false, false, 0)
-  local v = label(tostring(value), class or "sig-value")
-  v:set_line_wrap(true)
-  v:set_hexpand(true)
-  box:pack_start(v, true, true, 0)
-  return box
+  return Components.info_row(label_text, value, class)
 end
 
 -- A card subsection: extra space separates it from the previous block while
 -- its heading sits tightly with its own contents. Returns the body container.
-local function subsection(parent, title)
-  local m = metrics()
-  local heading_gap = math.max(2, math.floor(m.spacing / 2 + 0.5))
-  local section_gap = math.max(m.spacing, heading_gap + 2)
-  local wrap = Gtk.Box({ orientation = Gtk.Orientation.VERTICAL, spacing = 0 })
-  wrap:set_margin_top(section_gap)
-  local heading = label(title, "sig-subsection")
-  heading:set_margin_bottom(heading_gap)
-  wrap:pack_start(heading, false, false, 0)
-  local body = Gtk.Box({ orientation = Gtk.Orientation.VERTICAL, spacing = m.spacing })
-  wrap:pack_start(body, false, false, 0)
-  if parent then parent:pack_start(wrap, false, false, 0) end
-  return body
+local function subsection(parent, title, opts)
+  return Components.subsection(parent, title, opts)
+end
+
+local function subsubsection(parent, title, opts)
+  return Components.subsubsection(parent, title, opts)
 end
 
 local function styled_button(text, classes, on_click, opts)
-  opts = opts or {}
-  local btn = Gtk.Button({ label = text })
-  btn:set_halign(opts.halign or Gtk.Align.START)
-  btn:set_valign(opts.valign or Gtk.Align.START)
-  for _, cls in ipairs(classes or { "sig-action" }) do
-    btn:get_style_context():add_class(cls)
-  end
-  forward_scroll(btn)
-  btn.on_clicked = function()
-    if state.refreshing then return end
-    if on_click then on_click() end
-  end
-  return btn
+  return Components.button(text, classes, on_click, opts)
 end
 
 -- Standard horizontal action row: left aligned, consistent spacing, and an
 -- extra top gap when the buttons occupy their own line beneath fields/content.
 local function button_row(opts)
-  opts = opts or {}
-  local m = metrics()
-  local box = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.spacing })
-  box:set_halign(Gtk.Align.START)
-  if opts.own_line then box:set_margin_top(m.spacing) end
-  return box
+  return Components.button_row(opts)
 end
 
-local function pill_group(options, current, on_change)
-  local box = button_row()
-  local buttons = {}
-  for _, opt in ipairs(options) do
-    local btn = Gtk.ToggleButton({ label = opt.label })
-    btn:get_style_context():add_class("sig-pill")
-    btn.on_toggled = function(b)
-      if state.refreshing then return end
-      if not b:get_active() then return end
-      for _, item in ipairs(buttons) do
-        if item.btn ~= b then item.btn:set_active(false) end
-      end
-      defer(function() on_change(opt.value) end)
-    end
-    box:pack_start(btn, false, false, 0)
-    buttons[#buttons + 1] = { btn = btn, value = opt.value }
-  end
-  for _, item in ipairs(buttons) do item.btn:set_active(item.value == current) end
-  return box
+local function pill_group(options, current, on_change, opts)
+  return Components.option_group(options, current, on_change, opts)
 end
 
 local function basename(path)
@@ -972,115 +921,7 @@ local function searchable_match(query, hay)
 end
 
 local function searchable_picker(current_label, options, on_select, opts)
-  opts = opts or {}
-  local button = Gtk.Button()
-  button:get_style_context():add_class("sig-picker")
-  button:set_halign(Gtk.Align.START)
-  local m = metrics()
-  local font_px = (tonumber(state.theme and state.theme.font_size) or 12) * 96 / 72
-  local row_h = math.floor(font_px + 2 * m.button_pad_v + 2 + 0.5)
-  local picker_h = opts.height or
-    math.floor(row_h * 8 + m.spacing * 7 + 2 * m.window_pad)
-  local max_label_w = measure_text(current_label or "", false)
-  for _, opt in ipairs(options) do
-    local w = measure_text(opt.label or "", false)
-    if w > max_label_w then max_label_w = w end
-  end
-
-  local btn_label = Gtk.Label({ label = current_label or "" })
-  btn_label:set_xalign(0)
-  btn_label:set_size_request(math.ceil(max_label_w) + 2, -1)
-  btn_label:set_ellipsize(Pango.EllipsizeMode.END)
-  button:add(btn_label)
-
-  local popover = Gtk.Popover.new(button)
-  popover:set_modal(true)
-  popover:set_position(Gtk.PositionType.BOTTOM)
-  popover:get_style_context():add_class("sig-popover")
-
-  local box = Gtk.Box({ orientation = Gtk.Orientation.VERTICAL, spacing = m.spacing })
-  box:get_style_context():add_class("sig-picker-box")
-  local search = Gtk.Entry()
-  search:get_style_context():add_class("sig-picker-search")
-  search:set_placeholder_text(opts.placeholder or "Search…")
-  box:pack_start(search, false, false, 0)
-
-  local scrolled = Gtk.ScrolledWindow()
-  scrolled:set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-  pcall(function() scrolled:set_overlay_scrolling(false) end)
-  scrolled:set_min_content_height(picker_h)
-  scrolled:set_max_content_height(picker_h)
-  scrolled:get_style_context():add_class("sig-picker-list")
-  local list = Gtk.Box({ orientation = Gtk.Orientation.VERTICAL, spacing = m.spacing })
-  scrolled:add(list)
-  box:pack_start(scrolled, true, true, 0)
-  popover:add(box)
-
-  local filtered = {}
-  local function choose(opt)
-    popover:popdown()
-    btn_label:set_text(opt.label or "")
-    defer(function() on_select(opt.value) end)
-  end
-
-  local function rebuild_list(text)
-    for _, child in ipairs(list:get_children() or {}) do child:destroy() end
-    filtered = {}
-    for _, opt in ipairs(options) do
-      local hay = (opt.label or "") .. " " .. (opt.detail or "") .. " " .. (opt.search or "")
-      if searchable_match(text, hay) then filtered[#filtered + 1] = opt end
-    end
-    if #filtered == 0 then
-      local empty = label("No matches", "sig-help")
-      empty:set_margin_start(m.window_pad); empty:set_margin_end(m.window_pad)
-      empty:set_margin_top(m.spacing); empty:set_margin_bottom(m.spacing)
-      list:pack_start(empty, false, false, 0)
-    else
-      for _, opt in ipairs(filtered) do
-        local item = Gtk.Button()
-        item:get_style_context():add_class("sig-picker-item")
-        item:set_halign(Gtk.Align.FILL)
-        local row_box = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.spacing })
-        local name = label(opt.label or "", nil)
-        name:set_hexpand(true)
-        row_box:pack_start(name, true, true, 0)
-        if opt.detail and opt.detail ~= "" then
-          local detail = label(opt.detail, "sig-help")
-          row_box:pack_end(detail, false, false, 0)
-        end
-        item:add(row_box)
-        item.on_clicked = function() choose(opt) end
-        list:pack_start(item, false, false, 0)
-      end
-    end
-    list:show_all()
-  end
-
-  search.on_changed = function() rebuild_list(search:get_text()) end
-  search.on_key_press_event = function(_, event)
-    local k = event.keyval
-    if k == Gdk.KEY_Return or k == Gdk.KEY_KP_Enter then
-      if #filtered > 0 then choose(filtered[1]); return true end
-    elseif k == Gdk.KEY_Escape then
-      popover:popdown()
-      return true
-    end
-    return false
-  end
-  popover.on_show = function()
-    search:set_text("")
-    rebuild_list("")
-    box:show_all()
-    search:grab_focus()
-  end
-  button.on_clicked = function()
-    popover:popup()
-  end
-  -- Show the popover's contents, but never the popover itself until clicked.
-  box:show_all()
-  state.pickers = state.pickers or {}
-  state.pickers[#state.pickers + 1] = { button = button, popover = popover, search = search }
-  return button
+  return Components.searchable_picker(current_label, options, on_select, opts)
 end
 
 local function font_combo(current, mono, on_select)
@@ -1098,54 +939,7 @@ local function font_combo(current, mono, on_select)
 end
 
 local function stepper_row(label_text, key, lower, upper, step, opts)
-  opts = opts or {}
-  step = step or 1
-  local cur = tonumber(state.raw[key]) or lower
-  local unit = opts.unit or ""
-  local box = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = 0 })
-  box:get_style_context():add_class("sig-stepper")
-  box:set_halign(Gtk.Align.START)
-  local minus = Gtk.Button({ label = "−" })
-  local value = Gtk.Label({ label = tostring(cur) .. unit })
-  value:get_style_context():add_class("sig-step-value")
-  value:set_size_request(52, -1)
-  local plus = Gtk.Button({ label = "+" })
-  box:pack_start(minus, false, false, 0)
-  box:pack_start(value, false, false, 0)
-  box:pack_start(plus, false, false, 0)
-  forward_scroll(minus); forward_scroll(plus)
-
-  local function schedule_apply(nv)
-    local text = tostring(nv)
-    state.scale_seq = state.scale_seq + 1
-    local my = state.scale_seq
-    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, function()
-      if not state.window or my ~= state.scale_seq then return false end
-      change_setting(key, { [key] = text }, { rebuild = opts.rebuild == true })
-      local shown_unit = unit ~= "" and unit or (opts.status_unit or "")
-      set_status(label_text .. ": " .. text .. (shown_unit ~= "" and (" " .. shown_unit) or ""))
-      return false
-    end)
-  end
-
-  local function setv(nv)
-    if state.refreshing then return end
-    nv = math.max(lower, math.min(upper, math.floor(nv + 0.5)))
-    if nv == cur then return end
-    cur = nv
-    value:set_text(tostring(cur) .. unit)
-    schedule_apply(cur)
-  end
-
-  minus.on_clicked = function() setv(cur - step) end
-  plus.on_clicked = function() setv(cur + step) end
-
-  state.stepper_widgets = state.stepper_widgets or {}
-  state.stepper_widgets[#state.stepper_widgets + 1] = {
-    get = function() return cur end,
-    step = function(dir) setv(cur + step * (dir or 1)) end,
-  }
-  return row(label_text, box)
+  return Components.stepper(label_text, key, lower, upper, step, opts)
 end
 
 local function color_button(hex, title, on_color)
@@ -1473,74 +1267,11 @@ local function wallpaper_preview_row(path, mode, button_label, on_click, enabled
 end
 
 local function make_toggle_switch(active, on_change)
-  local theme = state.theme
-  local spacing = tonumber(theme.spacing) or 10
-  local font_px = (tonumber(theme.font_size) or 12) * 96 / 72
-  local sw_h = math.max(18, math.floor(font_px * 1.55 + 0.5))
-  local sw_w = math.max(34, math.floor(sw_h * 1.85))
-  local on = active == true
-  local hover = false
-  local area = Gtk.DrawingArea({ width_request = sw_w, height_request = sw_h })
-  area:get_style_context():add_class("sig-toggle")
-  area:set_halign(Gtk.Align.START)
-  area:set_valign(Gtk.Align.CENTER)
-  area:set_can_focus(true)
-  pcall(function() area:add_events(Gdk.EventMask.BUTTON_PRESS_MASK) end)
-  pcall(function() area:add_events(Gdk.EventMask.POINTER_MOTION_MASK) end)
-  pcall(function() area:add_events(Gdk.EventMask.LEAVE_NOTIFY_MASK) end)
-  pcall(function() area:add_events(Gdk.EventMask.KEY_PRESS_MASK) end)
-  area.on_draw = function(_, cr)
-    local t = state.theme
-    local w = area:get_allocated_width()
-    local h = area:get_allocated_height()
-    local r, g, b = Auto.hex_to_rgb(((on or hover) and t.accent) or t.surface_alt)
-    cr:new_path()
-    rounded_rect(cr, 0, 0, w, h, h / 2)
-    cr:set_source_rgb(r, g, b)
-    cr:fill_preserve()
-    cr:set_line_width(1)
-    local br, bg, bb = Auto.hex_to_rgb((on or hover) and t.accent or t.border)
-    cr:set_source_rgb(br, bg, bb)
-    cr:stroke()
-    local knob_r = math.max(3, h / 2 - math.max(2, math.floor(spacing / 5 + 0.5)))
-    local knob_x = on and (w - h / 2) or (h / 2)
-    local kr, kg, kb = Auto.hex_to_rgb(on and t.accent_fg or t.muted)
-    cr:new_path()
-    cr:arc(knob_x, h / 2, knob_r, 0, 2 * math.pi)
-    cr:set_source_rgb(kr, kg, kb)
-    cr:fill()
-    return true
-  end
-  local function set_on(next)
-    on = next
-    area:queue_draw()
-    defer(function() on_change(on) end)
-  end
-  area.on_button_press_event = function()
-    set_on(not on)
-    return true
-  end
-  area.on_key_press_event = function(_, event)
-    local k = event.keyval
-    if k == Gdk.KEY_space or k == Gdk.KEY_Return or k == Gdk.KEY_KP_Enter then
-      set_on(not on)
-      return true
-    end
-    return false
-  end
-  area.on_motion_notify_event = function()
-    if not hover then hover = true; area:queue_draw() end
-    return false
-  end
-  area.on_leave_notify_event = function()
-    if hover then hover = false; area:queue_draw() end
-    return false
-  end
-  return area
+  return Components.toggle_switch(active, on_change)
 end
 
 local function toggle_row(label_text, active, on_change)
-  return row(label_text, make_toggle_switch(active, on_change))
+  return Components.toggle_row(label_text, active, on_change)
 end
 
 local function format_integer(n)
@@ -1573,12 +1304,7 @@ local function format_fade_ms(ms)
 end
 
 local function setting_row(label_text, options, current_label, on_select, opts)
-  opts = opts or {}
-  local picker = searchable_picker(current_label, options, on_select, {
-    placeholder = opts.placeholder or "Search…",
-    height = opts.height or 190,
-  })
-  return row(label_text, picker)
+  return Components.setting_row(label_text, options, current_label, on_select, opts)
 end
 
 local function option_label(options, value)
@@ -1665,13 +1391,25 @@ local function build_wallpaper_deck(parent)
 
     local function make_card(card, card_idx, is_center)
       local w, h = is_center and 300 or 196, is_center and 184 or 122
-      local btn = Gtk.Button()
-      local sc = btn:get_style_context()
-      sc:add_class("wp-card")
-      if is_center then sc:add_class("wp-selected") end
-      if card.kind == "add" then sc:add_class("wp-add") end
-      btn:set_size_request(w, h)
-      btn:set_can_focus(false)
+      local btn = Components.selector_card({
+        selected = is_center,
+        add = card.kind == "add",
+        width = w, height = h,
+        tooltip = card.kind == "add"
+          and "Add a local wallpaper file" or card.path,
+        on_click = function()
+          defer(function()
+            if state.wp_deck ~= deck then return end
+            area:grab_focus()
+            if card.kind == "add" then
+              open_wallpaper_picker()
+            else
+              deck.index = card_idx
+              apply_wallpaper_path(card.path)
+            end
+          end)
+        end,
+      })
       local dm = metrics()
       local content = Gtk.Box({ orientation = Gtk.Orientation.VERTICAL, spacing = dm.spacing })
       content:set_margin_start(dm.window_pad); content:set_margin_end(dm.window_pad)
@@ -1705,20 +1443,6 @@ local function build_wallpaper_deck(parent)
         end
       end
       btn:add(content)
-      btn:set_tooltip_text(card.kind == "add" and "Add a local wallpaper file" or card.path)
-      btn.on_clicked = function()
-        defer(function()
-          if state.wp_deck ~= deck then return end
-          area:grab_focus()
-          if card.kind == "add" then
-            open_wallpaper_picker()
-          else
-            deck.index = card_idx
-            apply_wallpaper_path(card.path)
-          end
-        end)
-      end
-      forward_scroll(btn)
       return btn
     end
 
@@ -1851,45 +1575,157 @@ local function prompt_preview_grid(theme, current, on_select)
         style.id == current_id)
       return true
     end
-    local tile = Gtk.Button()
-    tile:set_relief(Gtk.ReliefStyle.NONE)
-    tile:get_style_context():add_class("sig-prompt")
-    tile:set_hexpand(true)
-    tile:set_tooltip_text(style.detail)
+    local tile = Components.selector_card({
+      class = "sig-prompt",
+      relief = Gtk.ReliefStyle.NONE,
+      hexpand = true,
+      can_focus = true,
+      tooltip = style.detail,
+      on_click = function()
+        if style.id ~= current_id then
+          current_id = style.id
+          for _, entry in ipairs(tiles) do entry.area:queue_draw() end
+          defer(function() on_select(style.id) end)
+        end
+      end,
+    })
     tile:add(area)
-    tile.on_clicked = function()
-      if style.id ~= current_id then
-        current_id = style.id
-        for _, entry in ipairs(tiles) do entry.area:queue_draw() end
-        defer(function() on_select(style.id) end)
-      end
-    end
     tiles[#tiles + 1] = { area = area, style = style }
     grid:attach(tile, (index - 1) % 2, math.floor((index - 1) / 2), 1, 1)
   end
   return grid
 end
 
+local function append_window_visuals(box)
+  local raw = state.raw
+  local OPACITY_DEFAULTS = { win_opacity = 0.90, win_inactive_opacity = 0.65 }
+  local function make_scale(key, title, opts)
+    opts = opts or {}
+    local m = metrics()
+    local default_value = opts.default or OPACITY_DEFAULTS[key] or 0.90
+    local lower = opts.lower or 0.10
+    local upper = opts.upper or 1.00
+    local status_suffix = opts.status_suffix or " opacity"
+    local adj = Gtk.Adjustment({
+      lower = lower, upper = upper, step_increment = 0.01, page_increment = 0.05,
+      value = tonumber(raw[key]) or default_value,
+    })
+    local box_row = Gtk.Box({
+      orientation = Gtk.Orientation.HORIZONTAL,
+      spacing = m.spacing,
+    })
+    box_row:set_hexpand(true)
+    local scale = Gtk.Scale({
+      orientation = Gtk.Orientation.HORIZONTAL, adjustment = adj, digits = 2,
+      draw_value = false, hexpand = true,
+    })
+    scale:set_value(tonumber(raw[key]) or default_value)
+    local function format_scale(v)
+      -- Fixed two-decimal precision for opacity/shadow scales (0.90, 0.65).
+      return string.format("%.2f", tonumber(v) or 0)
+    end
+    local value = Gtk.Label({ label = format_scale(scale:get_value()) })
+    value:get_style_context():add_class("sig-scale-value")
+    value:set_size_request(52, -1)
+    value:set_xalign(1.0)
+    box_row:pack_start(scale, true, true, 0)
+    box_row:pack_start(value, false, false, 0)
+    scale:set_can_focus(true)
+    state.scroll_focus_widgets = state.scroll_focus_widgets or {}
+    state.scroll_focus_widgets[scale] = true
+    pcall(function() scale:add_events(Gdk.EventMask.ENTER_NOTIFY_MASK) end)
+    pcall(function() scale:add_events(Gdk.EventMask.LEAVE_NOTIFY_MASK) end)
+    scale.on_enter_notify_event = function(s)
+      state.hover_scroll_widget = s
+      return false
+    end
+    scale.on_leave_notify_event = function(s)
+      if state.hover_scroll_widget == s then state.hover_scroll_widget = nil end
+      return false
+    end
+    scale.on_button_press_event = function(s)
+      s:grab_focus()
+      return false
+    end
+    scale.on_value_changed = function(s)
+      local v = format_scale(s:get_value())
+      value:set_text(v)
+      if state.refreshing then return end
+      state.scale_seq = state.scale_seq + 1
+      local my = state.scale_seq
+      GLib.timeout_add(GLib.PRIORITY_DEFAULT, 220, function()
+        if not state.window or my ~= state.scale_seq then return false end
+        change_setting(key, { [key] = v })
+        set_status(title .. status_suffix .. ": " .. v)
+        return false
+      end)
+    end
+    return box_row
+  end
+  local shadow_card = card(box, "Shadows")
+  shadow_card:pack_start(toggle_row("Enabled", (raw.niri_shadow or "on") ~= "off",
+    function(on)
+      local value = on and "on" or "off"
+      change_setting("niri_shadow", { niri_shadow = value })
+      set_status("Window drop shadow: " .. value)
+    end), false, false, 0)
+  Components.conditional(shadow_card, raw.niri_shadow ~= "off", function(group)
+    group:pack_start(stepper_row("Softness", "niri_shadow_softness", 0, 128, 1, { unit = " px" }), false, false, 0)
+    group:pack_start(stepper_row("Spread", "niri_shadow_spread", -32, 64, 1, { unit = " px" }), false, false, 0)
+    group:pack_start(stepper_row("Offset X", "niri_shadow_offset_x", -64, 64, 1, { unit = " px" }), false, false, 0)
+    group:pack_start(stepper_row("Offset Y", "niri_shadow_offset_y", -64, 64, 1, { unit = " px" }), false, false, 0)
+    group:pack_start(row("Opacity", make_scale("niri_shadow_opacity", "Shadow", {
+      lower = 0, upper = 1, default = 0.40, status_suffix = " shadow opacity",
+    })), false, false, 0)
+  end)
+
+  local opacity_card = card(box, "Opacity")
+  opacity_card:pack_start(row("Active", make_scale("win_opacity", "Active")), false, false, 0)
+  opacity_card:pack_start(row("Inactive", make_scale("win_inactive_opacity", "Inactive")), false, false, 0)
+
+  local function animation_picker(label_text, key, options)
+    local cur = tostring(state.raw[key] or options[1].value)
+    return setting_row(label_text, options, option_label(options, cur), function(val)
+      if state.refreshing then return end
+      if tostring(T.load_raw()[key]) == tostring(val) then return end
+      change_setting(key, { [key] = tostring(val) })
+      set_status(label_text .. ": " .. option_label(options, val))
+    end, { placeholder = "Search…", height = 170 })
+  end
+
+  local anim_card = card(box, "Animations")
+  local speed_options = {
+    { label = "Off", value = "off", search = "off disabled none" },
+    { label = "Fast (0.75×)", value = "0.75", search = "fast quick" },
+    { label = "Normal (1×)", value = "1", search = "normal default" },
+    { label = "Smooth (1.5×)", value = "1.5", search = "smooth default" },
+    { label = "Slow (2×)", value = "2", search = "slow relaxed" },
+  }
+  anim_card:pack_start(animation_picker("Speed", "niri_animation_slowdown", speed_options), false, false, 0)
+  Components.conditional(anim_card, (raw.niri_animation_slowdown or "1.5") ~= "off",
+    function(group)
+      local curve_options = {
+        { label = "Ease out expo", value = "ease-out-expo", search = "expo snappy ease out" },
+        { label = "Ease out cubic", value = "ease-out-cubic", search = "cubic ease out" },
+        { label = "Ease out quad", value = "ease-out-quad", search = "quad ease out" },
+        { label = "Linear", value = "linear", search = "linear constant" },
+      }
+      group:pack_start(stepper_row("Open duration", "niri_window_open_ms", 0, 800, 25, { unit = " ms" }), false, false, 0)
+      group:pack_start(animation_picker("Open curve", "niri_window_open_curve", curve_options), false, false, 0)
+      group:pack_start(stepper_row("Close duration", "niri_window_close_ms", 0, 800, 25, { unit = " ms" }), false, false, 0)
+      group:pack_start(animation_picker("Close curve", "niri_window_close_curve", curve_options), false, false, 0)
+      group:pack_start(stepper_row("Movement stiffness", "niri_animation_stiffness", 100, 2400, 100, {}), false, false, 0)
+      group:pack_start(stepper_row("Workspace stiffness", "niri_workspace_stiffness", 100, 2400, 100, {}), false, false, 0)
+    end)
+
+  return { shadow_card, opacity_card, anim_card }
+end
+
 local function build_appearance(box)
   local raw, t = state.raw, state.theme
+  local preview = state.preview_theme or t
 
   local manual_cards = {}
-  -- Color Mode card
-  local mode_card = card(box, "Appearance")
-  mode_card:pack_start(row("Mode", pill_group({
-    { label = "Auto", value = "auto" },
-    { label = "Dark", value = "dark" },
-    { label = "Light", value = "light" },
-  }, raw.appearance, function(value)
-    change_setting("appearance", { appearance = value })
-    local resolved = state.theme and state.theme.appearance or value
-    local label = value == "auto"
-      and ("Auto (" .. resolved:sub(1, 1):upper() .. resolved:sub(2) .. ")")
-      or (value:sub(1, 1):upper() .. value:sub(2))
-    set_status("Appearance: " .. label ..
-      (raw.theme_mode == "auto" and " — auto palette regenerated" or " — GTK preference updated"))
-  end)), false, false, 0)
-
   -- Icon theme card: all built-in options are listed; missing ones install
   -- through the background helper, then become the selected theme.
   local icon_card = card(box, "Icons")
@@ -1976,9 +1812,23 @@ local function build_appearance(box)
     })), false, false, 0)
 
 
-  -- Colors card (Theme page)
+  -- Colors card (Appearance page)
   local theme_card = card(box, "Colors")
-  theme_card:pack_start(row("Source", pill_group({
+  theme_card:pack_start(Components.option_row("Mode", {
+    { label = "Auto", value = "auto" },
+    { label = "Dark", value = "dark" },
+    { label = "Light", value = "light" },
+  }, raw.appearance, function(value)
+    change_setting("appearance", { appearance = value })
+    local resolved = (state.preview_theme and state.preview_theme.appearance)
+      or state.theme and state.theme.appearance or value
+    local label = value == "auto"
+      and ("Auto (" .. resolved:sub(1, 1):upper() .. resolved:sub(2) .. ")")
+      or (value:sub(1, 1):upper() .. value:sub(2))
+    set_status("Appearance: " .. label ..
+      (raw.theme_mode == "auto" and " — auto palette regenerated" or " — GTK preference updated"))
+  end), false, false, 0)
+  theme_card:pack_start(Components.option_row("Source", {
     { label = "Auto", value = "auto" },
     { label = "Manual", value = "manual" },
   }, raw.theme_mode, function(value)
@@ -1991,7 +1841,7 @@ local function build_appearance(box)
           if base[key] ~= nil then vals[key] = base[key] end
         end
       else
-        for _, key in ipairs(T.COLOR_VARS) do vals[key] = t[key] end
+        for _, key in ipairs(T.COLOR_VARS) do vals[key] = preview[key] end
       end
       change_setting("theme_mode", vals)
       set_status("Palette: Manual — pick any color below")
@@ -2003,29 +1853,29 @@ local function build_appearance(box)
       change_setting("theme_mode", vals)
       set_status("Palette: Auto — derived from " .. tostring(raw.wallpaper))
     end
-  end)), false, false, 0)
+  end), false, false, 0)
 
   if raw.theme_mode == "auto" then
     local variant_labels = {
       default = "Default", inverted = "Inverted", complementary = "Complementary",
     }
-    theme_card:pack_start(row("Variant", pill_group({
+    theme_card:pack_start(Components.option_row("Variant", {
       { label = "Default", value = "default" },
       { label = "Inverted", value = "inverted" },
       { label = "Complementary", value = "complementary" },
     }, raw.palette_variant or "default", function(value)
       change_setting("palette_variant", { palette_variant = value })
       set_status("Palette variant: " .. (variant_labels[value] or value))
-    end)), false, false, 0)
-    if t.auto_error then
-      theme_card:pack_start(info_row("Auto theme error", tostring(t.auto_error), "sig-status sig-error"), false, false, 0)
+    end), false, false, 0)
+    if preview.auto_error then
+      theme_card:pack_start(info_row("Auto theme error", tostring(preview.auto_error), "sig-status sig-error"), false, false, 0)
     end
     local strip = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = metrics().spacing })
     for _, key in ipairs({ "bg", "surface", "surface_alt", "fg", "muted", "border", "accent", "urgent" }) do
-      strip:pack_start(make_swatch(t[key], 18, 14), false, false, 0)
+      strip:pack_start(make_swatch(preview[key], 18, 14), false, false, 0)
     end
     for i = 0, 15 do
-      strip:pack_start(make_swatch(t["ansi" .. i], 12, 14), false, false, 0)
+      strip:pack_start(make_swatch(preview["ansi" .. i], 12, 14), false, false, 0)
     end
     theme_card:pack_start(row("Palette", strip), false, false, 0)
   else
@@ -2036,7 +1886,7 @@ local function build_appearance(box)
     local idx = 0
     for _, info in ipairs(T.COLOR_INFO) do
       if info.group == "core" then
-        local hex = t[info.key]
+        local hex = preview[info.key]
         local cell = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = cm.spacing })
         local l = label(info.label, "sig-label"); l:set_size_request(100, -1)
         cell:pack_start(l, false, false, 0)
@@ -2048,7 +1898,8 @@ local function build_appearance(box)
           local updates = { [info.key] = out }
           if info.key == "accent" then
             local base = state.original_raw or {}
-            local appearance = (state.theme and state.theme.appearance)
+            local appearance = (state.preview_theme and state.preview_theme.appearance)
+              or (state.theme and state.theme.appearance)
               or (state.raw and state.raw.appearance) or "dark"
             if base.accent and tostring(base.accent):lower() == out:lower()
                 and base.accent_fg then
@@ -2076,7 +1927,7 @@ local function build_appearance(box)
     local idx = 0
     for _, info in ipairs(T.COLOR_INFO) do
       if info.group == "ansi" then
-        local hex = t[info.key]
+        local hex = preview[info.key]
         local cell = Gtk.Box({ orientation = Gtk.Orientation.VERTICAL, spacing = am.spacing })
         local cb = color_button(hex, info.label .. " " .. hex, function(out)
           cb:set_tooltip_text(info.label .. " " .. out)
@@ -2156,7 +2007,7 @@ local function build_appearance(box)
       end
       set_status("Prompt: " .. ShellPrompt.style(val).label)
     end
-    local prompt_grid = prompt_preview_grid(t, current_prompt_style,
+    local prompt_grid = prompt_preview_grid(preview, current_prompt_style,
       select_prompt_style)
     prompt_card:pack_start(prompt_grid, false, false, 0)
     if os.getenv("SIGNAL_SETTINGS_SMOKE_PROMPT_UI") == "1" then
@@ -2191,28 +2042,7 @@ local function build_appearance(box)
       set_status("Wallpaper scaling: " .. wallpaper_mode_label(val))
     end, true)), false, false, 0)
 
-  -- Theme page card order: Color Mode, Colors (and manual colours), Style,
-  -- Wallpaper, Icon Theme, Fonts, Prompt. Login/lock wallpaper lives in
-  -- Settings -> Lockscreen.
-  local order = { mode_card, theme_card }
-  for _, b in ipairs(manual_cards) do order[#order + 1] = b end
-  order[#order + 1] = style_card
-  order[#order + 1] = desktop_card
-  order[#order + 1] = icon_card
-  order[#order + 1] = fonts
-  if prompt_card then order[#order + 1] = prompt_card end
-  for idx, body in ipairs(order) do
-    local widget = body and body:get_parent()
-    if widget and widget:get_parent() == box then
-      box:reorder_child(widget, idx - 1)
-    end
-  end
-end
-
-local function build_lockscreen(box)
-  local raw = state.raw
-
-  local login_card = card(box, "Wallpaper")
+  local login_card = card(box, "Lockscreen")
   local use_desktop = tostring(raw.login_use_desktop or "1") ~= "0"
   local login_path, login_mode = LoginBg.effective(raw)
   local function set_login_use_desktop(active)
@@ -2242,8 +2072,8 @@ local function build_lockscreen(box)
     if state.refreshing then return end
     set_login_use_desktop(active)
   end), false, false, 0)
-  if not use_desktop then
-    login_card:pack_start(row("Preview", wallpaper_preview_row(
+  Components.conditional(login_card, not use_desktop, function(group)
+    group:pack_start(row("Preview", wallpaper_preview_row(
       login_path, login_mode,
       "Choose", function()
         local raw_now = T.load_raw()
@@ -2254,72 +2084,35 @@ local function build_lockscreen(box)
         open_bg_picker("login_wallpaper", "Choose login wallpaper",
           "Login wallpaper", extra)
       end, true)), false, false, 0)
-    login_card:pack_start(row("Scaling", make_wallpaper_mode_combo(login_mode, function(val)
+    group:pack_start(row("Scaling", make_wallpaper_mode_combo(login_mode, function(val)
       local raw_now = T.load_raw()
       if (raw_now.login_wallpaper_mode or "fill") == val then return end
       change_setting("lock_wallpaper", { login_wallpaper_mode = val }, { rebuild = true })
       set_status("Wallpaper scaling: " .. wallpaper_mode_label(val))
     end, true)), false, false, 0)
-  end
+  end)
 
-  local lock_card = card(box, "Automation")
-  lock_card:pack_start(timeout_picker_row("Lock after", "lock_timeout",
-    IDLE_TIMEOUT_CHOICES), false, false, 0)
-  lock_card:pack_start(duration_picker_row("Fade", "lock_fade_ms",
-    { 0, 1000, 2000, 3000, 4000, 5000, 10000 }, format_fade_ms), false, false, 0)
-end
 
-local function build_power(box)
-  local raw = state.raw
-  local display_card = card(box, "Display")
-  display_card:pack_start(timeout_picker_row("Dim after", "dim_timeout",
-    IDLE_TIMEOUT_CHOICES), false, false, 0)
-  local level_options, level_seen = {}, {}
-  for level = 10, 90, 10 do
-    local value = tostring(level)
-    level_seen[value] = true
-    level_options[#level_options + 1] = {
-      label = value .. "%",
-      value = value,
-      search = "brightness dim level " .. value .. "%",
-    }
-  end
-  local current_level = tonumber(raw.dim_brightness) or 30
-  current_level = math.max(1, math.min(100, math.floor(current_level)))
-  if not level_seen[tostring(current_level)] then
-    level_options[#level_options + 1] = {
-      label = tostring(current_level) .. "%",
-      value = tostring(current_level),
-      search = "brightness dim level " .. tostring(current_level) .. "%",
-    }
-    table.sort(level_options, function(a, b)
-      return tonumber(a.value) < tonumber(b.value)
-    end)
-  end
-  display_card:pack_start(setting_row("Dim level", level_options,
-    tostring(current_level) .. "%", function(value)
-      if state.refreshing then return end
-      local text = tostring(value)
-      if tostring(T.load_raw().dim_brightness or "30") == text then return end
-      change_setting("dim_brightness", { dim_brightness = text })
-      -- screen.lua reads dim_brightness from theme.conf when dimming.
-      set_status("Dim level: " .. text .. "%")
-    end, { placeholder = "Search brightness levels…", height = 160 }),
-    false, false, 0)
-  display_card:pack_start(timeout_picker_row("Screen off after",
-    "screen_off_timeout", IDLE_TIMEOUT_CHOICES), false, false, 0)
+  local window_cards = append_window_visuals(box)
 
-  local suspend_card = card(box, "Suspend")
-  suspend_card:pack_start(timeout_picker_row("Delay", "suspend_timeout",
-    { 0, 300, 600, 900, 1800, 2700, 3600, 7200, 10800, 14400 }), false, false, 0)
-  suspend_card:pack_start(toggle_row("Lock before suspend",
-    (raw.lock_before_suspend or "on") ~= "off", function(on)
-      if state.refreshing then return end
-      local value = on and "on" or "off"
-      if tostring(T.load_raw().lock_before_suspend or "on") == value then return end
-      change_setting("lock_before_suspend", { lock_before_suspend = value })
-      set_status("Lock before suspend: " .. (on and "on" or "off"))
-    end), false, false, 0)
+  -- Appearance page card order: Colors (and manual colours), Style, window
+  -- Shadows/Opacity/Animations, Wallpaper, Lockscreen, Icon Theme, Fonts,
+  -- Prompt.
+  local order = { theme_card }
+  for _, b in ipairs(manual_cards) do order[#order + 1] = b end
+  order[#order + 1] = style_card
+  for _, b in ipairs(window_cards) do order[#order + 1] = b end
+  order[#order + 1] = desktop_card
+  order[#order + 1] = login_card
+  order[#order + 1] = icon_card
+  order[#order + 1] = fonts
+  if prompt_card then order[#order + 1] = prompt_card end
+  for idx, body in ipairs(order) do
+    local widget = body and body:get_parent()
+    if widget and widget:get_parent() == box then
+      box:reorder_child(widget, idx - 1)
+    end
+  end
 end
 
 local function notification_choices(current, choices, suffix)
@@ -3084,80 +2877,16 @@ local function build_display(box)
     end), false, false, 0)
 end
 
-local function build_windows(box)
+local function build_behavior(box)
   local raw = state.raw
-  local OPACITY_DEFAULTS = { win_opacity = 0.90, win_inactive_opacity = 0.65 }
-  local function make_scale(key, title, opts)
-    opts = opts or {}
-    local m = metrics()
-    local default_value = opts.default or OPACITY_DEFAULTS[key] or 0.90
-    local lower = opts.lower or 0.10
-    local upper = opts.upper or 1.00
-    local status_suffix = opts.status_suffix or " opacity"
-    local adj = Gtk.Adjustment({
-      lower = lower, upper = upper, step_increment = 0.01, page_increment = 0.05,
-      value = tonumber(raw[key]) or default_value,
-    })
-    local box_row = Gtk.Box({
-      orientation = Gtk.Orientation.HORIZONTAL,
-      spacing = m.spacing,
-    })
-    box_row:set_hexpand(true)
-    local scale = Gtk.Scale({
-      orientation = Gtk.Orientation.HORIZONTAL, adjustment = adj, digits = 2,
-      draw_value = false, hexpand = true,
-    })
-    scale:set_value(tonumber(raw[key]) or default_value)
-    local function format_scale(v)
-      -- Fixed two-decimal precision for opacity/shadow scales (0.90, 0.65).
-      return string.format("%.2f", tonumber(v) or 0)
-    end
-    local value = Gtk.Label({ label = format_scale(scale:get_value()) })
-    value:get_style_context():add_class("sig-scale-value")
-    value:set_size_request(52, -1)
-    value:set_xalign(1.0)
-    box_row:pack_start(scale, true, true, 0)
-    box_row:pack_start(value, false, false, 0)
-    scale:set_can_focus(true)
-    state.scroll_focus_widgets = state.scroll_focus_widgets or {}
-    state.scroll_focus_widgets[scale] = true
-    pcall(function() scale:add_events(Gdk.EventMask.ENTER_NOTIFY_MASK) end)
-    pcall(function() scale:add_events(Gdk.EventMask.LEAVE_NOTIFY_MASK) end)
-    scale.on_enter_notify_event = function(s)
-      state.hover_scroll_widget = s
-      return false
-    end
-    scale.on_leave_notify_event = function(s)
-      if state.hover_scroll_widget == s then state.hover_scroll_widget = nil end
-      return false
-    end
-    scale.on_button_press_event = function(s)
-      s:grab_focus()
-      return false
-    end
-    scale.on_value_changed = function(s)
-      local v = format_scale(s:get_value())
-      value:set_text(v)
-      if state.refreshing then return end
-      state.scale_seq = state.scale_seq + 1
-      local my = state.scale_seq
-      GLib.timeout_add(GLib.PRIORITY_DEFAULT, 220, function()
-        if not state.window or my ~= state.scale_seq then return false end
-        change_setting(key, { [key] = v })
-        set_status(title .. status_suffix .. ": " .. v)
-        return false
-      end)
-    end
-    return box_row
-  end
   local focus_card = card(box, "Focus")
-  focus_card:pack_start(row("Mode", pill_group({
+  focus_card:pack_start(Components.option_row("Mode", {
     { label = "Click", value = "click" },
     { label = "Follow", value = "follow" },
   }, raw.focus_model or "follow", function(value)
     change_setting("focus_model", { focus_model = value })
     set_status("Focus model: " .. (value == "follow" and "focus follows mouse" or "click to focus"))
-  end)), false, false, 0)
+  end), false, false, 0)
   focus_card:pack_start(toggle_row("Focus opened links",
     (raw.focus_browser_on_open or "on") ~= "off", function(on)
       local value = on and "on" or "off"
@@ -3165,69 +2894,61 @@ local function build_windows(box)
       set_status("Focus browser on opened links: " .. value)
     end), false, false, 0)
 
-  local shadow_card = card(box, "Shadows")
-  shadow_card:pack_start(toggle_row("Enabled", (raw.niri_shadow or "on") ~= "off",
-    function(on)
-      local value = on and "on" or "off"
-      change_setting("niri_shadow", { niri_shadow = value })
-      set_status("Window drop shadow: " .. value)
-    end), false, false, 0)
-  if raw.niri_shadow ~= "off" then
-    shadow_card:pack_start(stepper_row("Softness", "niri_shadow_softness", 0, 128, 1, { unit = " px" }), false, false, 0)
-    shadow_card:pack_start(stepper_row("Spread", "niri_shadow_spread", -32, 64, 1, { unit = " px" }), false, false, 0)
-    shadow_card:pack_start(stepper_row("Offset X", "niri_shadow_offset_x", -64, 64, 1, { unit = " px" }), false, false, 0)
-    shadow_card:pack_start(stepper_row("Offset Y", "niri_shadow_offset_y", -64, 64, 1, { unit = " px" }), false, false, 0)
-    shadow_card:pack_start(row("Opacity", make_scale("niri_shadow_opacity", "Shadow", {
-      lower = 0, upper = 1, default = 0.40, status_suffix = " shadow opacity",
-    })), false, false, 0)
-  end
+  local lock_card = card(box, "Lockscreen")
+  lock_card:pack_start(timeout_picker_row("Lock after", "lock_timeout",
+    IDLE_TIMEOUT_CHOICES), false, false, 0)
+  lock_card:pack_start(duration_picker_row("Fade", "lock_fade_ms",
+    { 0, 1000, 2000, 3000, 4000, 5000, 10000 }, format_fade_ms), false, false, 0)
 
-  local opacity_card = card(box, "Opacity")
-  opacity_card:pack_start(row("Active", make_scale("win_opacity", "Active")), false, false, 0)
-  opacity_card:pack_start(row("Inactive", make_scale("win_inactive_opacity", "Inactive")), false, false, 0)
-
-  local function animation_picker(label_text, key, options)
-    local cur = tostring(state.raw[key] or options[1].value)
-    return setting_row(label_text, options, option_label(options, cur), function(val)
-      if state.refreshing then return end
-      if tostring(T.load_raw()[key]) == tostring(val) then return end
-      change_setting(key, { [key] = tostring(val) })
-      set_status(label_text .. ": " .. option_label(options, val))
-    end, { placeholder = "Search…", height = 170 })
-  end
-
-  local anim_card = card(box, "Animations")
-  local speed_options = {
-    { label = "Off", value = "off", search = "off disabled none" },
-    { label = "Fast (0.75×)", value = "0.75", search = "fast quick" },
-    { label = "Normal (1×)", value = "1", search = "normal default" },
-    { label = "Smooth (1.5×)", value = "1.5", search = "smooth default" },
-    { label = "Slow (2×)", value = "2", search = "slow relaxed" },
-  }
-  anim_card:pack_start(animation_picker("Speed", "niri_animation_slowdown", speed_options), false, false, 0)
-  if (raw.niri_animation_slowdown or "1.5") ~= "off" then
-    local curve_options = {
-      { label = "Ease out expo", value = "ease-out-expo", search = "expo snappy ease out" },
-      { label = "Ease out cubic", value = "ease-out-cubic", search = "cubic ease out" },
-      { label = "Ease out quad", value = "ease-out-quad", search = "quad ease out" },
-      { label = "Linear", value = "linear", search = "linear constant" },
+  local display_card = card(box, "Display")
+  display_card:pack_start(timeout_picker_row("Dim after", "dim_timeout",
+    IDLE_TIMEOUT_CHOICES), false, false, 0)
+  local level_options, level_seen = {}, {}
+  for level = 10, 90, 10 do
+    local value = tostring(level)
+    level_seen[value] = true
+    level_options[#level_options + 1] = {
+      label = value .. "%",
+      value = value,
+      search = "brightness dim level " .. value .. "%",
     }
-    anim_card:pack_start(stepper_row("Open duration", "niri_window_open_ms", 0, 800, 25, { unit = " ms" }), false, false, 0)
-    anim_card:pack_start(animation_picker("Open curve", "niri_window_open_curve", curve_options), false, false, 0)
-    anim_card:pack_start(stepper_row("Close duration", "niri_window_close_ms", 0, 800, 25, { unit = " ms" }), false, false, 0)
-    anim_card:pack_start(animation_picker("Close curve", "niri_window_close_curve", curve_options), false, false, 0)
-    anim_card:pack_start(stepper_row("Movement stiffness", "niri_animation_stiffness", 100, 2400, 100, {}), false, false, 0)
-    anim_card:pack_start(stepper_row("Workspace stiffness", "niri_workspace_stiffness", 100, 2400, 100, {}), false, false, 0)
   end
+  local current_level = tonumber(raw.dim_brightness) or 30
+  current_level = math.max(1, math.min(100, math.floor(current_level)))
+  if not level_seen[tostring(current_level)] then
+    level_options[#level_options + 1] = {
+      label = tostring(current_level) .. "%",
+      value = tostring(current_level),
+      search = "brightness dim level " .. tostring(current_level) .. "%",
+    }
+    table.sort(level_options, function(a, b)
+      return tonumber(a.value) < tonumber(b.value)
+    end)
+  end
+  display_card:pack_start(setting_row("Dim level", level_options,
+    tostring(current_level) .. "%", function(value)
+      if state.refreshing then return end
+      local text = tostring(value)
+      if tostring(T.load_raw().dim_brightness or "30") == text then return end
+      change_setting("dim_brightness", { dim_brightness = text })
+      -- screen.lua reads dim_brightness from theme.conf when dimming.
+      set_status("Dim level: " .. text .. "%")
+    end, { placeholder = "Search brightness levels…", height = 160 }),
+    false, false, 0)
+  display_card:pack_start(timeout_picker_row("Screen off after",
+    "screen_off_timeout", IDLE_TIMEOUT_CHOICES), false, false, 0)
 
-  -- Windows page card order: Focus, Shadows, Opacity, Animations.
-  local order = { focus_card, shadow_card, opacity_card, anim_card }
-  for idx, body in ipairs(order) do
-    local widget = body and body:get_parent()
-    if widget and widget:get_parent() == box then
-      box:reorder_child(widget, idx - 1)
-    end
-  end
+  local suspend_card = card(box, "Suspend")
+  suspend_card:pack_start(timeout_picker_row("Delay", "suspend_timeout",
+    { 0, 300, 600, 900, 1800, 2700, 3600, 7200, 10800, 14400 }), false, false, 0)
+  suspend_card:pack_start(toggle_row("Lock before suspend",
+    (raw.lock_before_suspend or "on") ~= "off", function(on)
+      if state.refreshing then return end
+      local value = on and "on" or "off"
+      if tostring(T.load_raw().lock_before_suspend or "on") == value then return end
+      change_setting("lock_before_suspend", { lock_before_suspend = value })
+      set_status("Lock before suspend: " .. (on and "on" or "off"))
+    end), false, false, 0)
 end
 
 local function preview_row(label_text)
@@ -3255,30 +2976,30 @@ local function build_datetime(box)
     preview_week:set_text(table.concat(DT.weekday_labels(r), " "))
   end
   local clock = card(box, "Format")
-  clock:pack_start(row("Time", pill_group({
+  clock:pack_start(Components.option_row("Time", {
     { label = "12-hour (AM/PM)", value = "12h" },
     { label = "24-hour", value = "24h" },
   }, raw.time_format or "24h", function(value)
     change_setting("time_format", { time_format = value }, { after = update_preview })
     set_status("Time format: " ..
       (value == "12h" and "12-hour (AM/PM)" or "24-hour"))
-  end)), false, false, 0)
-  clock:pack_start(row("Date", pill_group({
+  end), false, false, 0)
+  clock:pack_start(Components.option_row("Date", {
     { label = "Month Day", value = "month_day" },
     { label = "Day Month", value = "day_month" },
   }, raw.date_format or "month_day", function(value)
     change_setting("date_format", { date_format = value }, { after = update_preview })
     set_status("Date format: " ..
       (value == "day_month" and "Day Month" or "Month Day"))
-  end)), false, false, 0)
-  clock:pack_start(row("Week start", pill_group({
+  end), false, false, 0)
+  clock:pack_start(Components.option_row("Week start", {
     { label = "Monday", value = "monday" },
     { label = "Sunday", value = "sunday" },
   }, raw.week_start or "monday", function(value)
     change_setting("week_start", { week_start = value }, { after = update_preview })
     set_status("Calendar week starts on " ..
       (value == "sunday" and "Sunday" or "Monday"))
-  end)), false, false, 0)
+  end), false, false, 0)
 
   local now = os.time()
   local preview = card(box, "Preview")
@@ -3363,35 +3084,21 @@ local function build_applications(box)
     startup_body:pack_start(info_row("Startup applications", "None found", "sig-help"),
       false, false, 0)
   else
-    local m = metrics()
     local function pack_entry(parent, entry)
-      local block = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.spacing })
-      block:get_style_context():add_class("sig-startup")
-      block:set_halign(Gtk.Align.FILL)
-      local text = Gtk.Box({
-        orientation = Gtk.Orientation.VERTICAL,
-        spacing = math.max(1, math.floor(m.spacing / 4 + 0.5)),
+      Components.toggle_card(parent, {
+        title = entry.name,
+        subtitle = entry.comment,
+        active = entry.enabled,
+        on_change = function(on)
+          if state.refreshing then return end
+          local ok, err = Autostart.set_enabled(entry.id, on)
+          if not ok then
+            set_status("Could not update startup app: " .. tostring(err), true)
+            return
+          end
+          set_status(entry.name .. ": " .. (on and "starts at login" or "disabled at login"))
+        end,
       })
-      text:set_hexpand(true)
-      local name = label(entry.name, "sig-startup-title")
-      name:set_ellipsize(Pango.EllipsizeMode.END)
-      text:pack_start(name, false, false, 0)
-      if entry.comment and entry.comment ~= "" then
-        local comment = label(entry.comment, "sig-startup-sub")
-        comment:set_ellipsize(Pango.EllipsizeMode.END)
-        text:pack_start(comment, false, false, 0)
-      end
-      block:pack_start(text, true, true, 0)
-      block:pack_end(make_toggle_switch(entry.enabled, function(on)
-        if state.refreshing then return end
-        local ok, err = Autostart.set_enabled(entry.id, on)
-        if not ok then
-          set_status("Could not update startup app: " .. tostring(err), true)
-          return
-        end
-        set_status(entry.name .. ": " .. (on and "starts at login" or "disabled at login"))
-      end), false, false, 0)
-      parent:pack_start(block, false, false, 0)
     end
     local user_entries, system_entries = {}, {}
     for _, entry in ipairs(startup) do
@@ -3518,19 +3225,6 @@ end
 
 local function build_network(box)
   local list, st = N.connections()
-  if state.network_selected then
-    local found = false
-    for _, c in ipairs(list) do
-      if c.uuid == state.network_selected then found = true; break end
-    end
-    if not found then
-      state.network_selected = nil
-      state.network_edit = nil
-      state.network_form = nil
-      state.network_confirm_delete = false
-    end
-  end
-
   local m = metrics()
   local net_card = card(box, "Connections")
 
@@ -3620,114 +3314,76 @@ local function build_network(box)
     net_card:pack_start(refresh_btn, false, false, 0)
   end
 
-  if st.available and #list > 0 then
-    for _, conn in ipairs(list) do
-      local btn = Gtk.Button()
-      btn:get_style_context():add_class("sig-conn")
-      if state.network_selected == conn.uuid then
-        btn:get_style_context():add_class("sig-selected")
-      end
-      btn:set_halign(Gtk.Align.FILL)
-      forward_scroll(btn)
-      local content = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.spacing })
-      local text_box = Gtk.Box({
-        orientation = Gtk.Orientation.VERTICAL,
-        spacing = math.max(1, math.floor(m.spacing / 4 + 0.5)),
-      })
-      text_box:pack_start(label(conn.name, "sig-conn-title"), false, false, 0)
-      local sub_parts = {}
-      if conn.active then sub_parts[#sub_parts + 1] = "Active" end
-      sub_parts[#sub_parts + 1] = conn.type_label
-      if conn.device and conn.device ~= "" then sub_parts[#sub_parts + 1] = conn.device end
-      if not conn.active and not conn.autoconnect then
-        sub_parts[#sub_parts + 1] = "Autoconnect off"
-      end
-      text_box:pack_start(label(table.concat(sub_parts, " · "),
-        conn.active and "sig-conn-active" or "sig-conn-sub"), false, false, 0)
-      content:pack_start(text_box, true, true, 0)
-      if conn.active then
-        content:pack_end(label("Connected", "sig-conn-active"), false, false, 0)
-      end
-      btn:add(content)
-      btn.on_clicked = function()
-        if state.refreshing then return end
-        defer(function()
-          state.network_selected = conn.uuid
-          state.network_edit = nil
-          state.network_form = nil
-          state.network_confirm_delete = false
-          state.network_error = ""
-          state.network_notice = ""
-          schedule_rebuild()
-        end)
-      end
-      net_card:pack_start(btn, false, false, 0)
-    end
-  end
   local selected_conn = nil
   for _, c in ipairs(list) do
     if c.uuid == state.network_selected then selected_conn = c; break end
   end
-  if not selected_conn then
-    add_feedback(net_card, state.network_error, state.network_notice)
-    return
+  if state.network_selected and not selected_conn then
+    state.network_selected = nil
+    state.network_edit = nil
+    state.network_form = nil
+    state.network_confirm_delete = false
   end
 
-  if state.network_edit == selected_conn.uuid and state.network_form then
+  local function select_connection(conn)
+    state.network_selected = conn.uuid
+    state.network_edit = nil
+    state.network_form = nil
+    state.network_confirm_delete = false
+    state.network_error = ""
+    state.network_notice = ""
+    schedule_rebuild()
+  end
+
+  local function build_connection_edit(body, conn)
     local form = state.network_form
-    local edit_card = card(box, "Edit")
-    add_feedback(edit_card, state.network_error, state.network_notice)
-    local name_entry = Gtk.Entry()
-    name_entry:set_text(form.name or "")
-    name_entry:set_placeholder_text("Connection name")
-    forward_scroll(name_entry)
-    name_entry.on_changed = function(w)
-      if state.refreshing then return end
-      state.network_form.name = w:get_text()
-    end
-    edit_card:pack_start(row("Name", name_entry), false, false, 0)
-    edit_card:pack_start(row("IPv4", pill_group({
+    add_feedback(body, state.network_error, state.network_notice)
+    Components.entry_row(body, "Name", {
+      text = form.name or "",
+      placeholder = "Connection name",
+      on_changed = function(w)
+        if state.refreshing then return end
+        state.network_form.name = w:get_text()
+      end,
+    })
+    body:pack_start(Components.option_row("IPv4", {
       { label = "Automatic", value = "auto" },
       { label = "Manual", value = "manual" },
     }, form.method, function(value)
       if state.refreshing then return end
       state.network_form.method = value
       schedule_rebuild()
-    end)), false, false, 0)
-    if form.method == "manual" then
+    end), false, false, 0)
+    Components.conditional(body, form.method == "manual", function(group)
       local function entry_row(label_text, key, placeholder)
-        local e = Gtk.Entry()
-        e:set_text(form[key] or "")
-        e:set_placeholder_text(placeholder)
-        forward_scroll(e)
-        e.on_changed = function(w)
-          if state.refreshing then return end
-          state.network_form[key] = w:get_text()
-        end
-        edit_card:pack_start(row(label_text, e), false, false, 0)
+        Components.entry_row(group, label_text, {
+          text = form[key] or "",
+          placeholder = placeholder,
+          on_changed = function(w)
+            if state.refreshing then return end
+            state.network_form[key] = w:get_text()
+          end,
+        })
       end
       entry_row("Address", "address", "192.168.1.50/24")
       entry_row("Gateway", "gateway", "192.168.1.1")
       entry_row("DNS", "dns", "1.1.1.1, 8.8.8.8")
-    end
-    edit_card:pack_start(toggle_row("Autoconnect", form.autoconnect == true,
+    end)
+    body:pack_start(toggle_row("Autoconnect", form.autoconnect == true,
       function(value)
         if state.refreshing then return end
         state.network_form.autoconnect = value
         schedule_rebuild()
       end), false, false, 0)
 
-    local btns = button_row({ own_line = true })
-    btns:pack_start(styled_button("Cancel", nil, function()
-      defer(function()
+    local actions = {
+      { label = "Cancel", on_click = function()
         state.network_edit = nil
         state.network_form = nil
         state.network_error = ""
         schedule_rebuild()
-      end)
-    end), false, false, 0)
-    btns:pack_start(styled_button("Save", { "sig-action", "sig-primary" }, function()
-      defer(function()
+      end },
+      { label = "Save", classes = { "sig-action", "sig-primary" }, on_click = function()
         local f = state.network_form
         if not f then return end
         local name = trimmed(f.name)
@@ -3767,65 +3423,61 @@ local function build_network(box)
         state.network_error = ""
         state.network_notice = "Saved changes to " .. name
         schedule_rebuild()
-      end)
-    end), false, false, 0)
-    edit_card:pack_start(btns, false, false, 0)
-    return
+      end },
+    }
+    local btns = Components.action_buttons(actions, { own_line = true })
+    body:pack_start(btns, false, false, 0)
   end
 
-  local d = N.connection_details(selected_conn.uuid)
-  local details_card = card(box, "Details")
-  add_feedback(details_card, state.network_error, state.network_notice)
-  if state.network_job then
-    local jname = state.network_job.conn.name ~= "" and state.network_job.conn.name
-      or "connection"
-    details_card:pack_start(info_row("Pending", "Connecting to " .. jname .. "…", "sig-help"),
+  local function build_connection_detail(body, conn)
+    local d = N.connection_details(conn.uuid)
+    add_feedback(body, state.network_error, state.network_notice)
+    if state.network_job then
+      local jname = state.network_job.conn.name ~= "" and state.network_job.conn.name
+        or "connection"
+      body:pack_start(info_row("Pending", "Connecting to " .. jname .. "…", "sig-help"),
+        false, false, 0)
+    end
+    body:pack_start(info_row("Name", conn.name), false, false, 0)
+    local type_label = (d.type_label and d.type_label ~= "" and d.type_label)
+      or conn.type_label
+    local device = (d.device and d.device ~= "" and d.device)
+      or (d.interface_name and d.interface_name ~= "" and d.interface_name)
+      or conn.device or ""
+    body:pack_start(info_row("Type", type_label ..
+      (device ~= "" and (" · Device: " .. device) or "")), false, false, 0)
+    body:pack_start(info_row("UUID", (d.uuid and d.uuid ~= "" and d.uuid)
+      or conn.uuid), false, false, 0)
+    body:pack_start(info_row("State", conn.active and "Active" or "Inactive",
+      conn.active and "sig-conn-active" or "sig-value"), false, false, 0)
+    local autoconnect = conn.autoconnect
+    if d.autoconnect ~= nil then autoconnect = d.autoconnect end
+    body:pack_start(info_row("Autoconnect", autoconnect and "On" or "Off"),
       false, false, 0)
-  end
-  details_card:pack_start(info_row("Name", selected_conn.name), false, false, 0)
-  local type_label = (d.type_label and d.type_label ~= "" and d.type_label)
-    or selected_conn.type_label
-  local device = (d.device and d.device ~= "" and d.device)
-    or (d.interface_name and d.interface_name ~= "" and d.interface_name)
-    or selected_conn.device or ""
-  details_card:pack_start(info_row("Type", type_label ..
-    (device ~= "" and (" · Device: " .. device) or "")), false, false, 0)
-  details_card:pack_start(info_row("UUID", (d.uuid and d.uuid ~= "" and d.uuid)
-    or selected_conn.uuid), false, false, 0)
-  details_card:pack_start(info_row("State", selected_conn.active and "Active" or "Inactive",
-    selected_conn.active and "sig-conn-active" or "sig-value"), false, false, 0)
-  local autoconnect = selected_conn.autoconnect
-  if d.autoconnect ~= nil then autoconnect = d.autoconnect end
-  details_card:pack_start(info_row("Autoconnect", autoconnect and "On" or "Off"),
-    false, false, 0)
-  details_card:pack_start(info_row("IPv4",
-    NET_METHOD_LABELS[d.ipv4_method] or d.ipv4_method or "—"), false, false, 0)
-  if d.ipv4_addresses and d.ipv4_addresses ~= "" then
-    details_card:pack_start(info_row("Address", d.ipv4_addresses), false, false, 0)
-  end
-  if d.ipv4_gateway and d.ipv4_gateway ~= "" then
-    details_card:pack_start(info_row("Gateway", d.ipv4_gateway), false, false, 0)
-  end
-  if d.ipv4_dns and d.ipv4_dns ~= "" then
-    details_card:pack_start(info_row("DNS", d.ipv4_dns), false, false, 0)
-  end
+    body:pack_start(info_row("IPv4",
+      NET_METHOD_LABELS[d.ipv4_method] or d.ipv4_method or "—"), false, false, 0)
+    if d.ipv4_addresses and d.ipv4_addresses ~= "" then
+      body:pack_start(info_row("Address", d.ipv4_addresses), false, false, 0)
+    end
+    if d.ipv4_gateway and d.ipv4_gateway ~= "" then
+      body:pack_start(info_row("Gateway", d.ipv4_gateway), false, false, 0)
+    end
+    if d.ipv4_dns and d.ipv4_dns ~= "" then
+      body:pack_start(info_row("DNS", d.ipv4_dns), false, false, 0)
+    end
 
-  if state.network_confirm_delete then
-    local warn = label("Remove this saved connection from NetworkManager?",
-      "sig-status sig-error")
-    warn:set_line_wrap(true)
-    details_card:pack_start(warn, false, false, 0)
-    local btns = button_row({ own_line = true })
-    btns:pack_start(styled_button("Cancel", nil, function()
-      defer(function()
-        state.network_confirm_delete = false
-        schedule_rebuild()
-      end)
-    end), false, false, 0)
-    btns:pack_start(styled_button("Delete", { "sig-action", "sig-danger" },
-      function()
-        defer(function()
-          local ok, err = N.delete_connection(selected_conn)
+    if state.network_confirm_delete then
+      local warn = label("Remove this saved connection from NetworkManager?",
+        "sig-status sig-error")
+      warn:set_line_wrap(true)
+      body:pack_start(warn, false, false, 0)
+      local btns = Components.action_buttons({
+        { label = "Cancel", on_click = function()
+          state.network_confirm_delete = false
+          schedule_rebuild()
+        end },
+        { label = "Delete", classes = { "sig-action", "sig-danger" }, on_click = function()
+          local ok, err = N.delete_connection(conn)
           state.network_confirm_delete = false
           if not ok then
             state.network_error = "Could not delete connection: " .. tostring(err)
@@ -3834,76 +3486,117 @@ local function build_network(box)
             state.network_edit = nil
             state.network_form = nil
             state.network_error = ""
-            state.network_notice = "Deleted " .. selected_conn.name
+            state.network_notice = "Deleted " .. conn.name
           end
           schedule_rebuild()
-        end)
-      end), false, false, 0)
-    details_card:pack_start(btns, false, false, 0)
-  else
-    local busy = state.network_job ~= nil
-    local btns = button_row()
-    local function add_action(text, classes, cb)
-      local b = styled_button(text, classes, cb)
-      b:set_sensitive(not busy)
-      b:set_opacity(busy and 0.45 or 1)
-      btns:pack_start(b, false, false, 0)
-    end
-    add_action(selected_conn.active and "Disconnect" or "Connect",
-      selected_conn.active and nil or { "sig-action", "sig-primary" }, function()
-      defer(function()
-        if selected_conn.active then
-          local ok, err = N.deactivate(selected_conn)
-          if not ok then
-            state.network_error = "Could not disconnect: " .. tostring(err)
-          else
-            state.network_error = ""
-            state.network_notice = "Disconnected from " .. selected_conn.name
-          end
-          schedule_rebuild()
-        else
-          start_network_activate(selected_conn)
-        end
-      end)
-    end)
-    add_action(autoconnect and "Disable autoconnect" or "Enable autoconnect", nil, function()
-      defer(function()
-        local ok, err = N.set_autoconnect(selected_conn, not autoconnect)
-        if not ok then
-          state.network_error = "Could not update autoconnect: " .. tostring(err)
-        else
+        end },
+      }, { own_line = true })
+      body:pack_start(btns, false, false, 0)
+    else
+      local busy = state.network_job ~= nil
+      local actions = {
+        { label = conn.active and "Disconnect" or "Connect",
+          classes = conn.active and nil or { "sig-action", "sig-primary" },
+          on_click = function()
+            if conn.active then
+              local ok, err = N.deactivate(conn)
+              if not ok then
+                state.network_error = "Could not disconnect: " .. tostring(err)
+              else
+                state.network_error = ""
+                state.network_notice = "Disconnected from " .. conn.name
+              end
+              schedule_rebuild()
+            else
+              start_network_activate(conn)
+            end
+          end },
+        { label = autoconnect and "Disable autoconnect" or "Enable autoconnect",
+          on_click = function()
+            local ok, err = N.set_autoconnect(conn, not autoconnect)
+            if not ok then
+              state.network_error = "Could not update autoconnect: " .. tostring(err)
+            else
+              state.network_error = ""
+              state.network_notice = "Autoconnect " ..
+                (autoconnect and "disabled" or "enabled") .. " for " .. conn.name
+            end
+            schedule_rebuild()
+          end },
+        { label = "Edit…", on_click = function()
+          state.network_edit = conn.uuid
+          state.network_form = {
+            uuid = conn.uuid,
+            name = (d.id and d.id ~= "" and d.id) or conn.name or "",
+            method = (d.ipv4_method == "manual") and "manual" or "auto",
+            address = d.configured_addresses or "",
+            gateway = d.configured_gateway or "",
+            dns = d.configured_dns or "",
+            autoconnect = autoconnect,
+          }
+          state.network_confirm_delete = false
           state.network_error = ""
-          state.network_notice = "Autoconnect " .. (autoconnect and "disabled" or "enabled") ..
-            " for " .. selected_conn.name
+          state.network_notice = ""
+          schedule_rebuild()
+        end },
+        { label = "Delete", classes = { "sig-action", "sig-danger" }, on_click = function()
+          state.network_confirm_delete = true
+          schedule_rebuild()
+        end },
+      }
+      local btns = Components.action_buttons(actions, { busy = busy })
+      body:pack_start(row("Actions", btns), false, false, 0)
+    end
+  end
+
+  if st.available and #list > 0 then
+    local grouped, order = {}, {}
+    for _, conn in ipairs(list) do
+      local gid, glabel, gorder = N.connection_group(conn)
+      if not grouped[gid] then
+        grouped[gid] = { id = gid, label = glabel, order = gorder, items = {} }
+        order[#order + 1] = gid
+      end
+      grouped[gid].items[#grouped[gid].items + 1] = conn
+    end
+    table.sort(order, function(a, b) return grouped[a].order < grouped[b].order end)
+    for _, gid in ipairs(order) do
+      local group = grouped[gid]
+      local group_body = subsection(net_card, group.label)
+      for _, conn in ipairs(group.items) do
+        local selected = state.network_selected == conn.uuid
+        local editing = selected and state.network_edit == conn.uuid and state.network_form
+        local sub_parts = {}
+        if conn.active then sub_parts[#sub_parts + 1] = "Active" end
+        sub_parts[#sub_parts + 1] = conn.type_label
+        if conn.device and conn.device ~= "" then sub_parts[#sub_parts + 1] = conn.device end
+        if not conn.active and not conn.autoconnect then
+          sub_parts[#sub_parts + 1] = "Autoconnect off"
         end
-        schedule_rebuild()
-      end)
-    end)
-    add_action("Edit…", nil, function()
-      defer(function()
-        state.network_edit = selected_conn.uuid
-        state.network_form = {
-          uuid = selected_conn.uuid,
-          name = (d.id and d.id ~= "" and d.id) or selected_conn.name or "",
-          method = (d.ipv4_method == "manual") and "manual" or "auto",
-          address = d.configured_addresses or "",
-          gateway = d.configured_gateway or "",
-          dns = d.configured_dns or "",
-          autoconnect = autoconnect,
-        }
-        state.network_confirm_delete = false
-        state.network_error = ""
-        state.network_notice = ""
-        schedule_rebuild()
-      end)
-    end)
-    add_action("Delete", { "sig-action", "sig-danger" }, function()
-      defer(function()
-        state.network_confirm_delete = true
-        schedule_rebuild()
-      end)
-    end)
-    details_card:pack_start(row("Actions", btns), false, false, 0)
+        Components.accordion_item(group_body, {
+          card = {
+            title = conn.name,
+            subtitle = table.concat(sub_parts, " · "),
+            subtitle_class = conn.active and "sig-conn-active" or "sig-conn-sub",
+            trailing = conn.active and "Connected" or nil,
+            selected = selected,
+            on_click = function() select_connection(conn) end,
+          },
+          expanded = selected,
+          title = editing and "Edit" or "Details",
+          detail = function(detail_body)
+            if editing then
+              build_connection_edit(detail_body, conn)
+            else
+              build_connection_detail(detail_body, conn)
+            end
+          end,
+        })
+      end
+    end
+  end
+  if not selected_conn then
+    add_feedback(net_card, state.network_error, state.network_notice)
   end
 end
 
@@ -3941,15 +3634,13 @@ local function build_bluetooth(box)
     end
     return true
   end)
-  if state.bluetooth_selected then
-    local found = false
-    for _, d in ipairs(list) do
-      if d.address == state.bluetooth_selected then found = true; break end
-    end
-    if not found then
-      state.bluetooth_selected = nil
-      state.bluetooth_confirm_forget = false
-    end
+  local selected_dev = nil
+  for _, d in ipairs(list) do
+    if d.address == state.bluetooth_selected then selected_dev = d; break end
+  end
+  if state.bluetooth_selected and not selected_dev then
+    state.bluetooth_selected = nil
+    state.bluetooth_confirm_forget = false
   end
 
   local m = metrics()
@@ -4022,21 +3713,138 @@ local function build_bluetooth(box)
   controls:pack_start(scan_btn, false, false, 0)
   bt_card:pack_start(row("Controls", controls), false, false, 0)
 
+  local function select_device(dev)
+    state.bluetooth_selected = dev.address
+    state.bluetooth_confirm_forget = false
+    state.bluetooth_error = ""
+    state.bluetooth_notice = ""
+    schedule_rebuild()
+  end
+
+  local function build_device_detail(body, dev)
+    add_feedback(body, state.bluetooth_error, state.bluetooth_notice)
+    if state.bluetooth_job then
+      local job = state.bluetooth_job
+      body:pack_start(info_row("Pending", job.verb .. job.device.name .. "…", "sig-help"),
+        false, false, 0)
+    end
+    body:pack_start(info_row("Name", dev.name), false, false, 0)
+    body:pack_start(info_row("Address", dev.address), false, false, 0)
+    local states = {}
+    if dev.connected then states[#states + 1] = "Connected" end
+    if dev.paired then states[#states + 1] = "Paired" end
+    if dev.trusted then states[#states + 1] = "Trusted" end
+    if dev.blocked then states[#states + 1] = "Blocked" end
+    if #states == 0 then states[1] = "Available" end
+    body:pack_start(info_row("State", table.concat(states, " · "),
+      dev.connected and "sig-conn-active"
+        or (dev.blocked and "sig-status sig-error" or "sig-value")), false, false, 0)
+    if dev.battery and dev.battery ~= "" then
+      body:pack_start(info_row("Battery", dev.battery), false, false, 0)
+    end
+    if dev.class and dev.class ~= "" then
+      body:pack_start(info_row("Class", dev.class), false, false, 0)
+    end
+
+    if state.bluetooth_confirm_forget then
+      local warn = label("Forget this device? This removes it from BlueZ.", "sig-status sig-error")
+      warn:set_line_wrap(true)
+      body:pack_start(warn, false, false, 0)
+      local btns = Components.action_buttons({
+        { label = "Cancel", on_click = function()
+          state.bluetooth_confirm_forget = false
+          schedule_rebuild()
+        end },
+        { label = "Forget", classes = { "sig-action", "sig-danger" }, on_click = function()
+          local ok, err = B.remove(dev.address)
+          state.bluetooth_confirm_forget = false
+          if not ok then
+            state.bluetooth_error = "Could not forget device: " .. tostring(err)
+          else
+            state.bluetooth_selected = nil
+            state.bluetooth_error = ""
+            state.bluetooth_notice = "Forgot " .. dev.name
+          end
+          schedule_rebuild()
+        end },
+      }, { own_line = true })
+      body:pack_start(btns, false, false, 0)
+    else
+      local busy = state.bluetooth_job ~= nil
+      local primary_label = dev.connected and "Disconnect"
+        or (dev.paired and "Connect" or "Pair")
+      local primary_classes = dev.connected and nil or { "sig-action", "sig-primary" }
+      local actions = {
+        { label = primary_label, classes = primary_classes, on_click = function()
+          if dev.connected then
+            local ok, err = B.disconnect(dev.address)
+            if not ok then
+              state.bluetooth_error = "Could not disconnect: " .. tostring(err)
+            else
+              state.bluetooth_error = ""
+              state.bluetooth_notice = "Disconnected from " .. dev.name
+            end
+            schedule_rebuild()
+          elseif dev.paired then
+            start_bluetooth_job(dev, "connect")
+          else
+            start_bluetooth_job(dev, "pair")
+          end
+        end },
+      }
+      if dev.paired then
+        actions[#actions + 1] = {
+          label = dev.trusted and "Untrust" or "Trust",
+          on_click = function()
+            local ok, err
+            if dev.trusted then
+              ok, err = B.untrust(dev.address)
+            else
+              ok, err = B.trust(dev.address)
+            end
+            if not ok then
+              state.bluetooth_error = "Could not update trust: " .. tostring(err)
+            else
+              state.bluetooth_error = ""
+              state.bluetooth_notice = (dev.trusted and "Untrusted " or "Trusted ") .. dev.name
+            end
+            schedule_rebuild()
+          end,
+        }
+      end
+      actions[#actions + 1] = {
+        label = dev.blocked and "Unblock" or "Block",
+        on_click = function()
+          local ok, err
+          if dev.blocked then
+            ok, err = B.unblock(dev.address)
+          else
+            ok, err = B.block(dev.address)
+          end
+          if not ok then
+            state.bluetooth_error = "Could not update block: " .. tostring(err)
+          else
+            state.bluetooth_error = ""
+            state.bluetooth_notice = (dev.blocked and "Unblocked " or "Blocked ") .. dev.name
+          end
+          schedule_rebuild()
+        end,
+      }
+      actions[#actions + 1] = {
+        label = "Forget", classes = { "sig-action", "sig-danger" },
+        on_click = function()
+          state.bluetooth_confirm_forget = true
+          schedule_rebuild()
+        end,
+      }
+      local btns = Components.action_buttons(actions, { busy = busy })
+      body:pack_start(row("Actions", btns), false, false, 0)
+    end
+  end
+
   if st.available and st.controller and st.powered and #list > 0 then
     for _, dev in ipairs(list) do
-      local btn = Gtk.Button()
-      btn:get_style_context():add_class("sig-conn")
-      if state.bluetooth_selected == dev.address then
-        btn:get_style_context():add_class("sig-selected")
-      end
-      btn:set_halign(Gtk.Align.FILL)
-      forward_scroll(btn)
-      local content = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.spacing })
-      local text_box = Gtk.Box({
-        orientation = Gtk.Orientation.VERTICAL,
-        spacing = math.max(1, math.floor(m.spacing / 4 + 0.5)),
-      })
-      text_box:pack_start(label(dev.name, "sig-conn-title"), false, false, 0)
+      local selected = state.bluetooth_selected == dev.address
       local states = {}
       if dev.connected then states[#states + 1] = "Connected" end
       if dev.paired then states[#states + 1] = "Paired" end
@@ -4044,163 +3852,25 @@ local function build_bluetooth(box)
       if dev.blocked then states[#states + 1] = "Blocked" end
       if #states == 0 then states[1] = "Available" end
       local sub = table.concat(states, " · ") .. " · " .. dev.address
-      text_box:pack_start(label(sub,
-        dev.connected and "sig-conn-active"
-          or (dev.blocked and "sig-status sig-error" or "sig-conn-sub")), false, false, 0)
-      content:pack_start(text_box, true, true, 0)
-      if dev.connected then
-        content:pack_end(label("Connected", "sig-conn-active"), false, false, 0)
-      end
-      btn:add(content)
-      btn.on_clicked = function()
-        if state.refreshing then return end
-        defer(function()
-          state.bluetooth_selected = dev.address
-          state.bluetooth_confirm_forget = false
-          state.bluetooth_error = ""
-          state.bluetooth_notice = ""
-          schedule_rebuild()
-        end)
-      end
-      bt_card:pack_start(btn, false, false, 0)
+      Components.accordion_item(bt_card, {
+        card = {
+          title = dev.name,
+          subtitle = sub,
+          subtitle_class = dev.connected and "sig-conn-active"
+            or (dev.blocked and "sig-status sig-error" or "sig-conn-sub"),
+          trailing = dev.connected and "Connected" or nil,
+          selected = selected,
+          on_click = function() select_device(dev) end,
+        },
+        expanded = selected,
+        title = "Details",
+        detail = function(detail_body) build_device_detail(detail_body, dev) end,
+      })
     end
   end
 
-  local selected_dev = nil
-  for _, d in ipairs(list) do
-    if d.address == state.bluetooth_selected then selected_dev = d; break end
-  end
   if not selected_dev then
     add_feedback(bt_card, state.bluetooth_error, state.bluetooth_notice)
-    return
-  end
-
-  local detail_card = card(box, "Details")
-  add_feedback(detail_card, state.bluetooth_error, state.bluetooth_notice)
-  if state.bluetooth_job then
-    local job = state.bluetooth_job
-    detail_card:pack_start(info_row("Pending", job.verb .. job.device.name .. "…", "sig-help"),
-      false, false, 0)
-  end
-  detail_card:pack_start(info_row("Name", selected_dev.name), false, false, 0)
-  detail_card:pack_start(info_row("Address", selected_dev.address), false, false, 0)
-  local states = {}
-  if selected_dev.connected then states[#states + 1] = "Connected" end
-  if selected_dev.paired then states[#states + 1] = "Paired" end
-  if selected_dev.trusted then states[#states + 1] = "Trusted" end
-  if selected_dev.blocked then states[#states + 1] = "Blocked" end
-  if #states == 0 then states[1] = "Available" end
-  detail_card:pack_start(info_row("State", table.concat(states, " · "),
-    selected_dev.connected and "sig-conn-active"
-      or (selected_dev.blocked and "sig-status sig-error" or "sig-value")), false, false, 0)
-  if selected_dev.battery and selected_dev.battery ~= "" then
-    detail_card:pack_start(info_row("Battery", selected_dev.battery), false, false, 0)
-  end
-  if selected_dev.class and selected_dev.class ~= "" then
-    detail_card:pack_start(info_row("Class", selected_dev.class), false, false, 0)
-  end
-
-  if state.bluetooth_confirm_forget then
-    local warn = label("Forget this device? This removes it from BlueZ.", "sig-status sig-error")
-    warn:set_line_wrap(true)
-    detail_card:pack_start(warn, false, false, 0)
-    local btns = button_row({ own_line = true })
-    btns:pack_start(styled_button("Cancel", nil, function()
-      defer(function()
-        state.bluetooth_confirm_forget = false
-        schedule_rebuild()
-      end)
-    end), false, false, 0)
-    btns:pack_start(styled_button("Forget", { "sig-action", "sig-danger" }, function()
-      defer(function()
-        local ok, err = B.remove(selected_dev.address)
-        state.bluetooth_confirm_forget = false
-        if not ok then
-          state.bluetooth_error = "Could not forget device: " .. tostring(err)
-        else
-          state.bluetooth_selected = nil
-          state.bluetooth_error = ""
-          state.bluetooth_notice = "Forgot " .. selected_dev.name
-        end
-        schedule_rebuild()
-      end)
-    end), false, false, 0)
-    detail_card:pack_start(btns, false, false, 0)
-  else
-    local busy = state.bluetooth_job ~= nil
-    local btns = button_row()
-    local function add_action(text, classes, cb)
-      local b = styled_button(text, classes, cb)
-      b:set_sensitive(not busy)
-      b:set_opacity(busy and 0.45 or 1)
-      btns:pack_start(b, false, false, 0)
-    end
-    local primary_label = selected_dev.connected and "Disconnect"
-      or (selected_dev.paired and "Connect" or "Pair")
-    local primary_classes = selected_dev.connected and nil or { "sig-action", "sig-primary" }
-    add_action(primary_label, primary_classes, function()
-      defer(function()
-        if selected_dev.connected then
-          local ok, err = B.disconnect(selected_dev.address)
-          if not ok then
-            state.bluetooth_error = "Could not disconnect: " .. tostring(err)
-          else
-            state.bluetooth_error = ""
-            state.bluetooth_notice = "Disconnected from " .. selected_dev.name
-          end
-          schedule_rebuild()
-        elseif selected_dev.paired then
-          start_bluetooth_job(selected_dev, "connect")
-        else
-          start_bluetooth_job(selected_dev, "pair")
-        end
-      end)
-    end)
-    if selected_dev.paired then
-      add_action(selected_dev.trusted and "Untrust" or "Trust", nil, function()
-        defer(function()
-          local ok, err
-          if selected_dev.trusted then
-            ok, err = B.untrust(selected_dev.address)
-          else
-            ok, err = B.trust(selected_dev.address)
-          end
-          if not ok then
-            state.bluetooth_error = "Could not update trust: " .. tostring(err)
-          else
-            state.bluetooth_error = ""
-            state.bluetooth_notice = (selected_dev.trusted and "Untrusted " or "Trusted ") ..
-              selected_dev.name
-          end
-          schedule_rebuild()
-        end)
-      end)
-    end
-    add_action(selected_dev.blocked and "Unblock" or "Block", nil, function()
-      defer(function()
-        local ok, err
-        if selected_dev.blocked then
-          ok, err = B.unblock(selected_dev.address)
-        else
-          ok, err = B.block(selected_dev.address)
-        end
-        if not ok then
-          state.bluetooth_error = "Could not update block: " .. tostring(err)
-        else
-          state.bluetooth_error = ""
-          state.bluetooth_notice = (selected_dev.blocked and "Unblocked " or "Blocked ") ..
-            selected_dev.name
-        end
-        schedule_rebuild()
-      end)
-    end)
-    add_action("Forget", { "sig-action", "sig-danger" }, function()
-      defer(function()
-        state.bluetooth_confirm_forget = true
-        schedule_rebuild()
-      end)
-    end)
-    detail_card:pack_start(row("Actions", btns), false, false, 0)
   end
 end
 
@@ -4337,11 +4007,8 @@ local function build_accounts(box)
   local acct = UserAccount.info()
   local profile_card = card(box, "Profile")
   local function account_entry(label_text, value, placeholder)
-    local e = Gtk.Entry()
-    e:set_text(value or "")
-    e:set_placeholder_text(placeholder or "")
-    e:set_hexpand(true)
-    forward_scroll(e)
+    local e = Components.entry({ text = value or "", placeholder = placeholder or "",
+      hexpand = true })
     return row(label_text, e), e
   end
   local name_row, name_entry = account_entry("Full name", acct.real_name, "Display name")
@@ -4454,58 +4121,43 @@ local function build_accounts(box)
   if caps.goa then
     if #goa_accounts > 0 then
       for _, acc in ipairs(goa_accounts) do
-        local btn = Gtk.Button()
-        btn:get_style_context():add_class("sig-conn")
-        btn:set_halign(Gtk.Align.FILL)
-        forward_scroll(btn)
-        local content = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.spacing })
-        local text_box = Gtk.Box({
-          orientation = Gtk.Orientation.VERTICAL,
-          spacing = math.max(1, math.floor(m.spacing / 4 + 0.5)),
-        })
-        text_box:pack_start(label(acc.provider_name, "sig-conn-title"), false, false, 0)
         local sub = acc.presentation_identity ~= "" and acc.presentation_identity or acc.email
-        if sub ~= "" and sub ~= acc.provider_name then
-          text_box:pack_start(label(sub, "sig-conn-sub"), false, false, 0)
-        end
-        content:pack_start(text_box, true, true, 0)
         local badges = {}
         if acc.calendar then badges[#badges + 1] = "Calendar" end
         if acc.mail then badges[#badges + 1] = "Mail" end
-        if #badges > 0 then
-          content:pack_end(label(table.concat(badges, " · "), "sig-conn-active"), false, false, 0)
-        end
-        btn:add(content)
-        btn.on_clicked = function()
-          if state.refreshing then return end
-          defer(function()
+        Components.action_card(connections_card, {
+          title = acc.provider_name,
+          subtitle = (sub ~= "" and sub ~= acc.provider_name) and sub or nil,
+          trailing = #badges > 0 and table.concat(badges, " · ") or nil,
+          on_click = function()
             if not goa_bin then
               state.accounts_error = "Install gnome-online-accounts-gtk to manage connections"
               schedule_rebuild()
               return
             end
             U.spawn_detached("env -u LD_PRELOAD " .. U.shell_quote(goa_bin))
-          end)
-        end
-        connections_card:pack_start(btn, false, false, 0)
+          end,
+        })
       end
     end
-    local online_actions = button_row()
+    local online_items = {}
     if goa_bin then
-      online_actions:pack_start(styled_button(
-        #goa_accounts == 0 and "Add" or "Manage",
-        { "sig-action", "sig-primary" }, function()
-          defer(function()
-            U.spawn_detached("env -u LD_PRELOAD " .. U.shell_quote(goa_bin))
-          end)
-        end), false, false, 0)
+      online_items[#online_items + 1] = {
+        label = #goa_accounts == 0 and "Add" or "Manage",
+        classes = { "sig-action", "sig-primary" },
+        on_click = function()
+          U.spawn_detached("env -u LD_PRELOAD " .. U.shell_quote(goa_bin))
+        end,
+      }
     end
-    online_actions:pack_start(styled_button("Refresh", nil, function()
-      defer(function()
+    online_items[#online_items + 1] = {
+      label = "Refresh",
+      on_click = function()
         state.accounts_goa_sig = nil
         schedule_rebuild()
-      end)
-    end), false, false, 0)
+      end,
+    }
+    local online_actions = Components.action_buttons(online_items)
     connections_card:pack_start(online_actions, false, false, 0)
   end
 
@@ -4532,32 +4184,14 @@ local function build_accounts(box)
   end
   if #accounts > 0 then
     for _, acc in ipairs(accounts) do
-      local btn = Gtk.Button()
-      btn:get_style_context():add_class("sig-conn")
-      if state.accounts_selected == acc.id then
-        btn:get_style_context():add_class("sig-selected")
-      end
-      btn:set_halign(Gtk.Align.FILL)
-      forward_scroll(btn)
-      local content = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.spacing })
-      local text_box = Gtk.Box({
-        orientation = Gtk.Orientation.VERTICAL,
-        spacing = math.max(1, math.floor(m.spacing / 4 + 0.5)),
-      })
       local title = acc.name ~= "" and acc.name or (acc.email ~= "" and acc.email or "Account")
-      text_box:pack_start(label(title, "sig-conn-title"), false, false, 0)
       local summary = account_summary(acc)
-      if summary ~= "" then
-        text_box:pack_start(label(summary, "sig-conn-sub"), false, false, 0)
-      end
-      content:pack_start(text_box, true, true, 0)
-      if acc.calendar_url ~= "" then
-        content:pack_end(label("Calendar", "sig-conn-active"), false, false, 0)
-      end
-      btn:add(content)
-      btn.on_clicked = function()
-        if state.refreshing then return end
-        defer(function()
+      Components.action_card(advanced, {
+        title = title,
+        subtitle = summary ~= "" and summary or nil,
+        trailing = acc.calendar_url ~= "" and "Calendar" or nil,
+        selected = state.accounts_selected == acc.id,
+        on_click = function()
           state.accounts_selected = acc.id
           state.accounts_edit = nil
           state.accounts_form = nil
@@ -4565,65 +4199,66 @@ local function build_accounts(box)
           state.accounts_error = ""
           state.accounts_notice = ""
           schedule_rebuild()
-        end)
-      end
-      advanced:pack_start(btn, false, false, 0)
+        end,
+      })
     end
   end
 
-  local list_actions = button_row()
-  list_actions:pack_start(styled_button("Add Account", { "sig-action", "sig-primary" }, function()
-    defer(function()
-      state.accounts_selected = nil
-      state.accounts_edit = "new"
-      state.accounts_form = {
-        id = "", name = "", email = "",
-        calendar_type = "ics", calendar_url = "",
-        username = "", password = "",
-        imap_host = "", imap_port = "993", imap_username = "",
-        imap_password = "", imap_tls = true,
-      }
-      state.accounts_confirm_delete = false
-      state.accounts_error = ""
-      state.accounts_notice = ""
-      schedule_rebuild()
-    end)
-  end), false, false, 0)
+  local list_items = {
+    {
+      label = "Add Account", classes = { "sig-action", "sig-primary" },
+      on_click = function()
+        state.accounts_selected = nil
+        state.accounts_edit = "new"
+        state.accounts_form = {
+          id = "", name = "", email = "",
+          calendar_type = "ics", calendar_url = "",
+          username = "", password = "",
+          imap_host = "", imap_port = "993", imap_username = "",
+          imap_password = "", imap_tls = true,
+        }
+        state.accounts_confirm_delete = false
+        state.accounts_error = ""
+        state.accounts_notice = ""
+        schedule_rebuild()
+      end,
+    },
+  }
   if #accounts > 0 or #goa_accounts > 0 then
-    list_actions:pack_start(styled_button("Sync Now", nil, function()
-      defer(function()
+    list_items[#list_items + 1] = {
+      label = "Sync Now",
+      on_click = function()
         U.mkdir(S.CACHE .. "/calendar")
         U.spawn_detached(U.shell_quote(S.ROOT .. "/bin/signal-de-calendar") .. " --sync")
         state.accounts_error = ""
         state.accounts_notice = "Syncing accounts in the background…"
         schedule_rebuild()
-      end)
-    end), false, false, 0)
+      end,
+    }
   end
+  local list_actions = Components.action_buttons(list_items)
   advanced:pack_start(list_actions, false, false, 0)
 
   if state.accounts_edit and state.accounts_form then
     local form = state.accounts_form
-    local edit_card = subsection(advanced,
+    local edit_card = subsubsection(advanced,
       state.accounts_edit == "new" and "Add account" or "Edit account")
     add_feedback(edit_card, state.accounts_error, "")
     local function entry_row(label_text, key, placeholder, opts)
       opts = opts or {}
-      local e = Gtk.Entry()
-      e:set_text(tostring(form[key] or ""))
-      e:set_placeholder_text(placeholder or "")
-      if opts.password then e:set_visibility(false) end
-      forward_scroll(e)
-      e.on_changed = function(w)
-        if state.refreshing then return end
-        state.accounts_form[key] = w:get_text()
-      end
-      edit_card:pack_start(row(label_text, e), false, false, 0)
-      return e
+      return Components.entry_row(edit_card, label_text, {
+        text = form[key] or "",
+        placeholder = placeholder or "",
+        password = opts.password == true,
+        on_changed = function(w)
+          if state.refreshing then return end
+          state.accounts_form[key] = w:get_text()
+        end,
+      })
     end
     entry_row("Name", "name", "Account name")
     entry_row("Email", "email", "you@example.com")
-    edit_card:pack_start(row("Calendar", pill_group({
+    edit_card:pack_start(Components.option_row("Calendar", {
       { label = "ICS feed", value = "ics" },
       { label = "CalDAV", value = "caldav" },
       { label = "Local file", value = "local" },
@@ -4631,7 +4266,7 @@ local function build_accounts(box)
       if state.refreshing then return end
       state.accounts_form.calendar_type = value
       schedule_rebuild()
-    end)), false, false, 0)
+    end), false, false, 0)
     local url_placeholder = form.calendar_type == "caldav" and "https://server/caldav/calendar/"
       or (form.calendar_type == "local" and "~/calendar.ics"
         or "https://example.com/calendar.ics")
@@ -4651,9 +4286,8 @@ local function build_accounts(box)
         schedule_rebuild()
       end), false, false, 0)
 
-    local btns = button_row({ own_line = true })
-    btns:pack_start(styled_button("Save Account", { "sig-action", "sig-primary" }, function()
-      defer(function()
+    local btns = Components.action_buttons({
+      { label = "Save Account", classes = { "sig-action", "sig-primary" }, on_click = function()
         local f = state.accounts_form
         if not f then return end
         local name = trimmed(f.name)
@@ -4718,23 +4352,21 @@ local function build_accounts(box)
           U.spawn_detached(U.shell_quote(S.ROOT .. "/bin/signal-de-calendar") .. " --sync")
         end
         schedule_rebuild()
-      end)
-    end), false, false, 0)
-    btns:pack_start(styled_button("Cancel", nil, function()
-      defer(function()
+      end },
+      { label = "Cancel", on_click = function()
         state.accounts_edit = nil
         state.accounts_form = nil
         state.accounts_error = ""
         schedule_rebuild()
-      end)
-    end), false, false, 0)
+      end },
+    }, { own_line = true })
     edit_card:pack_start(btns, false, false, 0)
     return
   end
 
   if not selected then return end
 
-  local details = subsection(advanced, "Details")
+  local details = subsubsection(advanced, "Details")
   add_feedback(details, state.accounts_error, state.accounts_notice)
   local title = selected.name ~= "" and selected.name
     or (selected.email ~= "" and selected.email or "Account")
@@ -4756,15 +4388,12 @@ local function build_accounts(box)
   if state.accounts_confirm_delete then
     local warn = label("Remove this account from Signal?", "sig-status sig-error")
     details:pack_start(warn, false, false, 0)
-    local btns = button_row({ own_line = true })
-    btns:pack_start(styled_button("Cancel", nil, function()
-      defer(function()
+    local btns = Components.action_buttons({
+      { label = "Cancel", on_click = function()
         state.accounts_confirm_delete = false
         schedule_rebuild()
-      end)
-    end), false, false, 0)
-    btns:pack_start(styled_button("Delete Account", { "sig-action", "sig-danger" }, function()
-      defer(function()
+      end },
+      { label = "Delete Account", classes = { "sig-action", "sig-danger" }, on_click = function()
         local list = Cal.load_accounts()
         local out = {}
         for _, a in ipairs(list) do
@@ -4778,13 +4407,12 @@ local function build_accounts(box)
         state.accounts_error = ""
         state.accounts_notice = "Deleted " .. title
         schedule_rebuild()
-      end)
-    end), false, false, 0)
+      end },
+    }, { own_line = true })
     details:pack_start(btns, false, false, 0)
   else
-    local btns = button_row()
-    btns:pack_start(styled_button("Edit", nil, function()
-      defer(function()
+    local btns = Components.action_buttons({
+      { label = "Edit", on_click = function()
         state.accounts_edit = selected.id
         state.accounts_form = {
           id = selected.id,
@@ -4804,14 +4432,12 @@ local function build_accounts(box)
         state.accounts_error = ""
         state.accounts_notice = ""
         schedule_rebuild()
-      end)
-    end), false, false, 0)
-    btns:pack_start(styled_button("Delete", { "sig-action", "sig-danger" }, function()
-      defer(function()
+      end },
+      { label = "Delete", classes = { "sig-action", "sig-danger" }, on_click = function()
         state.accounts_confirm_delete = true
         schedule_rebuild()
-      end)
-    end), false, false, 0)
+      end },
+    })
     details:pack_start(row("Actions", btns), false, false, 0)
   end
 end
@@ -4995,12 +4621,12 @@ local function build_about(box)
 
   auth_box = Gtk.Box({ orientation = Gtk.Orientation.VERTICAL, spacing = metrics().spacing })
   auth_box:set_no_show_all(true)
-  auth_entry = Gtk.Entry()
-  auth_entry:set_visibility(false)
-  auth_entry:set_placeholder_text("Sudo password")
-  auth_entry:set_hexpand(true)
-  forward_scroll(auth_entry)
-  auth_entry.on_activate = function() submit_auth() end
+  auth_entry = Components.entry({
+    placeholder = "Sudo password",
+    password = true,
+    hexpand = true,
+    on_activate = function() submit_auth() end,
+  })
   local auth_cancel = styled_button("Cancel", nil, function() hide_auth() end)
   local auth_continue = styled_button("Continue", { "sig-action", "sig-primary" }, function()
     submit_auth()
@@ -5297,7 +4923,7 @@ local function rebuild_content()
   state.refreshing = true
   state.stepper_widgets = {}
   state.pickers = {}
-  state.theme = T.load()
+  state.preview_theme = T.load({ preview = true })
   state.raw = T.load_raw()
   update_css()
   if state.page == "about" then
@@ -5312,14 +4938,10 @@ local function rebuild_content()
     build_bluetooth(state.content_box)
   elseif state.page == "accounts" then
     build_accounts(state.content_box)
-  elseif state.page == "windows" then
-    build_windows(state.content_box)
-  elseif state.page == "lockscreen" or state.page == "screenlocks" then
-    build_lockscreen(state.content_box)
+  elseif state.page == "behavior" then
+    build_behavior(state.content_box)
   elseif state.page == "notifications" then
     build_notifications(state.content_box)
-  elseif state.page == "power" then
-    build_power(state.content_box)
   elseif state.page == "display" then
     build_display(state.content_box)
   else
@@ -5396,15 +5018,13 @@ function M.run(args)
     elseif a == "--smoke-spin" then smoke = true; smoke_spin = true
     elseif a == "about" or a == "applications" or a == "network" or a == "bluetooth"
       or a == "accounts" or a == "account" or a == "datetime" or a == "appearance"
-      or a == "theme" or a == "windows" or a == "lockscreen" or a == "screenlocks"
-      or a == "notifications" or a == "power" or a == "display" then
-      local page = (a == "theme" and "appearance") or (a == "account" and "accounts") or a
-      if page == "screenlocks" then page = "lockscreen" end
-      state.page = page
+      or a == "behavior" or a == "theme" or a == "windows" or a == "lockscreen"
+      or a == "screenlocks" or a == "notifications" or a == "power" or a == "display" then
+      state.page = normalize_page(a)
       requested_page = state.page
     elseif a == "--help" or a == "-h" then
-      print("Usage: signal-de-settings [about|account|theme|windows|datetime|lockscreen|notifications|applications|display|network|bluetooth|power|--smoke-test|--smoke-headless]")
-      print("  Opens the GTK3 Signal Settings window (About, Account, Theme, Windows, Date & time, Lockscreen, Notifications, Applications, Display, Network, Bluetooth, Power).")
+      print("Usage: signal-de-settings [about|account|datetime|appearance|behavior|display|applications|notifications|network|bluetooth|--smoke-test|--smoke-headless]")
+      print("  Opens the GTK3 Signal Settings window (About, Account, Date & time, Appearance, Behavior, Display, Network, Bluetooth, Applications, Notifications).")
       return
     end
   end
@@ -5430,8 +5050,8 @@ function M.run(args)
   if not requested_page then
     local saved_page, saved_scroll = load_ui_state()
     if saved_page and sidebar_index_for(saved_page) then
-      state.page = saved_page
-      state.sidebar_index = sidebar_index_for(saved_page)
+      state.page = normalize_page(saved_page)
+      state.sidebar_index = sidebar_index_for(state.page)
       state.restore_scroll = saved_scroll
     end
   end
@@ -5439,7 +5059,25 @@ function M.run(args)
   GLib.set_prgname("signal-de-settings")
   GLib.set_application_name("Signal Settings")
   Gtk.init(nil, nil)
+  Components.configure({
+    state = state,
+    metrics = metrics,
+    label = label,
+    defer = defer,
+    forward_scroll = forward_scroll,
+    is_refreshing = function() return state.refreshing end,
+    change_setting = function(...) return change_setting(...) end,
+    set_status = set_status,
+    measure_text = measure_text,
+    searchable_match = searchable_match,
+    register_picker = function(p)
+      state.pickers = state.pickers or {}
+      state.pickers[#state.pickers + 1] = p
+    end,
+  })
   state.theme = T.load()
+  state.applied_theme = state.theme
+  state.preview_theme = state.theme
   state.raw = T.load_raw()
   state.original_raw = state.raw
   state.original_conf_text = U.read(T.conf_path())
@@ -5478,6 +5116,7 @@ function M.run(args)
       if req then
         os.remove(req_path)
         req = req:match("^%s*(%w+)%s*$")
+        if req then req = normalize_page(req) end
         if req and sidebar_index_for(req) then
           state.page = req
           state.sidebar_index = sidebar_index_for(req)
@@ -5619,21 +5258,28 @@ function M.run(args)
     footer_label:set_margin_top(wm.padding)
     footer_label:set_margin_bottom(wm.window_pad)
     footer:pack_start(footer_label, true, true, 0)
-    -- Apply button sits across from the change counter. It keeps its layout
-    -- slot reserved so the footer never grows/shrinks as changes come and go:
-    -- hidden state is opacity + insensitive, not a visibility toggle.
+    -- Footer actions are right-aligned as a unit. Reset appears for any
+    -- resettable change; Apply Now appears to its right only when deferred
+    -- visual changes need a fade-to-black apply. When Apply Now is absent Reset
+    -- still ends at the right edge.
+    local footer_actions = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL,
+      spacing = wm.spacing })
+    footer_actions:set_halign(Gtk.Align.END)
+    footer_actions:set_valign(Gtk.Align.CENTER)
     local reset_btn = styled_button("Reset", { "sig-action" }, reset_pending)
     reset_btn:set_margin_top(wm.padding)
     reset_btn:set_margin_bottom(wm.window_pad)
     reset_btn:set_opacity(0)
     reset_btn:set_sensitive(false)
-    footer:pack_end(reset_btn, false, false, 0)
     local apply_btn = styled_button("Apply Now", { "sig-action", "sig-primary" }, flush_pending)
     apply_btn:set_margin_top(wm.padding)
     apply_btn:set_margin_bottom(wm.window_pad)
-    apply_btn:set_opacity(0)
+    apply_btn:set_visible(false)
+    apply_btn:set_no_show_all(true)
     apply_btn:set_sensitive(false)
-    footer:pack_end(apply_btn, false, false, 0)
+    footer_actions:pack_start(reset_btn, false, false, 0)
+    footer_actions:pack_start(apply_btn, false, false, 0)
+    footer:pack_end(footer_actions, false, false, 0)
     root:pack_end(footer, false, false, 0)
     state.footer = footer
     state.footer_label = footer_label
@@ -5705,6 +5351,8 @@ function M.run(args)
         defer(function()
           if not state.window then return end
           state.theme = T.load()
+          state.applied_theme = state.theme
+          state.preview_theme = state.theme
           state.raw = T.load_raw()
           update_css()
           rebuild_all()

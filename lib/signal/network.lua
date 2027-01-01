@@ -267,6 +267,26 @@ function M.type_label(typ)
   return TYPE_LABELS[typ] or (typ ~= "" and typ or "Connection")
 end
 
+-- Group saved connections for Settings: internal virtual interfaces (bridges,
+-- bonds, VLANs, tunnels, VPNs, etc.), wireless devices, and Ethernet devices.
+local CONNECTION_GROUPS = {
+  internal = { label = "Internal interfaces", order = 1 },
+  wireless = { label = "Wireless devices", order = 2 },
+  ethernet = { label = "Ethernet devices", order = 3 },
+}
+
+function M.connection_group(conn)
+  local typ = trim((type(conn) == "table" and (conn.type_name or conn.type)) or "")
+  local id = "internal"
+  if typ == "802-11-wireless" or typ == "bluetooth" or typ == "gsm" or typ == "cdma" then
+    id = "wireless"
+  elseif typ == "802-3-ethernet" then
+    id = "ethernet"
+  end
+  local group = CONNECTION_GROUPS[id]
+  return id, group.label, group.order
+end
+
 function M.connections()
   local list = {}
   local st = { available = M.available() }

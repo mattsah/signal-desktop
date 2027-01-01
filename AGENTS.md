@@ -219,8 +219,10 @@ Runtime locations (never in the source tree):
   Flectar `{per_job_gb=8, max=2}` with thin LTO off; Niri `{4, 2}`; Alacritty
   `{3, 3}`; Manuscript/ReGreet/xwayland-satellite/Starship `{2, 4}`.
   Keep pinned source trees intact when already at the target tag and patch
-  applied so Cargo reuses cached objects. The progress crate count is actual
-  `Compiling` lines (cached crates skipped), not total graph crates.
+  applied so Cargo reuses cached objects; source builds record the patch SHA
+  in `.signal-de-patch.sha256` so changed patches force a rebuild. The
+  progress crate count is actual `Compiling` lines (cached crates skipped), not
+  total graph crates.
 - **Fonts:** pinned Source Sans Pro (interface) and Source Code Pro Nerd Font
   Mono (terminal) bundles install to `~/.local/share/fonts/` and refresh
   Fontconfig; defaults are `font=Source Sans Pro`,
@@ -281,8 +283,11 @@ Runtime locations (never in the source tree):
   horizontally and half vertically; gaps/dividers use `spacing`; tight metadata
   lines use `round(spacing/4)`.
 - **Custom panels:** use `uikit.lua` (surfaces, metrics, rounded geometry,
-  Pango, scrolling, dividers), `icons.lua`, and `ui.lua` (single-instance
-  exclusivity). Draw with Cairo/Pango, not GTK theme widgets.
+  Pango, scrolling, dividers, row highlights, buttons, `toggle_size`/
+  `draw_toggle`, and `draw_option_entry` for option rows), `icons.lua`, and
+  `ui.lua` (single-instance exclusivity). Draw with Cairo/Pango, not GTK theme
+  widgets. Reuse and extend the shared UIKit components before hand-rolling
+  toggle switches or list/option rows in a dropdown.
 - **Waybar:** generated core at `~/.config/waybar/signal-de/{config.jsonc,style.css}`;
   user `config.jsonc` includes the core and user `style.css` imports it so local
   overrides win. CSS reloads in place, tooltips use descriptions, empty tray is
@@ -321,9 +326,10 @@ Runtime locations (never in the source tree):
   the current config schema (seed only missing configs; never clobber user
   edits).
 - **Contrast guarantees:** Auto palettes and generated Manuscript roles repair
-  text colours to at least 4.5:1 against `bg`, `surface`, `surface_alt`, callout
-  backgrounds and accent fills (`accent_fg` always readable on accent, including
-  after manual accent edits); generated theme files write atomically so
+  text/syntax colours to at least 4.5:1 against `bg`, `surface`, `surface_alt`,
+  code/table/inline-code and callout backgrounds, search highlights and accent
+  fills (`accent_fg` always readable on accent, including after manual accent
+  edits and after role repair); generated theme files write atomically so
   file-watchers reload complete content instead of truncated files.
 - **Generated app themes:** Theme files for installed apps (for example Flectar
   Mail and Manuscript) are generated outputs, not hand-edited settings. Keep
@@ -332,14 +338,24 @@ Runtime locations (never in the source tree):
   `CACHE_TARGETS`, and cache hash so wallpaper changes warm and reuse them.
   Generate both light and dark palettes where the app can switch live; patched
   apps watch the generated file and reload without rewriting user settings.
-  Declare managed outputs in `config_layout.lua` so uninstall cleans them up.
+  Manuscript's patched watcher monitors the config directory for atomic
+  replacement, forces libadwaita's color scheme from the generated `mode`, and
+  refreshes markdown/sourceview/theme tags live; SourceView scheme XML files
+  must be written before the watched palette file so rescans see complete
+  output. Manuscript role contrast is repaired against normal surfaces,
+  code/table/inline-code backgrounds, callouts, and accent fills. Declare
+  managed outputs in `config_layout.lua` so uninstall cleans them up.
 - **Shell prompt and shell integration:** `config/starship/starship.toml.tmpl`
   + `shell_prompt.lua` provide `one-line-light` (default), `one-line-heavy`,
   `two-line-light`, and `two-line-heavy` Signal DE prompt presets. Light
   prompts stay minimal and never use background colours; heavy prompts add
   user@host, duration, and an inverted accent directory pill. Formats include
   Git, Mercurial, Fossil, and Pijul VCS modules, keep to two or three palette
-  tones, and use correct `\n` escapes/read-only styling. Rendered Starship
+  tones, use ANSI-indexed palette colors (never truecolor hex) so already-drawn
+  prompt lines recolor when the terminal's ANSI palette changes live, and use
+  correct `\n` escapes/read-only styling. Apps emitting truecolor RGB cannot be
+  retroactively recolored by the terminal; indexed ANSI output follows the
+  terminal palette. Rendered Starship
   config goes to `$STARSHIP_CONFIG` when set, otherwise
   `$XDG_CONFIG_HOME/starship.toml`; an unmanaged/custom `starship.toml` is
   preserved and shown as **Custom** until a preset is selected. Shell
@@ -484,16 +500,24 @@ Runtime locations (never in the source tree):
   multi-modifier combinations are revealed from either held prefix.
 - **Settings window:** fixed 1024×820 centered overlay (Niri rule + patched
   compositor); clicking outside closes it. Launcher/window search is also
-  1024×820 centered. Sidebar includes Lockscreen, Power, Display, Windows
-  (focus model, opened-link browser focus, shadows, opacity, animations/curves),
-  Theme (colors, style rounding/spacing/padding, wallpaper, icons, fonts, prompt
-  styles), Account (profile, connections, advanced manual accounts), and About
-  Updates at the top (default landing page unless a previous section/scroll
-  position is remembered, including Waybar's settings button); cards keep
-  natural height. Decimal controls with fixed precision (opacity, shadow
-  opacity) always show padded zeros (for example `0.90`). Pages backed by
-  daemon state (Bluetooth, Wi-Fi) refresh while visible and cancel poll timers
-  when leaving the page.
+  1024×820 centered. Sidebar order is About, Account, Date & time, Appearance,
+  Behavior, Display, Network, Bluetooth, Applications, Notifications.
+  Appearance includes color mode, colors, style rounding/spacing/padding,
+  window shadows/opacity/animations, wallpaper, a separate Lockscreen section
+  for lock/login wallpaper, icons, fonts, and prompt styles. Behavior includes window focus model/opened-link focus,
+  lockscreen automation (lock timeout and fade), and power display/suspend idle
+  controls. Legacy page requests and saved page state map removed sections
+  (`theme`/`windows`/`lockscreen`/`screenlocks` to Appearance, `power` to
+  Behavior). About includes Updates (default landing page unless a previous
+  section/scroll position is remembered, including Waybar's settings button);
+  cards keep natural height. Network and Bluetooth device cards expand their
+  Edit/Details section inline directly beneath the selected card (selecting
+  another collapses the previous one), and Network connections are grouped into
+  Internal interfaces, Wireless devices, and Ethernet devices via
+  `Network.connection_group`. Decimal controls with fixed precision (opacity,
+  shadow opacity) always show padded zeros (for example `0.90`). Pages backed
+  by daemon state (Bluetooth, Wi-Fi) refresh while visible and cancel poll
+  timers when leaving the page.
   All configuration edits route through the central descriptor registry and
   `change_setting(id, updates, opts)` in `lib/settings/gui.lua` (with pure
   value/diff helpers in `lib/signal/settings_changes.lua`): descriptors own
@@ -503,21 +527,41 @@ Runtime locations (never in the source tree):
   reverts, multi-key changes (theme mode, lock wallpaper, accent foreground),
   and re-selects clear pending entries consistently. Pending reloads
   (`lib/signal/settings_pending.lua`) merge flags/rebuilds/renderer modes and
-  flush once on Apply Now or window close (`Escape` or click-away); a footer
-  is always present and shows the distinct count of pending changes ("N
-  settings will apply on close [esc]"), empty when there is nothing to apply;
-  the footer text line has single padding above and double padding below.
-  Reset is enabled whenever any touched setting (including immediate ones)
-  differs from the snapshot, restores the config captured when the window
-  opened (plus any avatar backup), and runs the relevant immediate hooks.
-  Non-visual settings (idle timers, fade timing, dim brightness,
+  flush once on Apply Now or window close (`Escape` or click-away). All
+  display, theme, and window visual settings (including colors/modes, fonts,
+  rounding, prompt, shadows, opacity, animations, clock formats, wallpapers,
+  avatar and display outputs) remain deferred and apply behind the fade so
+  immediate re-renders never cause sluggishness or geometry jitter; the
+  Settings window keeps its last applied theme/CSS and custom-drawn controls
+  (such as toggle switches) until Apply Now or Reset so pending Mode/palette
+  edits do not recolor the Settings window prematurely; only the Palette preview
+  swatches, pending color inputs, and prompt preview use the preview theme
+  (`T.load({ preview = true })` must not write `theme.auto.conf`). Only
+  non-visual hooks apply immediately. A footer is always present and shows the
+  distinct count of pending changes ("N settings will apply on close [esc]"),
+  empty when there is nothing to apply; Apply Now appears to the right of Reset
+  only when deferred changes exist, and Reset stays right-aligned when Apply
+  Now is absent; the footer text line has single padding above and double
+  padding below. Reset is enabled whenever any touched setting (including
+  immediate ones) differs from the snapshot, restores the config captured when
+  the window opened (plus any avatar backup), and runs the relevant immediate
+  hooks. Non-visual settings (idle timers, fade timing, dim brightness,
   lock-before-suspend, notifications, app/MIME defaults,
   network/Bluetooth/account actions, browser-focus/open behavior) take effect
   immediately through descriptor hooks and are never deferred or counted in
   the footer; account profile updates rerender login identity without a fade.
   The last section and scroll position persist in
   `~/.cache/signal-de/settings-state` and reopen on the next launch unless an
-  explicit page/section argument or request overrides them. The Waybar/menu
+  explicit page/section argument or request overrides them. Settings pages
+  build their UI from the shared GTK components in
+  `lib/settings/components.lua` (configured by `lib/settings/gui.lua`): section
+  cards and subsection/sub-subsection hierarchy, field/info rows,
+  entries/entry rows, option groups/rows, searchable pickers, steppers,
+  toggle switches/rows, selectable/action cards, selector cards, toggle cards,
+  conditional groups, accordion items, and action button rows. Reuse these
+  components (or extend them cleanly) before writing ad-hoc buttons, entries,
+  switches, option rows, cards, or conditional blocks in Settings.
+  The Waybar/menu
   Settings action passes no page (old `settings about` commands are treated as
   no request) so it restores the remembered section; direct
   `signal-de-settings <page>` still opens that page.

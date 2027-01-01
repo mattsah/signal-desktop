@@ -1,5 +1,5 @@
 diff --git a/src/app.rs b/src/app.rs
-index 3226784..6037752 100644
+index 3226784..ed7831f 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -1,9 +1,16 @@
@@ -19,7 +19,16 @@ index 3226784..6037752 100644
  pub struct ManuscriptApp {
      app: adw::Application,
  }
-@@ -91,56 +98,61 @@ impl ManuscriptApp {
+@@ -16,6 +23,8 @@ impl ManuscriptApp {
+             .build();
+
+         app.connect_startup(|_| {
++            signal_theme::refresh();
++            apply_theme_mode();
+             setup_icon_theme();
+             register_global_css();
+             std::thread::spawn(|| {
+@@ -91,56 +100,85 @@ impl ManuscriptApp {
      }
  }
  
@@ -63,6 +72,30 @@ index 3226784..6037752 100644
 +        bg = p.c("bg"), fg = p.c("fg"), muted = p.c("muted"),
 +        border = p.c("border"), surface = p.c("surface"),
 +    )
++}
++
++/// Make libadwaita follow the appearance recorded in Signal's generated theme
++/// (`ForceLight`/`ForceDark`) instead of depending on asynchronous desktop
++/// color-scheme propagation.
++pub fn apply_theme_mode() {
++    let Some(dark) = signal_theme::mode_is_dark() else {
++        return;
++    };
++    let want = if dark {
++        adw::ColorScheme::ForceDark
++    } else {
++        adw::ColorScheme::ForceLight
++    };
++    let manager = adw::StyleManager::default();
++    if manager.color_scheme() != want {
++        manager.set_color_scheme(want);
++    }
++}
++
++pub fn sync_theme_from_file() {
++    signal_theme::refresh();
++    apply_theme_mode();
++    refresh_theme_css();
 +}
 +
 +pub fn refresh_theme_css() {
@@ -128,23 +161,14 @@ index 3226784..6037752 100644
      if let Some(display) = gtk::gdk::Display::default() {
          gtk::style_context_add_provider_for_display(
              &display,
-@@ -148,6 +160,20 @@ fn register_global_css() {
+@@ -148,6 +186,11 @@ fn register_global_css() {
              gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
          );
      }
 +    THEME_CSS_PROVIDER.with(|cell| *cell.borrow_mut() = Some(provider));
 +    adw::StyleManager::default().connect_dark_notify(|_| refresh_theme_css());
-+    if let Some(path) = signal_theme::theme_path() {
-+        let file = gio::File::for_path(&path);
-+        if let Ok(monitor) =
-+            file.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, None::<&gio::Cancellable>)
-+        {
-+            monitor.connect_changed(|_, _, _, _| {
-+                signal_theme::refresh();
-+                refresh_theme_css();
-+            });
-+            THEME_MONITOR.with(|cell| *cell.borrow_mut() = Some(monitor));
-+        }
++    if let Some(monitor) = signal_theme::watch_theme(sync_theme_from_file) {
++        THEME_MONITOR.with(|cell| *cell.borrow_mut() = Some(monitor));
 +    }
  }
  
@@ -672,10 +696,10 @@ index 845b64e..ad67a53 100644
          tag.set_priority(table.size() - 1);
 diff --git a/src/signal_theme.rs b/src/signal_theme.rs
 new file mode 100644
-index 0000000..eca8baa
+index 0000000..a730a6c
 --- /dev/null
 +++ b/src/signal_theme.rs
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,280 @@
 +//! Signal Desktop theme bridge. Reads the generated
 +//! `~/.config/signal-de/manuscript-theme.conf` palette and exposes the active
 +//! markdown/code colours plus a GtkSourceView style scheme name.
@@ -685,6 +709,9 @@ index 0000000..eca8baa
 +use std::hash::{Hash, Hasher};
 +use std::path::PathBuf;
 +use std::sync::{Arc, RwLock};
++
++use gtk::gio;
++use gtk::prelude::*;
 +
 +#[derive(Clone, Debug)]
 +pub struct Palette {
@@ -707,6 +734,7 @@ index 0000000..eca8baa
 +
 +type Pair = (Arc<Palette>, Arc<Palette>); // (light, dark)
 +static CACHE: RwLock<Option<Pair>> = RwLock::new(None);
++static MODE: RwLock<Option<bool>> = RwLock::new(None);
 +
 +pub fn theme_path() -> Option<PathBuf> {
 +    dirs::config_dir().map(|d| d.join("signal-de").join("manuscript-theme.conf"))
@@ -719,6 +747,9 @@ index 0000000..eca8baa
 +/// Force the next `active()` call to re-read the generated theme file.
 +pub fn refresh() {
 +    if let Ok(mut guard) = CACHE.write() {
++        *guard = None;
++    }
++    if let Ok(mut guard) = MODE.write() {
 +        *guard = None;
 +    }
 +}
@@ -833,9 +864,10 @@ index 0000000..eca8baa
 +    }
 +}
 +
-+fn load_pair() -> Pair {
++fn load_pair() -> (Pair, Option<bool>) {
 +    let light = legacy_map(false);
 +    let dark = legacy_map(true);
++    let mut mode = None;
 +    if let Some(path) = theme_path() {
 +        if let Ok(text) = std::fs::read_to_string(path) {
 +            let mut lm = light;
@@ -849,21 +881,29 @@ index 0000000..eca8baa
 +                    continue;
 +                };
 +                let value = value.trim().to_string();
-+                if let Some(k) = key.strip_prefix("light_") {
++                if key == "mode" {
++                    mode = Some(value != "light");
++                } else if let Some(k) = key.strip_prefix("light_") {
 +                    lm.insert(k.to_string(), value);
 +                } else if let Some(k) = key.strip_prefix("dark_") {
 +                    dm.insert(k.to_string(), value);
 +                }
 +            }
 +            return (
-+                Arc::new(build_palette(lm)),
-+                Arc::new(build_palette(dm)),
++                (
++                    Arc::new(build_palette(lm)),
++                    Arc::new(build_palette(dm)),
++                ),
++                mode,
 +            );
 +        }
 +    }
 +    (
-+        Arc::new(build_palette(light)),
-+        Arc::new(build_palette(dark)),
++        (
++            Arc::new(build_palette(light)),
++            Arc::new(build_palette(dark)),
++        ),
++        mode,
 +    )
 +}
 +
@@ -873,11 +913,55 @@ index 0000000..eca8baa
 +            return pair.clone();
 +        }
 +    }
-+    let pair = load_pair();
++    let (pair, mode) = load_pair();
++    if let Ok(mut guard) = MODE.write() {
++        *guard = mode;
++    }
 +    if let Ok(mut guard) = CACHE.write() {
 +        *guard = Some(pair.clone());
 +    }
 +    pair
++}
++
++/// Explicit appearance requested by the generated Signal theme, if present.
++pub fn mode_is_dark() -> Option<bool> {
++    let _ = ensure_loaded();
++    MODE.read().ok().and_then(|guard| *guard)
++}
++
++fn is_theme_file(file: Option<&gio::File>) -> bool {
++    file.and_then(|f| f.path())
++        .and_then(|path| path.file_name().map(|name| name == "manuscript-theme.conf"))
++        .unwrap_or(false)
++}
++
++/// Watch the Signal config directory for atomic replacements of the generated
++/// theme file. Watching the directory (rather than the file inode) survives
++/// write-temp-then-rename updates and catches file creation.
++pub fn watch_theme<F: Fn() + 'static>(callback: F) -> Option<gio::FileMonitor> {
++    let dir = theme_path()?.parent()?.to_path_buf();
++    let monitor = gio::File::for_path(dir)
++        .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, None::<&gio::Cancellable>)
++        .ok()?;
++    monitor.connect_changed(move |_, file, other, event| {
++        use gio::FileMonitorEvent as E;
++        if !matches!(
++            event,
++            E::Changed
++                | E::ChangesDoneHint
++                | E::Created
++                | E::Moved
++                | E::MovedIn
++                | E::Renamed
++                | E::Deleted
++        ) {
++            return;
++        }
++        if is_theme_file(Some(file)) || is_theme_file(other) {
++            callback();
++        }
++    });
++    Some(monitor)
 +}
 +
 +pub fn active(is_dark: bool) -> Arc<Palette> {
@@ -897,7 +981,7 @@ index 0000000..eca8baa
 +    }
 +}
 diff --git a/src/window.rs b/src/window.rs
-index 3ee5c3f..86056fe 100644
+index 3ee5c3f..3cdbec4 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -13,6 +13,7 @@ use crate::history::{History, Location, Pos};
@@ -934,10 +1018,15 @@ index 3ee5c3f..86056fe 100644
          let table = buf.tag_table();
          let cur_table_size = table.size();
          // Re-promote priority only when sourceview has added new syntax tags
-@@ -2957,24 +2961,48 @@ impl ManuscriptWindow {
-                 if imp.current_file.borrow().is_some() {
-                     win.refresh_view();
-                 }
+@@ -2952,29 +2956,80 @@ impl ManuscriptWindow {
+             #[weak(rename_to = win)]
+             self,
+             move |_| {
+-                // Re-render when theme changes
+                 let imp = win.imp();
+-                if imp.current_file.borrow().is_some() {
+-                    win.refresh_view();
+-                }
 -                // Update sourceview color scheme
                  let is_dark = win.is_dark_theme();
 -                let scheme_name = if is_dark { "Adwaita-dark" } else { "Adwaita" };
@@ -946,57 +1035,86 @@ index 3ee5c3f..86056fe 100644
 -                    if let Some(view) = imp.edit_view.borrow().as_ref() {
 -                        if let Some(buf) = view.buffer().downcast_ref::<sourceview5::Buffer>() {
 -                            buf.set_style_scheme(Some(&scheme));
--                        }
-+                if let Some(view) = imp.edit_view.borrow().as_ref() {
-+                    if let Some(buf) = view.buffer().downcast_ref::<sourceview5::Buffer>() {
-+                        apply_signal_scheme(buf, is_dark);
++                win.refresh_theme_tags(is_dark);
++                for view in [&imp.edit_view, &imp.split_edit_view] {
++                    if let Some(sv) = view.borrow().as_ref() {
++                        if let Some(buf) = sv.buffer().downcast_ref::<sourceview5::Buffer>() {
++                            apply_signal_scheme(buf, is_dark);
+                         }
                      }
 -                    if let Some(view) = imp.split_edit_view.borrow().as_ref() {
 -                        if let Some(buf) = view.buffer().downcast_ref::<sourceview5::Buffer>() {
 -                            buf.set_style_scheme(Some(&scheme));
--                        }
-+                };
-+                if let Some(view) = imp.split_edit_view.borrow().as_ref() {
-+                    if let Some(buf) = view.buffer().downcast_ref::<sourceview5::Buffer>() {
-+                        apply_signal_scheme(buf, is_dark);
++                }
++                let config = imp.config.borrow().clone();
++                win.apply_config(config);
++            }
++        ));
++        if let Some(monitor) = signal_theme::watch_theme(glib::clone!(
++            #[weak(rename_to = win)]
++            self,
++            move || {
++                crate::app::sync_theme_from_file();
++                let imp = win.imp();
++                let is_dark = win.is_dark_theme();
++                for view in [&imp.edit_view, &imp.split_edit_view] {
++                    if let Some(sv) = view.borrow().as_ref() {
++                        if let Some(buf) = sv.buffer().downcast_ref::<sourceview5::Buffer>() {
++                            apply_signal_scheme(buf, is_dark);
+                         }
                      }
--                }
-+                };
+                 }
++                win.refresh_theme_tags(is_dark);
++                let config = imp.config.borrow().clone();
++                win.apply_config(config);
              }
-         ));
-+        if let Some(path) = signal_theme::theme_path() {
-+            let file = gio::File::for_path(&path);
-+            if let Ok(monitor) =
-+                file.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, None::<&gio::Cancellable>)
-+            {
-+                monitor.connect_changed(glib::clone!(
-+                    #[weak(rename_to = win)]
-+                    self,
-+                    move |_, _, _, _| {
-+                        signal_theme::refresh();
-+                        crate::app::refresh_theme_css();
-+                        let imp = win.imp();
-+                        let is_dark = win.is_dark_theme();
-+                        for view in [&imp.edit_view, &imp.split_edit_view] {
-+                            if let Some(sv) = view.borrow().as_ref() {
-+                                if let Some(buf) =
-+                                    sv.buffer().downcast_ref::<sourceview5::Buffer>()
-+                                {
-+                                    apply_signal_scheme(buf, is_dark);
-+                                }
-+                            }
-+                        }
-+                        let config = imp.config.borrow().clone();
-+                        win.apply_config(config);
-+                    }
-+                ));
-+                self.imp().theme_monitor.replace(Some(monitor));
+-        ));
++        )) {
++            self.imp().theme_monitor.replace(Some(monitor));
++        }
++    }
++
++    /// Refresh ephemeral palette-coloured tags that survive markdown renders.
++    fn refresh_theme_tags(&self, is_dark: bool) {
++        let palette = signal_theme::active(is_dark);
++        let imp = self.imp();
++        let mut buffers = Vec::new();
++        if let Some(view) = imp.text_view.borrow().as_ref() {
++            buffers.push(view.buffer());
++        }
++        if let Some(view) = imp.split_render_view.borrow().as_ref() {
++            buffers.push(view.buffer());
++        }
++        if let Some(view) = imp.edit_view.borrow().as_ref() {
++            buffers.push(view.buffer());
++        }
++        if let Some(view) = imp.split_edit_view.borrow().as_ref() {
++            buffers.push(view.buffer());
++        }
++        for buffer in buffers {
++            let table = buffer.tag_table();
++            if let Some(tag) = table.lookup("search-match") {
++                tag.set_foreground(Some(palette.c("search_match_fg")));
++                tag.set_background(Some(palette.c("search_match_bg")));
++            }
++            if let Some(tag) = table.lookup("search-current") {
++                tag.set_foreground(Some(palette.c("search_current_fg")));
++                tag.set_background(Some(palette.c("search_current_bg")));
++            }
++            if let Some(tag) = table.lookup("replace-flash") {
++                tag.set_background(Some(palette.c("replace_flash_bg")));
++            }
++            if let Some(tag) = table.lookup("focus-dim") {
++                tag.set_foreground(Some(palette.c("muted")));
++            }
++            if let Some(tag) = table.lookup("welcome-subtitle") {
++                tag.set_foreground(Some(palette.c("muted")));
 +            }
 +        }
      }
  
      /// Capture keyboard shortcuts before GtkSourceView consumes them.
-@@ -3209,10 +3237,11 @@ impl ManuscriptWindow {
+@@ -3209,10 +3264,11 @@ impl ManuscriptWindow {
                  tag_table.add(&welcome_tag);
              }
  
@@ -1009,7 +1127,7 @@ index 3ee5c3f..86056fe 100644
                  .justification(gtk::Justification::Center)
                  .build();
              if tag_table.lookup("welcome-subtitle").is_none() {
-@@ -3856,19 +3885,20 @@ impl ManuscriptWindow {
+@@ -3856,19 +3912,20 @@ impl ManuscriptWindow {
          // Remove old search-match / search-current tags
          let start = buffer.start_iter();
          let end = buffer.end_iter();
@@ -1034,7 +1152,7 @@ index 3ee5c3f..86056fe 100644
                  .build();
              buffer.tag_table().add(&tag);
              // Bump priority to top so green wins over yellow when both apply
-@@ -3927,7 +3957,7 @@ impl ManuscriptWindow {
+@@ -3927,7 +3984,7 @@ impl ManuscriptWindow {
                      let mut table_offsets = Vec::new();
                      for cell in cells {
                          let cb = cell.buffer();
@@ -1043,7 +1161,7 @@ index 3ee5c3f..86056fe 100644
                          let mut offs = Vec::new();
                          let mut cmarks = Vec::new();
                          let mut it = cb.start_iter();
-@@ -4800,11 +4830,10 @@ impl ManuscriptWindow {
+@@ -4800,11 +4857,10 @@ impl ManuscriptWindow {
      /// so the user can see what just changed. Tag is removed after 1.2s.
      fn flash_replace_highlight(&self, buffer: &gtk::TextBuffer, start_offset: i32, end_offset: i32) {
          if buffer.tag_table().lookup("replace-flash").is_none() {
@@ -1057,7 +1175,15 @@ index 3ee5c3f..86056fe 100644
                  .build();
              buffer.tag_table().add(&tag);
          }
-@@ -5646,14 +5675,15 @@ fn render_hash(content: &str, is_dark: bool) -> u64 {
+@@ -5634,6 +5690,7 @@ fn render_hash(content: &str, is_dark: bool) -> u64 {
+     let mut h = DefaultHasher::new();
+     content.hash(&mut h);
+     is_dark.hash(&mut h);
++    signal_theme::active(is_dark).tag().hash(&mut h);
+     let v = h.finish();
+     // Reserve 0 as the "no previous render yet" sentinel so the first render
+     // always runs even on the rare hash collision with the initial zero.
+@@ -5646,14 +5703,15 @@ fn render_hash(content: &str, is_dark: bool) -> u64 {
  
  /// Register the `focus-dim` tag on a TextBuffer's tag table if absent.
  /// Neutral mid-gray works for both light and dark themes.
@@ -1075,7 +1201,7 @@ index 3ee5c3f..86056fe 100644
          .build();
      table.add(&tag);
  }
-@@ -5687,6 +5717,22 @@ fn scroll_source_view_to_line(sv: &sourceview5::View, line: i32) {
+@@ -5687,6 +5745,22 @@ fn scroll_source_view_to_line(sv: &sourceview5::View, line: i32) {
      buf.delete_mark(&mark);
  }
  
@@ -1098,7 +1224,7 @@ index 3ee5c3f..86056fe 100644
  fn create_source_view(config: &AppConfig) -> sourceview5::View {
      let buffer = sourceview5::Buffer::new(None::<&gtk::TextTagTable>);
      buffer.set_max_undo_levels(u32::MAX); // unlimited undo
-@@ -5696,12 +5742,7 @@ fn create_source_view(config: &AppConfig) -> sourceview5::View {
+@@ -5696,12 +5770,7 @@ fn create_source_view(config: &AppConfig) -> sourceview5::View {
          buffer.set_language(Some(&lang));
      }
  
@@ -1112,7 +1238,7 @@ index 3ee5c3f..86056fe 100644
  
      let view = sourceview5::View::with_buffer(&buffer);
      view.set_editable(true);
-@@ -6185,10 +6226,12 @@ fn apply_font_css_cached(
+@@ -6185,10 +6254,12 @@ fn apply_font_css_cached(
  }
  
  fn build_font_css(class: &str, config: &AppConfig, zoom: f64) -> String {

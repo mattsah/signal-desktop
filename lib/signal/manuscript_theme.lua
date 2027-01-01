@@ -68,21 +68,14 @@ function M.roles(p)
   local muted = readable_against_all(p.muted or "#b2a49f", base_bgs, 4.5)
   local accent = readable_against_all(p.accent or "#f05a56", base_bgs, 4.5)
   local urgent = readable_against_all(p.urgent or accent, base_bgs, 4.5)
-  local accent_fg = r.accent_fg
-  if not (accent_fg and Auto.contrast(accent_fg, accent) >= 4.5) then
-    accent_fg = Auto.accent_foreground(accent, appearance)
-  end
-  r.fg, r.muted, r.accent, r.urgent, r.accent_fg =
-    fg, muted, accent, urgent, accent_fg
+  r.fg, r.muted, r.accent, r.urgent = fg, muted, accent, urgent
 
-  for i = 1, 6 do
+  -- Keep every ANSI text role readable on base surfaces; callout backgrounds
+  -- repair them again against their tinted backgrounds below.
+  for i = 0, 15 do
     local key = "ansi" .. i
-    r[key] = readable_against_all(r[key] or accent, base_bgs, 4.5)
-  end
-  r.ansi8 = readable_against_all(r.ansi8 or muted, base_bgs, 4.5)
-  for i = 9, 14 do
-    local key = "ansi" .. i
-    r[key] = readable_against_all(r[key] or accent, base_bgs, 4.5)
+    local fallback = (i == 0 and bg) or (i == 8 and muted) or accent
+    r[key] = readable_against_all(r[key] or fallback, base_bgs, 4.5)
   end
 
   local callout_texts = { fg, muted }
@@ -101,24 +94,40 @@ function M.roles(p)
     r.callout_note_bg, r.callout_tip_bg, r.callout_warning_bg,
     r.callout_danger_bg, r.callout_important_bg,
   }
-  r.accent = readable_against_all(r.accent, content_bgs, 4.5)
-  r.urgent = readable_against_all(r.urgent, content_bgs, 4.5)
+  -- Every foreground/text role, including syntax ANSI roles, must stay readable
+  -- on every content background (normal surfaces, code/table blocks, callouts).
+  r.fg = readable_against_all(fg, content_bgs, 4.5)
+  r.muted = readable_against_all(muted, content_bgs, 4.5)
+  r.accent = readable_against_all(accent, content_bgs, 4.5)
+  r.urgent = readable_against_all(urgent, content_bgs, 4.5)
+  for i = 0, 15 do
+    local key = "ansi" .. i
+    r[key] = readable_against_all(r[key], content_bgs, 4.5)
+  end
 
-  r.inline_code_fg = readable(r.ansi3 or mix(accent, fg, 0.55), r.inline_code_bg, 4.5)
-  r.quote_fg = readable(mix(fg, muted, 0.45), r.quote_bg, 4.5)
-  r.code_fg = readable(fg, r.code_bg, 4.5)
+  -- Recompute accent foreground after the final accent repair so accent fills
+  -- always retain readable text.
+  local accent_fg = p.accent_fg or r.accent_fg
+  if not (accent_fg and Auto.contrast(accent_fg, r.accent) >= 4.5) then
+    accent_fg = Auto.accent_foreground(r.accent, appearance)
+  end
+  r.accent_fg = accent_fg
+
+  r.inline_code_fg = readable(r.ansi3 or mix(r.accent, r.fg, 0.55), r.inline_code_bg, 4.5)
+  r.quote_fg = readable(mix(r.fg, r.muted, 0.45), r.quote_bg, 4.5)
+  r.code_fg = readable(r.fg, r.code_bg, 4.5)
 
   local h1 = r.accent
-  local h2 = mix(r.accent, fg, 0.12)
-  local h3 = mix(r.accent, fg, 0.24)
-  local h4 = mix(r.accent, fg, 0.36)
-  local h5 = mix(r.accent, fg, 0.48)
+  local h2 = mix(r.accent, r.fg, 0.12)
+  local h3 = mix(r.accent, r.fg, 0.24)
+  local h4 = mix(r.accent, r.fg, 0.36)
+  local h5 = mix(r.accent, r.fg, 0.48)
   r.h1 = readable_against_all(h1, content_bgs, 4.5)
   r.h2 = readable_against_all(h2, content_bgs, 4.5)
   r.h3 = readable_against_all(h3, content_bgs, 4.5)
   r.h4 = readable_against_all(h4, content_bgs, 4.5)
   r.h5 = readable_against_all(h5, content_bgs, 4.5)
-  r.h6 = readable_against_all(muted, content_bgs, 4.5)
+  r.h6 = readable_against_all(r.muted, content_bgs, 4.5)
 
   r.link = readable_against_all(r.accent, content_bgs, 4.5)
   r.wikilink = readable_against_all(
@@ -129,7 +138,8 @@ function M.roles(p)
   r.search_match_fg = readable(bg, r.search_match_bg, 4.5)
   r.search_current_bg = r.ansi2 or r.accent
   r.search_current_fg = readable(bg, r.search_current_bg, 4.5)
-  r.replace_flash_bg = tinted_bg(bg, r.ansi2 or r.accent, 0.35, { fg }, 4.5)
+  r.replace_flash_bg = tinted_bg(bg, r.ansi2 or r.accent, 0.35,
+    { r.fg, r.muted, r.accent, r.link, r.wikilink }, 4.5)
   return r
 end
 

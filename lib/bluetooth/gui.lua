@@ -184,8 +184,7 @@ function M.run()
     local title_layout, _, title_h = layout_text(cr, "Bluetooth", desc_label, inner_w)
     L.title = { layout = title_layout, x = x, y = y, h = title_h }
 
-    local sw_h = math.max(18, math.floor(base_font * 96 / 72 * 1.55 + 0.5))
-    local sw_w = math.max(34, math.floor(sw_h * 1.85))
+    local sw_h, sw_w = UIKit.toggle_size(base_font, spacing)
     local toggle = {
       x = panel_x + panel_w - padding - sw_w,
       y = y + math.floor((title_h - sw_h) / 2),
@@ -368,20 +367,7 @@ function M.run()
     -- Toggle switch.
     local tg = L.toggle
     local tg_hover = point_in(tg, state.pointer.x, state.pointer.y)
-    cr:new_path()
-    rounded_rect(cr, tg.x, tg.y, tg.w, tg.h, tg.h / 2)
-    set_color(cr, (st.powered and not tg_hover) and t.accent or
-      (tg_hover and t.accent or t.surface_alt), 1)
-    cr:fill_preserve()
-    cr:set_line_width(1)
-    set_color(cr, (tg_hover or st.powered) and t.accent or t.border, 1)
-    cr:stroke()
-    local knob_r = math.max(3, tg.h / 2 - math.max(2, math.floor(spacing / 5 + 0.5)))
-    local knob_x = st.powered and (tg.x + tg.w - tg.h / 2) or (tg.x + tg.h / 2)
-    cr:new_path()
-    cr:arc(knob_x, tg.y + tg.h / 2, knob_r, 0, 2 * math.pi)
-    set_color(cr, st.powered and t.accent_fg or t.muted, 1)
-    cr:fill()
+    UIKit.draw_toggle(cr, tg, st.powered, t, { hover = tg_hover, spacing = spacing })
 
     if L.status then
       draw_text(cr, L.status.layout, L.status.x, L.status.y, L.status.color or t.muted, 1)
@@ -423,40 +409,46 @@ function M.run()
         local dev = row.device
         local hover = point_in(row, state.pointer.x, state.pointer.y)
         local selected = row.index == state.selected
-        if hover or selected then
-          UIKit.draw_row_highlight(cr, row, t, corner)
-        end
         local glyph = DEVICE_GLYPHS[dev.icon] or "\u{e1a7}"
-        Icons.draw_centered(cr, glyph,
-          math.floor(row.x + button_padding + icon_col / 2),
-          math.floor(row.y + row.h / 2),
-          desc_icon, dev.connected and t.accent or t.muted, 1)
 
         local action = row.action
-        local action_hover = action and point_in(action.rect,
-          state.pointer.x, state.pointer.y)
         local text_x = row.x + button_padding + icon_col + gap
         local right_boundary = action and (action.rect.x - gap)
           or (row.x + row.w - button_padding)
         local text_w = math.max(40, right_boundary - text_x)
-        local title_layout, _, title_h = layout_text(cr, dev.name, desc_title, text_w)
         local sub_text = (dev.blocked and "Blocked")
           or dev.connected and "Connected"
           or (dev.paired and "Paired" or "Available")
         sub_text = sub_text .. " · " .. dev.address
-        local sub_layout = layout_text(cr, sub_text, desc_sub, text_w)
-        local title_y = row.y + math.floor((row.h - (title_h + tight + sub_sample_h)) / 2)
-        draw_text(cr, title_layout, text_x, title_y, t.fg, 1)
-        draw_text(cr, sub_layout, text_x, title_y + title_h + tight,
-          dev.connected and t.accent or (dev.blocked and t.urgent or t.muted), 1)
-        if action then
-          Icons.draw_centered(cr, dev.connected and "\u{e16f}" or "\u{e157}",
-            math.floor(action.rect.x + action.rect.w / 2),
-            math.floor(action.rect.y + action.rect.h / 2),
-            desc_icon_small,
-            (action_hover or hover) and t.accent
-              or (dev.connected and t.accent or t.muted), 1)
-        end
+        UIKit.draw_option_entry(cr, {
+          row = row, tight = tight, corner = corner,
+          highlight = hover or selected,
+          pad_x = button_padding, leading_width = icon_col, gap = gap,
+          text_w = text_w,
+          title = dev.name, subtitle = sub_text,
+          title_desc = desc_title, sub_desc = desc_sub,
+          sub_sample_h = sub_sample_h,
+          title_color = t.fg,
+          subtitle_color = dev.connected and t.accent
+            or (dev.blocked and t.urgent or t.muted),
+          leading = function(_, r, lw, alpha)
+            Icons.draw_centered(cr, glyph,
+              math.floor(r.x + button_padding + lw / 2),
+              math.floor(r.y + r.h / 2),
+              desc_icon, dev.connected and t.accent or t.muted, alpha)
+          end,
+          trailing = function(_, _, alpha)
+            if not action then return end
+            local action_hover = point_in(action.rect,
+              state.pointer.x, state.pointer.y)
+            Icons.draw_centered(cr, dev.connected and "\u{e16f}" or "\u{e157}",
+              math.floor(action.rect.x + action.rect.w / 2),
+              math.floor(action.rect.y + action.rect.h / 2),
+              desc_icon_small,
+              (action_hover or hover) and t.accent
+                or (dev.connected and t.accent or t.muted), alpha)
+          end,
+        }, t)
       end
       if L.scrollbar then
         local n = #state.devices

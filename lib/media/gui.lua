@@ -484,19 +484,6 @@ function M.run()
       local icon_col_w = math.max(sample_h, button_padding)
       for _, sink in ipairs(L.sinks) do
         local hover = point_in(sink, state.pointer.x, state.pointer.y)
-        if sink.default or hover then
-          cr:new_path()
-          rounded_rect(cr, sink.x, sink.y, sink.w, sink.h, math.max(2, corner / 2))
-          set_color(cr, t.surface_alt, 1)
-          cr:fill_preserve()
-          cr:set_line_width(1)
-          set_color(cr, (hover or sink.default) and t.accent or t.border, 1)
-          cr:stroke()
-        end
-        Icons.draw_centered(cr, "\u{e32d}",
-          sink.x + button_padding + icon_col_w / 2, sink.y + sink.h / 2,
-          desc_icon, sink.default and t.accent or t.muted, 1)
-
         local check_layout, cw, ch = nil, 0, 0
         local right_w = 0
         if sink.default then
@@ -505,7 +492,6 @@ function M.run()
         end
         local text_x = sink.x + button_padding + icon_col_w + gap
         local text_w = math.max(20, sink.w - button_padding - icon_col_w - gap - gap - right_w)
-        local name_layout, _, name_h = layout_text(cr, sink.name, desc_title, text_w)
         local sub_text
         if sink.kind == "card" then
           sub_text = (sink.description and sink.description ~= "") and sink.description
@@ -515,17 +501,29 @@ function M.run()
         else
           sub_text = "Available output"
         end
-        local sub_layout = layout_text(cr, sub_text, desc_sub, text_w)
-        local text_block_h = name_h + tight + sub_h
-        local text_y = sink.y + math.floor((sink.h - text_block_h) / 2)
-        draw_text(cr, name_layout, text_x, text_y, t.fg, 1)
-        draw_text(cr, sub_layout, text_x, text_y + name_h + tight,
-          sink.default and t.accent or t.muted, 1)
-        if check_layout then
-          Icons.draw_centered(cr, "\u{e5ca}",
-            sink.x + sink.w - button_padding - cw / 2, sink.y + sink.h / 2,
-            desc_icon_small, t.accent, 1)
-        end
+        UIKit.draw_option_entry(cr, {
+          row = sink, tight = tight, corner = corner,
+          highlight = sink.default or hover,
+          pad_x = button_padding, leading_width = icon_col_w, gap = gap,
+          text_x = text_x, text_w = text_w,
+          title = sink.name, subtitle = sub_text,
+          title_desc = desc_title, sub_desc = desc_sub,
+          sub_sample_h = sub_h,
+          title_color = t.fg,
+          subtitle_color = sink.default and t.accent or t.muted,
+          leading = function(_, r, lw, alpha)
+            Icons.draw_centered(cr, "\u{e32d}",
+              r.x + button_padding + lw / 2, r.y + r.h / 2,
+              desc_icon, sink.default and t.accent or t.muted, alpha)
+          end,
+          trailing = function(_, _, alpha)
+            if check_layout then
+              Icons.draw_centered(cr, "\u{e5ca}",
+                sink.x + sink.w - button_padding - cw / 2, sink.y + sink.h / 2,
+                desc_icon_small, t.accent, alpha)
+            end
+          end,
+        }, t)
       end
     end
 

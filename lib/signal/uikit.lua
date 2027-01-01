@@ -190,6 +190,88 @@ function M.measure_row(cr, desc_text, desc_sub, tight, row_pad_y)
   return sample_layout, sample_h, sub_layout, sub_h, row_h
 end
 
+-- Shared toggle-switch geometry and drawing (Cairo dropdowns and Settings).
+function M.toggle_size(base_font, spacing)
+  local px = (tonumber(base_font) or 12) * 96 / 72
+  local sw_h = math.max(18, math.floor(px * 1.55 + 0.5))
+  local sw_w = math.max(34, math.floor(sw_h * 1.85))
+  local knob_r = math.max(3, sw_h / 2 - math.max(2,
+    math.floor((tonumber(spacing) or 10) / 5 + 0.5)))
+  return sw_h, sw_w, knob_r
+end
+
+function M.draw_toggle(cr, toggle, active, t, opts)
+  opts = opts or {}
+  local alpha = opts.alpha or 1
+  local hover = opts.hover == true
+  local highlight = opts.highlight_hover ~= false
+  local accented = active or (highlight and hover)
+  cr:new_path()
+  M.rounded_rect(cr, toggle.x, toggle.y, toggle.w, toggle.h, toggle.h / 2)
+  M.set_color(cr, accented and t.accent or t.surface_alt, alpha)
+  cr:fill_preserve()
+  cr:set_line_width(1)
+  M.set_color(cr, accented and t.accent or t.border, alpha)
+  cr:stroke()
+  local knob_r = opts.knob_r or math.max(3,
+    toggle.h / 2 - math.max(2, math.floor((opts.spacing or 10) / 5 + 0.5)))
+  local knob_x = active and (toggle.x + toggle.w - toggle.h / 2)
+    or (toggle.x + toggle.h / 2)
+  cr:new_path()
+  cr:arc(knob_x, toggle.y + toggle.h / 2, knob_r, 0, 2 * math.pi)
+  M.set_color(cr, active and t.accent_fg or t.muted, alpha)
+  cr:fill()
+end
+
+-- Shared option/entry row renderer for the Cairo dropdowns. Callers may draw
+-- leading icons and trailing controls through callbacks while typography,
+-- highlight, and layout stay identical across Wi-Fi, Bluetooth, media, quick
+-- settings, power, and notification surfaces.
+function M.draw_option_entry(cr, opts, t)
+  opts = opts or {}
+  local row = opts.row
+  local tight = opts.tight or 1
+  local alpha = opts.alpha or 1
+  if opts.highlight then
+    M.draw_row_highlight(cr, row, t, opts.corner or 5)
+  end
+  local leading_w = opts.leading_width or 0
+  if opts.leading then opts.leading(cr, row, leading_w, alpha) end
+  local pad_x = opts.pad_x or 0
+  local gap = opts.gap or 0
+  local text_x = opts.text_x or (row.x + pad_x + leading_w +
+    (leading_w > 0 and gap or 0))
+  local trailing_reserve = opts.trailing_reserve or 0
+  local right_x = opts.right_x or (row.x + row.w - pad_x - trailing_reserve -
+    (trailing_reserve > 0 and gap or 0))
+  local text_w = opts.text_w or math.max(40, right_x - text_x)
+  local title_layout, _, title_h =
+    M.layout_text(cr, opts.title or "", opts.title_desc, text_w)
+  local sub_layout, sub_h = nil, opts.sub_sample_h
+  if opts.subtitle ~= nil and opts.subtitle ~= "" then
+    local layout, _, sh = M.layout_text(cr, opts.subtitle, opts.sub_desc, text_w)
+    sub_layout = layout
+    sub_h = sub_h or sh
+  end
+  local total_h = title_h + (sub_layout and (tight + (sub_sample_h or sub_h or 0)) or 0)
+  local title_y = opts.center_single
+    and (row.y + math.floor((row.h - title_h) / 2))
+    or (row.y + math.floor((row.h - total_h) / 2))
+  M.draw_text(cr, title_layout, text_x, title_y,
+    opts.title_color or t.fg, alpha * (opts.title_alpha or 1))
+  if sub_layout then
+    M.draw_text(cr, sub_layout, text_x, title_y + title_h + tight,
+      opts.subtitle_color or t.muted, alpha)
+  end
+  local info = {
+    text_x = text_x, text_w = text_w, right_x = right_x,
+    title_layout = title_layout, title_y = title_y, title_h = title_h,
+    sub_layout = sub_layout, sub_h = sub_h or 0,
+  }
+  if opts.trailing then opts.trailing(cr, info, alpha) end
+  return info
+end
+
 function M.draw_scrollbar(cr, sb, t, scroll, max_scroll, visible_count, total_count)
   local track_h = sb.h
   local thumb_h = math.max(18, math.floor(track_h * visible_count / total_count))

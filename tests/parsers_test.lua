@@ -622,6 +622,14 @@ tests["Manuscript theme derives roles and renders palette templates"] = function
     "PHP fences start in PHP mode without requiring <?php")
   H.contains(patch, 'add("entity.name.type, support.type"',
     "storage.type stays a type scope instead of overriding keywords")
+  H.contains(patch, "mode_is_dark", "generated mode is authoritative")
+  H.contains(patch, "adw::ColorScheme::ForceLight", "light mode forces libadwaita light live")
+  H.contains(patch, "adw::ColorScheme::ForceDark", "dark mode forces libadwaita dark live")
+  H.contains(patch, "monitor_directory", "theme watcher survives atomic replacement")
+  H.contains(patch, "sync_theme_from_file", "theme changes refresh palette, scheme and CSS")
+  H.contains(patch, "refresh_theme_tags", "ephemeral search/status tags refresh on theme change")
+  H.contains(patch, "signal_theme::active(is_dark).tag().hash(&mut h)",
+    "render cache includes the palette tag")
 end
 
 -- Battery sysfs + Waybar payload -------------------------------------------

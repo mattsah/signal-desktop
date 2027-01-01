@@ -217,8 +217,7 @@ function M.run()
     local title_layout, _, title_h = layout_text(cr, "Wi-Fi", desc_label, inner_w)
     L.title = { layout = title_layout, x = x, y = y, h = title_h }
 
-    local sw_h = math.max(18, math.floor(base_font * 96 / 72 * 1.55 + 0.5))
-    local sw_w = math.max(34, math.floor(sw_h * 1.85))
+    local sw_h, sw_w = UIKit.toggle_size(base_font, spacing)
     local toggle = {
       x = panel_x + panel_w - padding - sw_w,
       y = y + math.floor((title_h - sw_h) / 2),
@@ -470,20 +469,7 @@ function M.run()
     -- Toggle switch.
     local tg = L.toggle
     local tg_hover = point_in(tg, state.pointer.x, state.pointer.y)
-    cr:new_path()
-    rounded_rect(cr, tg.x, tg.y, tg.w, tg.h, tg.h / 2)
-    set_color(cr, (st.enabled and not tg_hover) and t.accent or
-      (tg_hover and t.accent or t.surface_alt), 1)
-    cr:fill_preserve()
-    cr:set_line_width(1)
-    set_color(cr, (tg_hover or st.enabled) and t.accent or t.border, 1)
-    cr:stroke()
-    local knob_r = math.max(3, tg.h / 2 - math.max(2, math.floor(spacing / 5 + 0.5)))
-    local knob_x = st.enabled and (tg.x + tg.w - tg.h / 2) or (tg.x + tg.h / 2)
-    cr:new_path()
-    cr:arc(knob_x, tg.y + tg.h / 2, knob_r, 0, 2 * math.pi)
-    set_color(cr, st.enabled and t.accent_fg or t.muted, 1)
-    cr:fill()
+    UIKit.draw_toggle(cr, tg, st.enabled, t, { hover = tg_hover, spacing = spacing })
 
     if L.error then
       draw_text(cr, L.error.layout, L.error.x, L.error.y, t.urgent, 1)
@@ -587,15 +573,6 @@ function M.run()
         local net = row.network
         local hover = point_in(row, state.pointer.x, state.pointer.y)
         local selected = row.index == state.selected
-        -- Highlight the connected network like the selected audio device,
-        -- plus keyboard/hover selection.
-        if hover or selected or net.active then
-          UIKit.draw_row_highlight(cr, row, t, corner)
-        end
-        Icons.draw_centered(cr, "\u{e63e}",
-          math.floor(row.x + button_padding + icon_col / 2),
-          math.floor(row.y + row.h / 2),
-          desc_icon, net.active and t.accent or t.muted, 1)
 
         -- Right-side indicators: connected check, security lock, signal %.
         local right_x = row.x + row.w - button_padding
@@ -615,7 +592,6 @@ function M.run()
         local right_boundary = check_x or lock_x or pct_x
         local text_x = row.x + button_padding + icon_col + gap
         local text_w = math.max(40, right_boundary - gap - text_x)
-        local title_layout, _, title_h = layout_text(cr, net.ssid, desc_title, text_w)
         local sub_text
         if net.active then
           sub_text = "Connected"
@@ -626,23 +602,40 @@ function M.run()
         else
           sub_text = "Open network"
         end
-        local sub_layout = layout_text(cr, sub_text, desc_sub, text_w)
-        local title_y = row.y + math.floor((row.h - (title_h + tight + sub_sample_h)) / 2)
-        draw_text(cr, title_layout, text_x, title_y, t.fg, 1)
-        draw_text(cr, sub_layout, text_x, title_y + title_h + tight,
-          net.active and t.accent or t.muted, 1)
-        draw_text(cr, pct_layout, pct_x,
-          math.floor(row.y + (row.h - pct_h) / 2), net.active and t.accent or t.muted, 1)
-        if lock_layout then
-          Icons.draw_centered(cr, "\u{e897}",
-            math.floor(lock_x + lock_w / 2), math.floor(row.y + row.h / 2),
-            desc_icon_small, net.active and t.accent or t.muted, 1)
-        end
-        if check_layout then
-          Icons.draw_centered(cr, "\u{e5ca}",
-            math.floor(check_x + check_w / 2), math.floor(row.y + row.h / 2),
-            desc_icon_small, t.accent, 1)
-        end
+        -- Highlight the connected network like the selected audio device,
+        -- plus keyboard/hover selection.
+        UIKit.draw_option_entry(cr, {
+          row = row, tight = tight, corner = corner,
+          highlight = hover or selected or net.active,
+          pad_x = button_padding, leading_width = icon_col, gap = gap,
+          text_w = text_w,
+          title = net.ssid, subtitle = sub_text,
+          title_desc = desc_title, sub_desc = desc_sub,
+          sub_sample_h = sub_sample_h,
+          title_color = t.fg,
+          subtitle_color = net.active and t.accent or t.muted,
+          leading = function(_, r, lw, alpha)
+            Icons.draw_centered(cr, "\u{e63e}",
+              math.floor(r.x + button_padding + lw / 2),
+              math.floor(r.y + r.h / 2),
+              desc_icon, net.active and t.accent or t.muted, alpha)
+          end,
+          trailing = function(_, info, alpha)
+            draw_text(cr, pct_layout, pct_x,
+              math.floor(row.y + (row.h - pct_h) / 2),
+              net.active and t.accent or t.muted, alpha)
+            if lock_layout then
+              Icons.draw_centered(cr, "\u{e897}",
+                math.floor(lock_x + lock_w / 2), math.floor(row.y + row.h / 2),
+                desc_icon_small, net.active and t.accent or t.muted, alpha)
+            end
+            if check_layout then
+              Icons.draw_centered(cr, "\u{e5ca}",
+                math.floor(check_x + check_w / 2), math.floor(row.y + row.h / 2),
+                desc_icon_small, t.accent, alpha)
+            end
+          end,
+        }, t)
       end
       if L.scrollbar then
         local n = #state.networks

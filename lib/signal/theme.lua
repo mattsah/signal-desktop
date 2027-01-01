@@ -352,11 +352,22 @@ end
 
 -- Effective theme: Auto palette mode derives colors from the wallpaper; Mode
 -- Auto additionally resolves dark/light from the wallpaper's overall brightness.
-function M.load()
+-- opts.preview resolves the palette without writing theme.auto.conf so Settings
+-- can preview pending Mode/Variant changes while the live desktop theme stays
+-- untouched until Apply.
+function M.load(opts)
+  opts = opts or {}
   local t = M.load_raw()
   t.appearance_mode = t.appearance or "auto"
   if t.theme_mode == "auto" or t.appearance == "auto" then
-    local auto, err = require("signal.autotheme").ensure(t)
+    local Auto = require("signal.autotheme")
+    local auto, err
+    if opts.preview then
+      local wp = require("signal.wallpaper").expand(t.wallpaper)
+      auto, err = Auto.palette(wp, t.appearance or "auto", t.palette_variant)
+    else
+      auto, err = Auto.ensure(t)
+    end
     if auto then
       if t.theme_mode == "auto" then
         for _, key in ipairs(M.COLOR_VARS) do
@@ -1035,9 +1046,9 @@ local CACHE_TARGETS = {
   "config/gtk/themes/Signal-Light/gtk-3.0/gtk.css",
   "config/firefox/userChrome.css",
   "config/flectar/theme.conf",
-  "config/manuscript/theme.conf",
   "config/manuscript/gtksourceview-signal-dark.xml",
   "config/manuscript/gtksourceview-signal-light.xml",
+  "config/manuscript/theme.conf",
 }
 for _, pair in ipairs(TEMPLATES) do CACHE_TARGETS[#CACHE_TARGETS + 1] = pair[3] end
 
@@ -1289,11 +1300,6 @@ local function render_outputs(t, out_root, force_prompt)
     local light = variant_theme(t, "light", variant_cache)
     local dark = variant_theme(t, "dark", variant_cache)
     local mt_vars, light_roles, dark_roles = MT.vars(t, light, dark)
-    local src = S.ROOT .. "/config/manuscript/theme.conf.tmpl"
-    local dst = output_path("config/manuscript/theme.conf", out_root)
-    local tmpl = assert(U.read(src), "missing template config/manuscript/theme.conf.tmpl")
-    write_if_changed(dst, U.render(tmpl, mt_vars))
-
     local sv_src = S.ROOT .. "/config/manuscript/gtksourceview.xml.tmpl"
     local sv_tmpl = assert(U.read(sv_src),
       "missing template config/manuscript/gtksourceview.xml.tmpl")
@@ -1302,10 +1308,16 @@ local function render_outputs(t, out_root, force_prompt)
       for k, v in pairs(roles) do vars[k] = v end
       write_if_changed(output_path(key, out_root), U.render(sv_tmpl, vars))
     end
+    -- Write the GtkSourceView schemes before the palette file the app watches,
+    -- so a live refresh never rescans half-updated scheme XML.
     render_sv(light_roles, "config/manuscript/gtksourceview-signal-light.xml",
       "signal-light", "Signal Light")
     render_sv(dark_roles, "config/manuscript/gtksourceview-signal-dark.xml",
       "signal-dark", "Signal Dark")
+    local src = S.ROOT .. "/config/manuscript/theme.conf.tmpl"
+    local dst = output_path("config/manuscript/theme.conf", out_root)
+    local tmpl = assert(U.read(src), "missing template config/manuscript/theme.conf.tmpl")
+    write_if_changed(dst, U.render(tmpl, mt_vars))
   end
 end
 
@@ -1355,10 +1367,22 @@ function M.render_clock_settings(t)
   local regreet_cur = U.read(OUTPUT_PATHS["config/greetd/regreet.toml"]) or ""
   local greeter_wallpaper = regreet_cur:match('\npath = "([^"]*)"')
   local lock_t = require("signal.login_bg").palette(t)
+  local spacing_num = tonumber(t.spacing) or 10
+  local Display = require("signal.display")
+  local enabled_outputs = Display.enabled_outputs(t)
+  local waybar_output = ""
+  if #enabled_outputs > 1 then
+    local primary = Display.primary_output(t) or enabled_outputs[1]
+    if primary and primary.name and primary.name ~= "" then
+      waybar_output = '  "output": ["' .. primary.name:gsub('"', '\\"') .. '"],'
+    end
+  end
   local m = {
     clock_time_pattern = DT.time_pattern(t),
     clock_date_short = DT.date_short(t),
     clock_date_long = DT.date_long(t),
+    spacing_double = format_num(spacing_num * 2),
+    waybar_output = waybar_output,
     waybar_icon_rise = tostring(-math.floor(
       (tonumber(t.font_size) or 12) * 96 / 72 * 0.225 * 1024 + 0.5)),
     waybar_icon_ref = string.format(
@@ -1369,6 +1393,7 @@ function M.render_clock_settings(t)
     icon_theme = icon_theme_for(t),
     login_icon_theme = require("signal.avatar").theme_name(),
     login_icon_data_dir = require("signal.avatar").theme_data_dir(),
+    login_fit = require("signal.login_bg").login_fit(t),
     greeter_wallpaper = greeter_wallpaper,
   }
   if not greeter_wallpaper then

@@ -24,9 +24,8 @@ tests["UI.reveal shows a no_show_all container and restores the guard"] = functi
 end
 
 local PAGES = {
-  "appearance", "applications", "accounts", "datetime", "lockscreen",
-  "notifications", "power", "display", "network", "bluetooth", "about",
-  "windows",
+  "appearance", "applications", "accounts", "datetime", "behavior",
+  "notifications", "display", "network", "bluetooth", "about",
 }
 
 local function temp_home()

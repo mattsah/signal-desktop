@@ -244,22 +244,22 @@ function M.run()
       local hover = UIKit.point_in(row, state.pointer.x, state.pointer.y)
       local selected = row.index == state.selected
       local active = hover or selected
-      if active then UIKit.draw_row_highlight(cr, row, t, corner) end
-      Icons.draw_centered(cr, action.glyph,
-        math.floor(row.x + button_padding + icon_col / 2),
-        math.floor(row.y + row.h / 2),
-        desc_icon, active and t.accent or t.muted, 1)
-
-      local text_x = row.x + button_padding + icon_col + gap
-      local text_w = math.max(40, row.x + row.w - button_padding - text_x)
-      local title_layout, _, title_h =
-        UIKit.layout_text(cr, action.title, desc_title, text_w)
-      local sub_layout = UIKit.layout_text(cr, action.subtitle, desc_sub, text_w)
-      local title_y = row.y +
-        math.floor((row.h - (title_h + tight + L.sub_sample_h)) / 2)
-      UIKit.draw_text(cr, title_layout, text_x, title_y, t.fg, 1)
-      UIKit.draw_text(cr, sub_layout, text_x, title_y + title_h + tight,
-        active and t.accent or t.muted, 1)
+      UIKit.draw_option_entry(cr, {
+        row = row, tight = tight, corner = corner,
+        highlight = active,
+        pad_x = button_padding, leading_width = icon_col, gap = gap,
+        title = action.title, subtitle = action.subtitle,
+        title_desc = desc_title, sub_desc = desc_sub,
+        sub_sample_h = L.sub_sample_h,
+        title_color = t.fg,
+        subtitle_color = active and t.accent or t.muted,
+        leading = function(_, r, lw, alpha)
+          Icons.draw_centered(cr, action.glyph,
+            math.floor(r.x + button_padding + lw / 2),
+            math.floor(r.y + r.h / 2),
+            desc_icon, active and t.accent or t.muted, alpha)
+        end,
+      }, t)
     end
 
     return true

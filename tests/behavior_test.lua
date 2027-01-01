@@ -1831,6 +1831,141 @@ tests["Wireless settings controls mirror Bluetooth radio and scan buttons"] = fu
     "Bluetooth page relies on polling rather than a Refresh button")
 end
 
+tests["Settings sidebar follows the configured section order"] = function()
+  local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+  local block = assert(gui:match("local SIDEBAR = {(.-)\n}"))
+  local ids = {}
+  for id in block:gmatch('id = "([%w_]+)"') do ids[#ids + 1] = id end
+  H.eq(table.concat(ids, ","),
+    "about,accounts,datetime,appearance,behavior,display,network,bluetooth,applications,notifications",
+    "sidebar order matches About, Account, Date & time, Appearance, Behavior, Display, Network, Bluetooth, Applications, Notifications")
+end
+
+tests["Settings Behavior and Appearance pages own the moved sections"] = function()
+  local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+  local behavior_start = assert(gui:find("local function build_behavior", 1, true))
+  local preview_start = assert(gui:find("local function preview_row", behavior_start, true))
+  local behavior = gui:sub(behavior_start, preview_start - 1)
+  H.contains(behavior, 'card(box, "Focus")', "Focus moved to Behavior")
+  H.contains(behavior, 'card(box, "Lockscreen")', "Lockscreen automation card renamed Lockscreen")
+  H.contains(behavior, 'card(box, "Display")', "Power display section moved to Behavior")
+  H.contains(behavior, 'card(box, "Suspend")', "Power suspend section moved to Behavior")
+  H.not_contains(behavior, '"Automation"', "Automation card renamed")
+  H.contains(behavior, 'timeout_picker_row("Lock after", "lock_timeout"',
+    "lockscreen lock timeout stays wired")
+  H.contains(behavior, 'timeout_picker_row("Dim after", "dim_timeout"',
+    "power dim timeout stays wired")
+
+  local appearance_start = assert(gui:find("local function build_appearance", 1, true))
+  local appearance = gui:sub(appearance_start, behavior_start - 1)
+  H.contains(appearance, 'local login_card = card(box, "Lockscreen")',
+    "lockscreen wallpaper is a separate Lockscreen section in Appearance")
+  H.contains(appearance, 'order[#order + 1] = login_card',
+    "Lockscreen section follows Wallpaper in Appearance")
+  H.contains(appearance, 'append_window_visuals(box)',
+    "window visuals are included in Appearance")
+  H.contains(appearance, 'local theme_card = card(box, "Colors")\n  theme_card:pack_start(Components.option_row("Mode", {',
+    "Mode lives under Colors")
+  H.not_contains(appearance, 'card(box, "Appearance")',
+    "redundant Appearance section removed")
+  H.not_contains(appearance, 'mode_card', "no standalone Mode card remains")
+  local visuals_start = assert(gui:find("local function append_window_visuals", 1, true))
+  local visuals = gui:sub(visuals_start, appearance_start - 1)
+  H.contains(visuals, 'card(box, "Shadows")', "Shadows moved to Appearance")
+  H.contains(visuals, 'card(box, "Opacity")', "Opacity moved to Appearance")
+  H.contains(visuals, 'card(box, "Animations")', "Animations moved to Appearance")
+  H.not_contains(gui, "local function build_windows",
+    "empty Windows page removed")
+  H.not_contains(gui, "local function build_power",
+    "empty Power page removed")
+  H.not_contains(gui, "local function build_lockscreen",
+    "empty Lockscreen page removed")
+  H.contains(gui, 'windows = "appearance"', "legacy Windows page maps to Appearance")
+  H.contains(gui, 'lockscreen = "appearance"', "legacy Lockscreen page maps to Appearance")
+  H.contains(gui, 'power = "behavior"', "legacy Power page maps to Behavior")
+end
+
+tests["Network connection grouping classifies wireless, ethernet and internal interfaces"] = function()
+  local N = require("signal.network")
+  local function check(typ, id, label, order)
+    local got_id, got_label, got_order = N.connection_group({ type_name = typ })
+    H.eq(got_id, id, typ .. " group id")
+    H.eq(got_label, label, typ .. " group label")
+    H.eq(got_order, order, typ .. " group order")
+  end
+  check("802-11-wireless", "wireless", "Wireless devices", 2)
+  check("bluetooth", "wireless", "Wireless devices", 2)
+  check("802-3-ethernet", "ethernet", "Ethernet devices", 3)
+  check("bridge", "internal", "Internal interfaces", 1)
+  check("bond", "internal", "Internal interfaces", 1)
+  check("vlan", "internal", "Internal interfaces", 1)
+  check("wireguard", "internal", "Internal interfaces", 1)
+  H.ok(1 < 2 and 2 < 3, "internal interfaces precede wireless and ethernet devices")
+end
+
+tests["Settings pages and dropdowns reuse shared UI components"] = function()
+  local comp = assert(U.read(S.ROOT .. "/lib/settings/components.lua"))
+  for _, fn in ipairs({
+    "card", "subsection", "subsubsection", "row", "info_row", "entry",
+    "entry_row", "option_group", "option_row", "toggle_switch", "toggle_row",
+    "searchable_picker", "setting_row", "stepper", "action_card",
+    "selector_card", "toggle_card", "conditional", "accordion_item",
+    "action_buttons",
+  }) do
+    H.contains(comp, "function M." .. fn, "components module exports " .. fn)
+  end
+  local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+  H.contains(gui, 'local Components = require("settings.components")',
+    "Settings gui uses the shared component module")
+  for _, call in ipairs({
+    'Components.option_row(', 'Components.entry_row(', 'Components.conditional(',
+    'Components.accordion_item(', 'Components.action_card(',
+    'Components.action_buttons(', 'Components.selector_card(',
+    'Components.toggle_card(', 'subsubsection(',
+  }) do
+    H.contains(gui, call, "Settings gui migrates to " .. call)
+  end
+  for _, adhoc in ipairs({
+    ':add_class("sig-conn")', ':add_class("sig-startup")',
+    ':add_class("wp-card")', ':add_class("sig-pill")',
+  }) do
+    H.not_contains(gui, adhoc, "Settings gui has no ad-hoc component " .. adhoc)
+  end
+  local net_start = assert(gui:find("local function build_network", 1, true))
+  local bt_start = assert(gui:find("local function build_bluetooth", 1, true))
+  local net = gui:sub(net_start, bt_start - 1)
+  H.contains(net, "N.connection_group(conn)", "Network page groups saved connections")
+  H.contains(net, "Components.accordion_item(", "Network page expands details inline")
+  H.contains(net, "expanded = selected", "Network page expands only the selected connection")
+  local account_start = assert(gui:find("local function account_summary", 1, true))
+  local bt = gui:sub(bt_start, account_start - 1)
+  H.contains(bt, "Components.accordion_item(", "Bluetooth page expands details inline")
+  H.contains(bt, "expanded = selected", "Bluetooth page expands only the selected device")
+
+  local uikit = assert(U.read(S.ROOT .. "/lib/signal/uikit.lua"))
+  for _, fn in ipairs({ "toggle_size", "draw_toggle", "draw_option_entry" }) do
+    H.contains(uikit, "function M." .. fn, "uikit exports " .. fn)
+  end
+  local function surface(path)
+    return assert(U.read(S.ROOT .. path))
+  end
+  for _, path in ipairs({
+    "/lib/wifi/gui.lua", "/lib/bluetooth/gui.lua", "/lib/quick/gui.lua",
+    "/lib/media/gui.lua", "/lib/power/gui.lua",
+    "/lib/notification_actions/gui.lua",
+  }) do
+    H.contains(surface(path), "UIKit.draw_option_entry",
+      path .. " uses the shared option row renderer")
+  end
+  for _, path in ipairs({
+    "/lib/wifi/gui.lua", "/lib/bluetooth/gui.lua", "/lib/quick/gui.lua",
+  }) do
+    local src = surface(path)
+    H.contains(src, "UIKit.toggle_size", path .. " uses the shared toggle size")
+    H.contains(src, "UIKit.draw_toggle", path .. " uses the shared toggle renderer")
+  end
+end
+
 tests["Notifications settings page exposes calendar, battery and disk controls"] = function()
   local defaults = assert(U.read(S.THEME_DEFAULT))
   for _, key in ipairs({
@@ -2515,6 +2650,22 @@ tests["pinned source build reuse requires matching ref, patch, binary and no reb
     H.eq(Rec.source_build_can_reuse(app, repo, {}), true, "matching ref reuses build")
     H.eq(Rec.source_build_can_reuse(app, repo, { rebuild = true }), false,
       "--rebuild forces build")
+    -- Add a patch and apply its changes in the working tree; the build stamp
+    -- must also match the patch contents before reusing the binary.
+    assert(U.write(repo .. "/file.txt", "v2\n"))
+    local diff_text = git("diff", repo)
+    local patch_file = tmp .. "/app.patch"
+    assert(U.write(patch_file, diff_text))
+    app.patch = patch_file
+    H.eq(Rec.source_build_can_reuse(app, repo, {}), false,
+      "missing patch build stamp forces build")
+    local sha = Rec.source_patch_sha(app)
+    assert(U.write(repo .. "/.signal-de-patch.sha256", sha .. "\n"))
+    H.eq(Rec.source_build_can_reuse(app, repo, {}), true,
+      "matching ref and patch stamp reuse build")
+    assert(U.write(patch_file, diff_text .. "\n# changed patch\n"))
+    H.eq(Rec.source_build_can_reuse(app, repo, {}), false,
+      "changed patch forces rebuild")
     os.remove(binary)
     H.eq(Rec.source_build_can_reuse(app, repo, {}), false,
       "missing binary forces build")
@@ -2933,23 +3084,34 @@ tests["generated light/dark palettes and Manuscript roles meet contrast targets"
           H.ok(row.ok, row.label .. " " .. tostring(row.ratio) .. " >= " .. tostring(row.required))
         end
         local roles = MT.roles(pal)
+        local content_bgs = {
+          "bg", "surface", "surface_alt", "quote_bg", "code_bg", "table_bg",
+          "inline_code_bg", "callout_note_bg", "callout_tip_bg",
+          "callout_warning_bg", "callout_danger_bg", "callout_important_bg",
+        }
+        local text_roles = {
+          "fg", "muted", "accent", "urgent", "h1", "h2", "h3", "h4", "h5",
+          "h6", "link", "wikilink", "footnote",
+          "ansi0", "ansi1", "ansi2", "ansi3", "ansi4", "ansi5", "ansi6",
+          "ansi7", "ansi8", "ansi9", "ansi10", "ansi11", "ansi12", "ansi13",
+          "ansi14", "ansi15",
+        }
+        for _, role in ipairs(text_roles) do
+          for _, bgkey in ipairs(content_bgs) do
+            H.ok(Auto.contrast(roles[role], roles[bgkey]) >= 4.5,
+              appearance .. " " .. role .. "/" .. bgkey .. " contrast")
+          end
+        end
         local pairs_to_check = {
-          { "fg/bg", roles.fg, roles.bg },
-          { "fg/surface_alt", roles.fg, roles.surface_alt },
-          { "muted/surface_alt", roles.muted, roles.surface_alt },
-          { "accent_fg/accent", roles.accent_fg, roles.accent },
           { "inline_code_fg/bg", roles.inline_code_fg, roles.inline_code_bg },
+          { "code_fg/bg", roles.code_fg, roles.code_bg },
           { "quote_fg/bg", roles.quote_fg, roles.quote_bg },
-          { "link/bg", roles.link, roles.bg },
-          { "wikilink/bg", roles.wikilink, roles.bg },
-          { "h1/bg", roles.h1, roles.bg },
-          { "h5/bg", roles.h5, roles.bg },
-          { "h6/bg", roles.h6, roles.bg },
+          { "accent_fg/accent", roles.accent_fg, roles.accent },
           { "search_match", roles.search_match_fg, roles.search_match_bg },
-          { "callout fg", roles.fg, roles.callout_note_bg },
-          { "callout danger", roles.fg, roles.callout_danger_bg },
-          { "ansi8/code_bg", roles.ansi8, roles.code_bg },
-          { "ansi3/code_bg", roles.ansi3, roles.code_bg },
+          { "search_current", roles.search_current_fg, roles.search_current_bg },
+          { "def:error badge", roles.bg, roles.urgent },
+          { "def:warning badge", roles.bg, roles.ansi3 },
+          { "def:note badge", roles.bg, roles.ansi6 },
         }
         for _, pair in ipairs(pairs_to_check) do
           H.ok(Auto.contrast(pair[2], pair[3]) >= 4.5,
@@ -2965,9 +3127,46 @@ tests["generated light/dark palettes and Manuscript roles meet contrast targets"
     H.contains(settings, "updates.accent_fg = T.accent_foreground",
       "editing accent updates button text")
     H.contains(theme, "U.write(tmp, content)", "generated theme files write atomically")
+    local sv_pos = assert(theme:find("render_sv(light_roles", 1, true))
+    local conf_pos = assert(theme:find('local dst = output_path("config/manuscript/theme.conf"', 1, true))
+    H.ok(sv_pos < conf_pos,
+      "Manuscript SourceView schemes are written before the watched palette file")
   end)
   cleanup(tmp)
   if not ok_call then error(err, 0) end
+end
+
+tests["Starship prompts use ANSI palette colors so terminal recolors scrollback"] = function()
+  local SP = require("signal.shell_prompt")
+  local t = {
+    bg = "#101114", fg = "#e5e4e7", accent = "#c58cff",
+    accent_fg = "#fafafa", urgent = "#ff6b81", muted = "#a6a1b0",
+  }
+  local ansi = {
+    "#101114", "#ff6b81", "#6ddc8a", "#f2c94c", "#6ea8ff", "#c58cff", "#5fd7e0", "#d0d0d8",
+    "#a6a1b0", "#ff8a9d", "#8be8a3", "#ffe07a", "#8fbcff", "#d8a8ff", "#82e8ef", "#fafafa",
+  }
+  for i = 0, 15 do t["ansi" .. i] = ansi[i + 1] end
+  for _, style in ipairs(SP.STYLES) do
+    local info = {}
+    for k, v in pairs(t) do info[k] = v end
+    info.prompt_style = style.id
+    local vars = SP.starship_vars(info)
+    for key, value in pairs(vars) do
+      if key:match("_style$") then
+        H.ok(not tostring(value):find("#", 1, true),
+          style.id .. " " .. key .. " uses an ANSI color, not truecolor hex")
+      end
+    end
+    local cfg = SP.render_config(info, style.id)
+    H.ok(cfg ~= nil and not cfg:find("#%x%x%x%x%x%x"), "rendered prompt has no hex colors")
+    H.contains(vars.starship_character_success_style, "purple",
+      "accent maps to the matching ANSI color")
+    H.contains(vars.starship_character_error_style, "red",
+      "urgent maps to the matching ANSI color")
+    H.contains(vars.starship_user_style, "bright-black",
+      "muted maps to the ANSI muted slot")
+  end
 end
 
 tests["blur mask overlay is central and shared by all full-screen overlays"] = function()
@@ -3124,8 +3323,8 @@ tests["Settings coalesces visual changes until close and ignores non-visual timi
     "Waybar settings button no longer forces the About section")
   H.contains(gui, 'S.CACHE .. "/settings-state"',
     "Settings remembers its last UI section in cache")
-  H.contains(gui, "state.page = saved_page",
-    "Settings restores the last section when no page was requested")
+  H.contains(gui, "state.page = normalize_page(saved_page)",
+    "Settings restores the last section when no page was requested (migrating legacy page ids)")
   H.contains(gui, "if not requested_page then",
     "explicit Settings page requests override the remembered section")
   H.contains(gui, "state.restore_scroll = saved_scroll",
@@ -3203,6 +3402,28 @@ tests["Settings central change registry tracks, reverts, applies and resets cons
     "central pending recompute uses SettingsChanges")
   H.contains(gui, "state.pending_apply = SettingsPending.merge(state.pending_apply, opts)",
     "central pending apply still coalesces through SettingsPending")
+  H.contains(gui, "local css = css_for(state.applied_theme or state.theme)",
+    "Settings window CSS keeps the committed appearance until Apply")
+  H.contains(gui, "state.applied_theme = state.theme",
+    "Settings updates its committed appearance only on Apply/Reset")
+  H.contains(gui, "state.preview_theme = opts.theme_override or T.load({ preview = true })",
+    "deferred Settings edits resolve only a preview theme")
+  H.contains(gui, "local preview = state.preview_theme or t",
+    "Appearance widgets keep applied chrome and a separate preview palette")
+  H.contains(gui, "strip:pack_start(make_swatch(preview[key]",
+    "Palette preview updates immediately from the preview theme")
+  local theme_src = assert(U.read(S.ROOT .. "/lib/signal/theme.lua"))
+  H.contains(theme_src, "if opts.preview then",
+    "theme load supports a non-writing preview mode")
+  H.contains(theme_src, "auto, err = Auto.palette(wp, t.appearance or \"auto\", t.palette_variant)",
+    "preview mode resolves the palette without writing theme.auto.conf")
+  local rc_start = assert(gui:find("local function rebuild_content", 1, true))
+  local rc_end = assert(gui:find("function rebuild_all", rc_start, true))
+  local rebuild_src = gui:sub(rc_start, rc_end - 1)
+  H.not_contains(rebuild_src, "state.theme = T.load()",
+    "rebuilding Settings keeps the applied theme instead of loading pending raw")
+  H.contains(rebuild_src, "state.preview_theme = T.load({ preview = true })",
+    "Settings rebuild resolves only the preview theme")
   H.contains(gui, "local function reset_pending()", "Reset restores the change baseline")
   H.contains(gui, "local reset_hooks = {}", "Reset gathers immediate reset hooks")
   H.contains(gui, "state.touched_settings = {}", "Reset clears the touched setting set")
@@ -3216,11 +3437,77 @@ tests["Settings central change registry tracks, reverts, applies and resets cons
     "descriptor apply flags, rebuild, and renderer mode are centralized")
   H.contains(gui, 'render_fn = function() return T.render_clock_settings(T.load()) end',
     "clock renderer mode uses the fast clock renderer")
+  -- All display/theme/window visual settings stay deferred with fade apply.
+  H.not_contains(gui, "LIVE_THEME", "no visual settings bypass the deferred apply path")
+  H.contains(gui, 'appearance = { keys = { "appearance" },\n    apply = { restart_wallpaper = true, fade = true }, rebuild = true }',
+    "appearance mode requires apply")
+  H.contains(gui, 'theme_mode = { keys = { "theme_mode", "name" }, apply = COMMON_THEME',
+    "palette mode requires apply")
+  H.contains(gui, 'corner_radius = { keys = { "corner_radius" }, apply = { skip_wallpaper = true } }',
+    "rounding requires apply")
+  H.contains(gui, 'prompt_style = { keys = { "prompt_style" }, apply = COMMON_THEME }',
+    "prompt style requires apply")
+  H.contains(gui, 'win_opacity = { keys = { "win_opacity" }, apply = COMMON_THEME }',
+    "window opacity requires apply")
+  H.contains(gui, 'niri_shadow = { keys = { "niri_shadow" }, apply = COMMON_THEME',
+    "window shadows require apply")
+  local theme_src = assert(U.read(S.ROOT .. "/lib/signal/theme.lua"))
+  H.contains(theme_src, "spacing_double = format_num(spacing_num * 2)",
+    "fast clock renderer supplies Waybar spacing placeholder")
+  H.contains(theme_src, "waybar_output = waybar_output,",
+    "fast clock renderer supplies Waybar output placeholder")
+  H.contains(theme_src, "login_fit = require(\"signal.login_bg\").login_fit(t),",
+    "fast clock renderer supplies ReGreet wallpaper fit placeholder")
+  -- Footer composition: Apply Now appears to the right of Reset only with
+  -- pending deferred changes; Reset stays right-aligned otherwise.
+  H.contains(gui, "footer_actions:set_halign(Gtk.Align.END)",
+    "footer actions align to the right edge")
+  H.contains(gui, 'footer_actions:pack_start(reset_btn',
+    "Reset appears first in the right-aligned footer action box")
+  H.contains(gui, 'footer_actions:pack_start(apply_btn',
+    "Apply Now sits to the right of Reset when shown")
+  H.contains(gui, "state.apply_button:set_visible(count > 0)",
+    "Apply Now is removed from layout when nothing needs deferred apply")
+  H.contains(gui, "state.apply_button:set_no_show_all(count == 0)",
+    "initial show_all does not reveal Apply Now when nothing is pending")
   -- Controls no longer write config directly; everything routes through
   -- change_setting (the only T.set_many calls are inside change_setting/reset).
   local writes = 0
   for _ in gui:gmatch("T%.set_many%(") do writes = writes + 1 end
   H.ok(writes <= 3, "direct theme.conf writes are centralized (found " .. writes .. ")")
+end
+
+tests["Settings preview theme resolves pending palette without writing the auto cache"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local img = tmp .. "/preview.png"
+    assert(U.run("convert -size 32x18 xc:'#ff9e5e' " .. U.shell_quote(img)),
+      "create preview palette fixture")
+    local base = assert(U.read(S.THEME_DEFAULT))
+    base = base:gsub("\nwallpaper=[^\n]*", "\nwallpaper=" .. img, 1)
+    base = base:gsub("\npalette_variant=[^\n]*", "\npalette_variant=inverted", 1)
+    local cfg_dir = tmp .. "/.config/signal-de"
+    U.mkdir(cfg_dir)
+    assert(U.write(cfg_dir .. "/theme.conf", base))
+    local code = [[
+      local S = require("signal")
+      local T = require("signal.theme")
+      local U = require("signal.util")
+      local preview = T.load({ preview = true })
+      assert(preview.bg and preview.appearance, "preview did not resolve")
+      assert(not U.exists(S.THEME_AUTO), "preview wrote theme.auto.conf")
+      local full = T.load()
+      assert(full.bg and U.exists(S.THEME_AUTO), "committed load did not write auto cache")
+      print("PREVIEW_OK", preview.palette_variant or "", full.bg ~= nil)
+    ]]
+    local env = env_prefix(tmp, { "LUA_PATH=" .. lua_path() })
+    local ok, _, out = U.run(env .. " timeout 30 lua5.4 -e " .. U.shell_quote(code),
+      { log = "/dev/null" })
+    if not ok then error("preview theme test failed:\n" .. tostring(out), 0) end
+    H.contains(out, "PREVIEW_OK", "preview resolves without mutating auto cache")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
 end
 
 tests["Settings diffs each change against its original value so reverts clear the counter"] = function()

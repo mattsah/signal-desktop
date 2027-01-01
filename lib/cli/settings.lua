@@ -4,9 +4,9 @@ local M = {}
 function M.main(args)
   for _, a in ipairs(args or {}) do
     if a == "--help" or a == "-h" then
-      print("Usage: signal-de-settings [about|account|theme|windows|datetime|lockscreen|applications|display|network|bluetooth|power|--smoke-test]")
-      print("  GTK3 GUI styled with the Signal palette: About, Account, Theme, Windows, Date & time,")
-      print("  Lockscreen, Applications, Display, Network, Bluetooth and Power.")
+      print("Usage: signal-de-settings [about|account|datetime|appearance|behavior|display|applications|notifications|network|bluetooth|--smoke-test]")
+      print("  GTK3 GUI styled with the Signal palette: About, Account, Date & time, Appearance,")
+      print("  Behavior, Display, Network, Bluetooth, Applications and Notifications.")
       return
     end
   end

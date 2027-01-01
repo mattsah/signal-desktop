@@ -512,6 +512,26 @@ local function source_patch_applied(app, src)
     { log = "/dev/null" }) == true
 end
 
+local function source_patch_sha(app)
+  if not app.patch or not U.exists(app.patch) then return "" end
+  local ok, _, out = U.run("sha256sum " .. U.shell_quote(app.patch) ..
+    " 2>/dev/null", { log = "/dev/null" })
+  if not ok then return "" end
+  return tostring(out or ""):match("^(%x+)") or ""
+end
+M.source_patch_sha = source_patch_sha
+
+local function source_patch_stamp_path(src)
+  return src .. "/.signal-de-patch.sha256"
+end
+
+local function source_patch_stamp_matches(app, src)
+  if not app.patch then return true end
+  local want = source_patch_sha(app)
+  if want == "" then return false end
+  return U.trim(U.read(source_patch_stamp_path(src)) or "") == want
+end
+
 local function apply_source_patch(app, src, log)
   if not app.patch then return true end
   if not U.exists(app.patch) then
@@ -544,6 +564,7 @@ function M.source_build_can_reuse(app, src, opts)
     { log = "/dev/null" })
   return ok_head and ok_tag and U.trim(head) == U.trim(tag)
     and source_patch_applied(app, src)
+    and source_patch_stamp_matches(app, src)
 end
 
 local function install_source(app, log, opts)
@@ -735,6 +756,12 @@ local function install_source(app, log, opts)
   end
   if app.binary and not U.exists(app.binary) then
     return false, app.name .. " build finished but " .. app.binary .. " is missing"
+  end
+  if app.patch then
+    local sha = source_patch_sha(app)
+    if sha ~= "" then
+      U.write(source_patch_stamp_path(src), sha .. "\n")
+    end
   end
   log("  ✓ " .. app.name .. " -> " .. (app.binary or "~/.local/bin"))
   return true

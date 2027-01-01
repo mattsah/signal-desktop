@@ -184,8 +184,7 @@ function M.run()
     L.sub_sample_h = sub_sample_h
     L.rows = {}
 
-    local sw_h = math.max(18, math.floor(base_font * 96 / 72 * 1.55 + 0.5))
-    local sw_w = math.max(34, math.floor(sw_h * 1.85))
+    local sw_h, sw_w = UIKit.toggle_size(base_font, gap)
     for i, item in ipairs(state.items) do
       local row = {
         x = x, y = y + (i - 1) * row_step, w = inner_w, h = row_h,
@@ -212,24 +211,6 @@ function M.run()
     L.panel_rect = { x = panel_x, y = panel_top, w = panel_w, h = L.h }
     state.panel = L.panel_rect
     return L
-  end
-
-  local function draw_toggle(cr, toggle, active, alpha)
-    cr:new_path()
-    rounded_rect(cr, toggle.x, toggle.y, toggle.w, toggle.h, toggle.h / 2)
-    set_color(cr, active and t.accent or t.surface_alt, alpha or 1)
-    cr:fill_preserve()
-    cr:set_line_width(1)
-    set_color(cr, active and t.accent or t.border, alpha or 1)
-    cr:stroke()
-    local knob_r = math.max(3,
-      toggle.h / 2 - math.max(2, math.floor(gap / 5 + 0.5)))
-    local knob_x = active and (toggle.x + toggle.w - toggle.h / 2)
-      or (toggle.x + toggle.h / 2)
-    cr:new_path()
-    cr:arc(knob_x, toggle.y + toggle.h / 2, knob_r, 0, 2 * math.pi)
-    set_color(cr, active and t.accent_fg or t.muted, alpha or 1)
-    cr:fill()
   end
 
   local function draw(_, cr)
@@ -263,19 +244,25 @@ function M.run()
       local hover = point_in(row, state.pointer.x, state.pointer.y)
       local selected = row.index == state.selected
       local active_row = (hover or selected) and not item.disabled
-      if active_row then UIKit.draw_row_highlight(cr, row, t, corner) end
       local alpha = item.disabled and 0.45 or 1
       local text_x = row.x + button_padding
       local text_w = math.max(40, row.toggle.x - gap - text_x)
-      local title_layout, _, title_h =
-        layout_text(cr, item.title, desc_title, text_w)
-      local sub_layout = layout_text(cr, item.subtitle, desc_sub, text_w)
-      local title_y = row.y +
-        math.floor((row.h - (title_h + tight + L.sub_sample_h)) / 2)
-      draw_text(cr, title_layout, text_x, title_y, t.fg, alpha)
-      draw_text(cr, sub_layout, text_x, title_y + title_h + tight,
-        (item.active and not item.disabled) and t.accent or t.muted, alpha)
-      draw_toggle(cr, row.toggle, item.active, alpha)
+      UIKit.draw_option_entry(cr, {
+        row = row, tight = tight, corner = corner,
+        highlight = active_row,
+        pad_x = button_padding, text_w = text_w,
+        title = item.title, subtitle = item.subtitle,
+        title_desc = desc_title, sub_desc = desc_sub,
+        sub_sample_h = L.sub_sample_h,
+        alpha = alpha,
+        title_color = t.fg,
+        subtitle_color = (item.active and not item.disabled) and t.accent or t.muted,
+        trailing = function(_, _, a)
+          UIKit.draw_toggle(cr, row.toggle, item.active, t, {
+            alpha = a, spacing = gap, highlight_hover = false,
+          })
+        end,
+      }, t)
     end
 
     if L.error then
