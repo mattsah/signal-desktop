@@ -461,7 +461,9 @@ function M.update_working_copy(root, log)
         U.truncate(U.trim(out), 160)
     end
     log("Latest changes pulled")
-    return true, "pulled", state.target
+    local behind = tonumber(state.behind) or 0
+    return true, "pulled", "pulled " .. behind .. " upstream change" ..
+      (behind == 1 and "" or "s")
   end
   log("Already up to date")
   return true, "current", "Already up to date"

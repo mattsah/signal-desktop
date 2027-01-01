@@ -105,7 +105,7 @@ local function main(args)
     tostring(dry), tostring(opts.purge), tostring(opts.keep_packages))
   local step_defs = {
     {
-      title = "Session and login",
+      title = "Remove session integration",
       detail = "restore login manager, remove links and browser/shell hooks",
       code = string.format([[local U=require("signal.uninstall")
 local ok,err=U.remove_session(print,{%s})
@@ -113,7 +113,7 @@ if not ok then io.stderr:write(tostring(err).."\n"); os.exit(1) end
 print("session integration removed")]], flags),
     },
     {
-      title = "Installed components",
+      title = "Remove components",
       detail = "source builds, recommended apps and marked configs",
       code = string.format([[local U=require("signal.uninstall")
 local ok,err=U.remove_components(print,{%s})
@@ -121,7 +121,7 @@ if not ok then io.stderr:write(tostring(err).."\n"); os.exit(1) end
 print("installed components removed")]], flags),
     },
     {
-      title = "Configs and assets",
+      title = "Remove configs and assets",
       detail = "managed configs, themes, fonts, icons and bundled wallpaper",
       code = string.format([[local U=require("signal.uninstall")
 local ok,err=U.remove_configs(print,{%s})
@@ -129,7 +129,7 @@ if not ok then io.stderr:write(tostring(err).."\n"); os.exit(1) end
 print("configs and assets cleaned")]], flags),
     },
     {
-      title = "Caches",
+      title = "Clear caches",
       detail = "dependency sources, build caches, palettes and logs",
       code = string.format([[local U=require("signal.uninstall")
 local ok,err=U.remove_caches(print,{%s})
@@ -137,7 +137,7 @@ if not ok then io.stderr:write(tostring(err).."\n"); os.exit(1) end
 print("caches cleared")]], flags),
     },
     {
-      title = "Debian packages",
+      title = "Remove packages",
       detail = "remove signal-de metapackage and auto-installed dependencies",
       code = string.format([[local U=require("signal.uninstall")
 local ok,err=U.remove_packages(print,{%s})

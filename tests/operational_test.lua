@@ -446,9 +446,9 @@ tests["installer dry-run is safe and detects fresh vs existing update mode"] = f
       "fresh dry run pre-generates Wallz preview thumbnails")
     H.contains(out_f, "scientific calculator", "calculator recommended app listed")
     for _, title in ipairs({
-      "Review recommended apps", "Fetch core dependencies", "Bootstrap toolchain",
-      "Install baseline packages", "Install and build",
-      "Generate themes and caches", "Install hooks and defaults", "Reload desktop",
+      "Review recommended apps", "Download dependencies", "Bootstrap toolchain",
+      "Install packages", "Build components",
+      "Generate theme and caches", "Configure session", "Reload desktop",
     }) do
       H.contains(out_f, title, "installation plan includes " .. title)
     end
@@ -479,9 +479,11 @@ tests["installer dry-run is safe and detects fresh vs existing update mode"] = f
     end
     H.contains(out_u, "pull upstream changes",
       "--update dry-run plans the upstream pull")
-    H.contains(out_u, "8 steps completed", "update dry-run keeps step block")
+    H.contains(out_u, "Check for updates",
+      "--update plan shows the resolved update check")
+    H.contains(out_u, "9 steps completed", "update dry-run keeps step block")
     local update_log = assert(U.read(existing ..
-      "/.cache/signal-de/logs/step-06.log"))
+      "/.cache/signal-de/logs/step-07.log"))
     H.contains(update_log, "cache cleanup:",
       "update dry run includes stale cache cleanup")
   end)

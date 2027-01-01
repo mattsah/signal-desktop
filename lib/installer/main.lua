@@ -33,6 +33,27 @@ local ASSUME_YES = os.getenv("SIGNAL_YES") == "1"
 local NO_BROWSER_INTEGRATION = os.getenv("SIGNAL_BROWSER_INTEGRATION") == "0"
 local INTEGRATE_BROWSERS = not NO_BROWSER_INTEGRATION
 
+-- Wording reflects the actual operation: `update` pulls upstream changes,
+-- `install` on an existing setup rebuilds the working copy in place, and a
+-- fresh install installs. None of these present themselves as "the installer".
+local function plan_heading()
+  if PULL_UPDATE then return "Update plan" end
+  if UPDATE_MODE then return "Rebuild plan" end
+  return "Installation plan"
+end
+
+local function confirm_question()
+  if PULL_UPDATE then return "Proceed with update?" end
+  if UPDATE_MODE then return "Proceed with rebuild?" end
+  return "Proceed with installation?"
+end
+
+local function progress_heading()
+  if PULL_UPDATE then return "Preparing update" end
+  if UPDATE_MODE then return "Preparing rebuild" end
+  return "Preparing installation"
+end
+
 local LUA_PATH = S.ROOT .. "/lib/?.lua;" .. S.ROOT .. "/lib/?/init.lua;;"
 local sudo_env_prefix = ""
 
@@ -49,14 +70,20 @@ end
 
 local STEP_DEFS = {
   {
+    title = "Check for updates",
+    detail = "pull latest changes",
+    only_update = true,
+    kind = "check-updates",
+  },
+  {
     title = "Review recommended apps",
     detail = "choose optional applications · one per role or skip",
     interactive = true,
     kind = "recommended",
   },
   {
-    title = "Fetch core dependencies",
-    detail = "download and verify bundled component and selected app sources",
+    title = "Download dependencies",
+    detail = "bundled and selected-app sources",
     make = function()
       return lua_cmd(string.format([[
         local Rec = require("signal.recommended_apps")
@@ -97,8 +124,8 @@ local STEP_DEFS = {
     end,
   },
   {
-    title = "Install baseline packages",
-    detail = "system libraries, runtime dependencies, and selected app packages",
+    title = "Install packages",
+    detail = "system libraries and selected app packages",
     make = function(log_file)
       return lua_cmd(string.format([[
         local Build = require("signal.build")
@@ -150,8 +177,8 @@ local STEP_DEFS = {
     end,
   },
   {
-    title = "Install and build",
-    detail = "selected applications and core desktop components",
+    title = "Build components",
+    detail = "Niri, Alacritty, XWayland, and source-built apps",
     make = function(log_file)
       return lua_cmd(string.format([[
         local ok, err = require("signal.recommended_apps").install_selected(print, {
@@ -171,7 +198,7 @@ local STEP_DEFS = {
     end,
   },
   {
-    title = "Generate themes and caches",
+    title = "Generate theme and caches",
     detail = "fonts, icons, wallpapers, palettes, and app configs",
     make = function()
       return lua_cmd(string.format([[
@@ -212,8 +239,8 @@ local STEP_DEFS = {
     end,
   },
   {
-    title = "Install hooks and defaults",
-    detail = "session entry, portals, links, browser integration, and preferred apps",
+    title = "Configure session",
+    detail = "desktop entry, portals, links, browser integration, preferred apps",
     make = function()
       return lua_cmd(string.format([[
         local ok, err = require("signal.session").install(print, {
@@ -242,20 +269,32 @@ local STEP_DEFS = {
 
 local steps = {}
 local step_titles = {}
-for i, def in ipairs(STEP_DEFS) do
-  step_titles[#step_titles + 1] = def.title
-  steps[i] = {
-    title = def.title,
-    detail = def.detail,
-    make = def.make,
-    interactive = def.interactive,
-    kind = def.kind,
-    log_file = S.LOGS .. string.format("/step-%02d.log", i),
-    status_file = S.LOGS .. string.format("/step-%02d.status", i),
-  }
+for _, def in ipairs(STEP_DEFS) do
+  if not (def.only_update and not PULL_UPDATE) then
+    local n = #steps + 1
+    step_titles[#step_titles + 1] = def.title
+    steps[n] = {
+      title = def.title,
+      detail = def.detail,
+      make = def.make,
+      interactive = def.interactive,
+      kind = def.kind,
+      log_file = S.LOGS .. string.format("/step-%02d.log", n),
+      status_file = S.LOGS .. string.format("/step-%02d.status", n),
+    }
+  end
 end
 
 T.set_step_titles(step_titles)
+
+-- Set the resolved summary on the "Check for updates" step (update mode only).
+local function set_check_summary(summary)
+  for _, step in ipairs(steps) do
+    if step.kind == "check-updates" then
+      step.summary = summary
+    end
+  end
+end
 
 local PROGRESS_FILE = S.CACHE .. "/install-progress.json"
 local progress_started_at = os.time()
@@ -297,10 +336,16 @@ end
 
 local function print_plan()
   T.header("Signal Desktop", "Debian stable · Niri session · themeable Wayland desktop")
-  T.println("  " .. T.bold("Installation plan"))
+  T.println("  " .. T.bold(plan_heading()))
   T.println("")
   for i, step in ipairs(steps) do
-    T.plan_step(i, step.title, step.detail, #steps)
+    if step.kind == "check-updates" then
+      -- Resolved before the plan is shown; render it as already done.
+      T.command_done(i, #steps, step.title, step.summary or step.detail, 0,
+        { no_elapsed = true })
+    else
+      T.plan_step(i, step.title, step.detail, #steps)
+    end
   end
   T.println("")
   local mode
@@ -577,32 +622,70 @@ local function main()
     os.remove(S.LOGS .. string.format("/step-%02d.status", i))
   end
   os.remove(S.CACHE .. "/install-apps-report.json")
-  write_progress({ index = 0, title = "Preparing update",
+
+  -- `./signal update` resolves its update check before showing anything, so the
+  -- plan reflects the real state. If the checkout is behind, pull (ff-only) and
+  -- re-exec the freshly updated script so the rest runs the new code rather
+  -- than the stale copy already loaded in this process.
+  if PULL_UPDATE then
+    if DRY then
+      set_check_summary("would pull upstream changes")
+    elseif os.getenv("SIGNAL_UPDATE_PULLED") == "1" then
+      set_check_summary(os.getenv("SIGNAL_UPDATE_CHECK_SUMMARY") or "pulled latest changes")
+    else
+      local ok_pull, kind, pull_message = require("signal.update")
+        .update_working_copy(S.ROOT, function(line)
+          local f = io.open(S.LOGS .. "/update-pull.log", "a")
+          if f then
+            f:write(os.date("[%Y-%m-%d %H:%M:%S] ") .. tostring(line) .. "\n")
+            f:close()
+          end
+        end)
+      if not ok_pull then
+        T.error(tostring(pull_message or "Could not pull latest changes"))
+        return 1
+      end
+      if kind == "pulled" then
+        local summary = pull_message or "pulled latest changes"
+        local cmd = "exec SIGNAL_UPDATE_PULLED=1 SIGNAL_UPDATE_CHECK_SUMMARY=" ..
+          U.shell_quote(summary) .. " " ..
+          U.shell_quote(S.ROOT .. "/signal") .. " update"
+        local ok, how, code = os.execute(cmd)
+        if ok then return 0 end
+        if how == "signal" then return 128 + (code or 0) end
+        return code or 1
+      end
+      set_check_summary(pull_message or "already up to date")
+    end
+  end
+
+  -- Reflect the recommended-apps question in the plan: existing installs/updates
+  -- reuse the saved selection and only ask about newly introduced apps.
+  for _, step in ipairs(steps) do
+    if step.kind == "recommended" then
+      if UPDATE_MODE then
+        local new_ids = require("signal.install_choices").new_app_ids()
+        if #new_ids > 0 then
+          step.detail = "choose newly introduced optional applications"
+        else
+          step.detail = "reuse the saved selection"
+        end
+      end
+    end
+  end
+
+  write_progress({ index = 0, title = progress_heading(),
     detail = "reading installation plan", status = "preparing" })
   print_plan()
   local proceed
   if DRY then
     proceed = T.confirm("Start the dry run?", true)
   else
-    proceed = T.confirm("Proceed with installation?", true)
+    proceed = T.confirm(confirm_question(), true)
   end
   if not proceed then
     T.println("  Cancelled.")
     return 0
-  end
-  if PULL_UPDATE and not DRY and os.getenv("SIGNAL_UPDATE_PULLED") ~= "1" then
-    local ok_pull, _, pull_message = require("signal.update")
-      .update_working_copy(S.ROOT, function(line)
-        local f = io.open(S.LOGS .. "/update-pull.log", "a")
-        if f then
-          f:write(os.date("[%Y-%m-%d %H:%M:%S] ") .. tostring(line) .. "\n")
-          f:close()
-        end
-      end)
-    if not ok_pull then
-      T.error(tostring(pull_message or "Could not pull latest changes"))
-      return 1
-    end
   end
   -- Ask every question up front; the check-marked step block prints only
   -- after all questions and sudo authentication are finished.
@@ -689,7 +772,7 @@ local function main()
   end
   local started = os.time()
   for i, step in ipairs(steps) do
-    if not step.interactive then
+    if not step.interactive and step.kind ~= "check-updates" then
       while true do
         if run_step(step, i, #steps) then break end
         local action = fail_prompt(step)

@@ -53,7 +53,7 @@ local function main(args)
       detail = "remove settings, wallpapers, palettes and asset caches",
     },
     {
-      title = "Fresh theme and wallpapers",
+      title = "Regenerate theme and wallpapers",
       detail = "defaults, three random wallpapers, generated assets",
     },
   }
