@@ -848,15 +848,38 @@ tests["gtklock is source-built with a dynamic-geometry patch"] = function()
   end
   H.ok(listed, "gtklock is downloaded with the other upstream sources")
   local patch = assert(U.read(S.ROOT .. "/patches/gtklock-4.0.0-signal-geometry.patch"))
-  H.contains(patch, "signal-gtklock-dynamic-geometry-v1", "patch embeds the geometry marker")
+  H.contains(patch, "signal-gtklock-dynamic-geometry-v2", "patch embeds the geometry marker")
   H.contains(patch, "window_apply_geometry", "patch adds the runtime geometry helper")
+  H.contains(patch, "set_size_request(w->input_field", "patch sizes the input field from the disc")
+  H.contains(patch, "set_size_request(w->unlock_button", "patch sizes the unlock button from the disc")
+  H.contains(patch, "min-width: %dpx; min-height: %dpx", "patch overrides the static disc size")
   local lock = assert(U.read(S.ROOT .. "/lib/signal/lock.lua"))
   H.contains(lock, "GTKLOCK_BIN", "lock prefers the source-built gtklock")
   -- ReGreet (greeter) gets the matching runtime geometry patch too.
   local rpatch = assert(U.read(S.ROOT .. "/patches/regreet-0.5.0-signal-geometry.patch"))
-  H.contains(rpatch, "signal-regreet-dynamic-geometry-v1", "regreet geometry marker present")
+  H.contains(rpatch, "signal-regreet-dynamic-geometry-v3", "regreet geometry marker present")
   H.contains(rpatch, "geo.height() / 2", "regreet disc is 50% of the output height")
   H.contains(rpatch, "signal-de-greeter-apply", "regreet hooks user/monitor changes into the resolver")
+  H.contains(rpatch, "apply_user_css", "regreet re-reads the selected user's CSS at startup")
+  H.contains(rpatch, "apply_user_background", "regreet re-points the wallpaper at the selected user")
+  H.contains(rpatch, "model.cache.get_last_user()", "regreet resolves the cached previous user at startup")
+  H.contains(rpatch, "set_width_request: 460", "regreet drops the static field width for dynamic sizing")
+  H.contains(rpatch, "primary-name", "regreet reads the resolver's resolved primary monitor")
+  H.contains(rpatch, "connector()", "regreet matches the primary by connector name")
+  -- Static field widths moved to runtime: no width-request left in the layout.
+  local layout = assert(U.read(S.ROOT .. "/config/gtklock/layout.ui.tmpl"))
+  H.not_contains(layout, "width-request", "lock layout has no static width request")
+end
+
+tests["reconcile keeps the core source-built components"] = function()
+  local Installed = require("signal.installed")
+  local desired = Installed.desired_components({})
+  for _, id in ipairs({
+    "niri", "alacritty", "xwayland-satellite", "gtklock",
+    "session", "config", "fonts", "icon-themes", "theme-assets",
+  }) do
+    H.ok(desired[id] == true, "core component " .. id .. " is always desired")
+  end
 end
 
 tests["greeter default bundle renders from the fixed complementary palette"] = function()
@@ -901,6 +924,19 @@ tests["greeter resolver renders display blocks for stored prefs"] = function()
   H.contains(blocks, "scale 1.25", "scale resolved from stored prefs")
   H.not_contains(blocks, "position", "greeter blocks omit position")
   D.outputs = saved
+end
+
+tests["greeter apply records the resolved config without a live reload"] = function()
+  local src = assert(U.read(S.ROOT .. "/lib/cli/greeter_apply.lua"))
+  H.contains(src, "/var/lib/regreet", "resolver renders to a _greetd-writable dir")
+  -- A runtime load-config-file knocks the fullscreened greeter out of fullscreen
+  -- (border around it), so the resolver must not reload Niri live.
+  H.not_contains(src, "niri-sde msg action load-config-file",
+    "resolver never reloads Niri at runtime")
+  -- The resolver must expose the primary connector name so ReGreet can
+  -- fullscreen on the user's primary instead of the first monitor.
+  H.contains(src, "primary-name", "resolver writes the resolved primary name")
+  H.contains(src, "primary_output", "resolver resolves the primary from stored prefs")
 end
 
 tests["login wallpaper fit maps to the ReGreet BgFit vocabulary"] = function()

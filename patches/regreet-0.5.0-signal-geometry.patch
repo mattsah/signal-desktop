@@ -1,7 +1,16 @@
 diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
---- rb/src/gui/component.rs	2027-01-01 09:14:02.743729247 -0800
-+++ rc/src/gui/component.rs	2027-01-01 09:27:18.090842318 -0800
-@@ -83,6 +83,50 @@
+--- rb/src/gui/component.rs	2027-01-01 11:08:29.864670352 -0800
++++ rc/src/gui/component.rs	2027-01-01 11:14:17.502323032 -0800
+@@ -14,7 +14,7 @@
+ };
+ use tracing::{debug, info, warn};
+ 
+-use crate::config::BgFit;
++use crate::config::{BgFit, Config};
+ 
+ use super::messages::{CommandMsg, InputMsg, UserSessInfo};
+ use super::model::{Greeter, InputMode, Updates};
+@@ -83,6 +83,116 @@
      }
  }
  
@@ -14,21 +23,26 @@ diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
 +    let disc = geo.height() / 2;
 +
 +    let css = format!(
-+        "/* signal-regreet-dynamic-geometry-v1 */ \
++        "/* signal-regreet-dynamic-geometry-v3 */ \
 +         .login-center {{ min-width: {disc}px; min-height: {disc}px; border-radius: {}px; }} \
 +         .clock-time {{ font-size: {}px; }} \
 +         .clock-date {{ font-size: {}px; }} \
-+         .user-name {{ font-size: {}px; }} \
-+         .login-entry {{ font-size: {}px; }} \
++         .user-name {{ font-size: {}px; min-width: {}px; }} \
++         .login-entry {{ font-size: {}px; min-width: {}px; }} \
 +         .password-entry {{ font-size: {}px; }} \
-+         .login-button {{ font-size: {}px; }}",
++         .login-button {{ font-size: {}px; min-width: {}px; }} \
++         .session-value button, infobar.login-notif label {{ font-size: {}px; }}",
 +        disc / 2,
 +        (disc as f64 * 0.12).round() as i32,
 +        (disc as f64 * 0.0336).round() as i32,
 +        (disc as f64 * 0.043).round() as i32,
++        (disc as f64 * 0.766).round() as i32,
 +        (disc as f64 * 0.035).round() as i32,
++        (disc as f64 * 0.766).round() as i32,
 +        (disc as f64 * 0.025).round() as i32,
 +        (disc as f64 * 0.027).round() as i32,
++        (disc as f64 * 0.333).round() as i32,
++        (disc as f64 * 0.022).round() as i32,
 +    );
 +
 +    let provider = gtk::CssProvider::new();
@@ -49,10 +63,71 @@ diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
 +        .spawn();
 +}
 +
++// Signal: resolve a user's home directory via getent (the accountsservice proxy
++// in this project does not expose HomeDirectory, and we need it synchronously
++// at init).
++fn user_home(username: &str) -> Option<String> {
++    let out = std::process::Command::new("getent")
++        .args(["passwd", username])
++        .output()
++        .ok()?;
++    if !out.status.success() {
++        return None;
++    }
++    let text = String::from_utf8_lossy(&out.stdout);
++    text.split(':')
++        .nth(5)
++        .map(|s| s.trim().to_string())
++        .filter(|s| !s.is_empty())
++}
++
++// Signal: the user's greeter staging dir, or None when they have no staged
++// theme (never installed / unreadable — collapses to the default bundle).
++fn user_staging_dir(username: &str) -> Option<String> {
++    let home = user_home(username)?;
++    let dir = format!("{home}/.signal-de-login-bg/greetd");
++    if std::path::Path::new(&format!("{dir}/regreet.css")).exists() {
++        Some(dir)
++    } else {
++        None
++    }
++}
++
++// Signal: load the selected user's staged CSS (palette) as a same-priority
++// provider layered after the default bundle, so the user's colors override the
++// default while the dynamic geometry (APPLICATION + 1) still wins.
++fn apply_user_css(username: &str, display: &gtk::gdk::Display) {
++    let Some(dir) = user_staging_dir(username) else { return; };
++    let provider = gtk::CssProvider::new();
++    provider.load_from_path(format!("{dir}/regreet.css"));
++    gtk::style_context_add_provider_for_display(
++        display,
++        &provider,
++        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
++    );
++}
++
++// Signal: re-point the greeter background at the selected user's wallpaper and
++// fit, so login follows their theme instead of the default bundle.
++async fn apply_user_background(username: &str, background: &gtk::Picture) {
++    let Some(dir) = user_staging_dir(username) else { return; };
++    let config = Config::new(std::path::Path::new(&format!("{dir}/regreet.toml")));
++    let Some(bg_path) = config.get_background().map(str::to_string) else { return; };
++    background.set_content_fit(match config.get_background_fit() {
++        BgFit::Fill => gtk::ContentFit::Fill,
++        BgFit::Contain => gtk::ContentFit::Contain,
++        BgFit::Cover => gtk::ContentFit::Cover,
++        BgFit::ScaleDown => gtk::ContentFit::ScaleDown,
++    });
++    if let Ok(Some(texture)) = load_image(&bg_path).await {
++        background.set_paintable(Some(&texture));
++    }
++}
++
  /// Populate the user and session combo boxes with entries.
  fn setup_users_sessions(model: &Greeter, widgets: &GreeterWidgets) {
      // The user that is shown during initial login
-@@ -346,6 +390,9 @@
+@@ -346,6 +456,9 @@
                  widgets.window.fullscreen_on_monitor(monitor);
                  // For some reason, the GTK settings are reset when changing monitors, so re-apply them.
                  setup_settings(self, &widgets.window);
@@ -62,7 +137,25 @@ diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
              }
          }
      }
-@@ -388,6 +435,7 @@
+@@ -383,11 +496,25 @@
+             warn!("Couldn't cancel greetd session: {err}");
+         };
+ 
++        // Signal: resolve the cached previous user's primary monitor before
++        // fullscreening, so the greeter lands on the monitor marked `primary: on`
++        // (or the built-in) instead of the first monitor. The resolver writes
++        // /var/lib/regreet/primary-name, which choose_monitor reads. Blocking is
++        // fine here: the resolver is a short subprocess and init has no other
++        // tasks racing it.
++        if let Some(user) = model.cache.get_last_user() {
++            let user = user.to_string();
++            let _ = std::process::Command::new("signal-de-greeter-apply")
++                .arg(&user)
++                .output();
++        }
++
+         model.choose_monitor(widgets.ui.display().name().as_str(), &sender);
+         if let Some(monitor) = &model.updates.monitor {
              // The window needs to be manually fullscreened, since the monitor is `None` at widget
              // init.
              root.fullscreen_on_monitor(monitor);
@@ -70,7 +163,25 @@ diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
          } else {
              // Couldn't choose a monitor, so let the compositor choose it for us.
              root.fullscreen();
-@@ -459,6 +507,9 @@
+@@ -411,6 +538,17 @@
+             );
+         };
+ 
++        // Signal: with skip_selection there is no selection UI, so resolve the
++        // cached previous user's theme (CSS + wallpaper) at startup. The greeter
++        // never re-asks, so the previous user's palette/wallpaper must be applied
++        // here, layered over the default bundle. (The primary monitor is already
++        // resolved synchronously earlier in init, before fullscreening.)
++        if let Some(last_user) = model.cache.get_last_user() {
++            let last_user = last_user.to_string();
++            apply_user_css(&last_user, &widgets.ui.display());
++            apply_user_background(&last_user, &widgets.ui.background).await;
++        }
++
+         if let Some(user) = model.cache.get_last_user() {
+             if model.config.skip_selection() && model.cache.has_last_session(user) {
+                 debug!("Skipping user & session selection and using those from the cache");
+@@ -459,6 +597,9 @@
              Self::Input::UserChanged(info) => {
                  self.sess_info = Some(info);
                  self.user_change_handler();
@@ -81,9 +192,76 @@ diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
              Self::Input::ToggleManualUser => self
                  .updates
 diff -ruN rb/src/gui/model.rs rc/src/gui/model.rs
---- rb/src/gui/model.rs	2027-01-01 09:14:02.743729247 -0800
-+++ rc/src/gui/model.rs	2027-01-01 09:27:51.419204073 -0800
-@@ -480,7 +480,7 @@
+--- rb/src/gui/model.rs	2027-01-01 11:08:29.864670352 -0800
++++ rc/src/gui/model.rs	2027-01-01 11:13:22.215563038 -0800
+@@ -147,7 +147,7 @@
+         }
+     }
+ 
+-    /// Make the greeter full screen over the first monitor.
++    /// Make the greeter full screen over the primary monitor.
+     #[instrument(skip(self, sender))]
+     pub(super) fn choose_monitor(
+         &mut self,
+@@ -162,7 +162,17 @@
+             }
+         };
+ 
+-        let mut chosen_monitor = None;
++        // Signal: the connector name the resolver (signal-de-greeter-apply)
++        // resolved as the user's primary (configured `primary: on`, else the
++        // built-in, else the first output). Empty when it has not run yet.
++        let primary_name = std::fs::read_to_string("/var/lib/regreet/primary-name")
++            .unwrap_or_default()
++            .trim()
++            .to_string();
++
++        let mut first_monitor: Option<Monitor> = None;
++        let mut builtin_monitor: Option<Monitor> = None;
++        let mut primary_monitor: Option<Monitor> = None;
+         for monitor in display
+             .monitors()
+             .into_iter()
+@@ -177,13 +187,34 @@
+                 let display_name = monitor.display().name();
+                 sender.oneshot_command(async move { CommandMsg::MonitorRemoved(display_name) })
+             });
+-            if chosen_monitor.is_none() {
+-                // Choose the first monitor.
+-                chosen_monitor = Some(monitor);
++            // Signal: prefer the monitor the resolver picked as the primary
++            // (configured `primary: on`, else the built-in, else the first).
++            // Matching is by connector name so it agrees with Niri's names.
++            let is_builtin = monitor
++                .connector()
++                .map(|c| {
++                    c.starts_with("eDP") || c.starts_with("LVDS") || c.starts_with("DSI")
++                })
++                .unwrap_or(false);
++            let is_primary = !primary_name.is_empty()
++                && monitor
++                    .connector()
++                    .map(|c| c == primary_name.as_str())
++                    .unwrap_or(false);
++
++            if first_monitor.is_none() {
++                first_monitor = Some(monitor.clone());
++            }
++            if is_builtin && builtin_monitor.is_none() {
++                builtin_monitor = Some(monitor.clone());
++            }
++            if is_primary && primary_monitor.is_none() {
++                primary_monitor = Some(monitor.clone());
+             }
+         }
+ 
+-        self.updates.set_monitor(chosen_monitor);
++        self.updates
++            .set_monitor(primary_monitor.or(builtin_monitor).or(first_monitor));
+     }
+ 
+     /// Run a command and log any errors in a background thread.
+@@ -480,7 +511,7 @@
      }
  
      /// Get the currently selected username.
@@ -92,3 +270,62 @@ diff -ruN rb/src/gui/model.rs rc/src/gui/model.rs
          let info = self.sess_info.as_ref().expect("No session info set yet");
          if self.updates.manual_user_mode {
              debug!(
+diff -ruN rb/src/gui/templates.rs rc/src/gui/templates.rs
+--- rb/src/gui/templates.rs	2027-01-01 11:08:29.864670352 -0800
++++ rc/src/gui/templates.rs	2027-01-01 11:08:29.872671090 -0800
+@@ -53,7 +53,6 @@
+                     set_halign: gtk::Align::Center,
+                     set_valign: gtk::Align::Center,
+                     set_spacing: 0,
+-                    set_width_request: 520,
+ 
+                     /// Clock + date inside the strip
+                     #[name = "clock_frame"]
+@@ -68,7 +67,6 @@
+                         set_halign: gtk::Align::Center,
+                         set_valign: gtk::Align::Center,
+                         set_spacing: 14,
+-                        set_width_request: 460,
+                         add_css_class: "login-form",
+ 
+                         /// Widget containing the usernames (shown as the display name)
+@@ -76,7 +74,6 @@
+                         gtk::ComboBoxText {
+                             set_halign: gtk::Align::Center,
+                             set_valign: gtk::Align::Center,
+-                            set_width_request: 460,
+                             add_css_class: "user-name",
+                         },
+ 
+@@ -84,7 +81,6 @@
+                         #[name = "username_entry"]
+                         gtk::Entry {
+                             set_halign: gtk::Align::Center,
+-                            set_width_request: 460,
+                             set_placeholder_text: Some("Username"),
+                             add_css_class: "login-entry",
+                         },
+@@ -99,7 +95,6 @@
+                             #[name = "secret_entry"]
+                             gtk::PasswordEntry {
+                                 set_show_peek_icon: true,
+-                                set_width_request: 460,
+                                 set_placeholder_text: Some("Password"),
+                                 add_css_class: "login-entry",
+                                 add_css_class: "password-entry",
+@@ -108,7 +103,6 @@
+                             /// Widget where the user enters something visible
+                             #[name = "visible_entry"]
+                             gtk::Entry {
+-                                set_width_request: 460,
+                                 set_placeholder_text: Some("Password"),
+                                 add_css_class: "login-entry",
+                                 add_css_class: "password-entry",
+@@ -120,7 +114,6 @@
+                         gtk::Button {
+                             set_halign: gtk::Align::Center,
+                             set_valign: gtk::Align::Center,
+-                            set_width_request: 200,
+                             set_label: "Log In",
+                             add_css_class: "login-button",
+                         },

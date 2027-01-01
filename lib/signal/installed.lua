@@ -257,6 +257,7 @@ function M.desired_components(selection)
     niri = true,
     alacritty = true,
     ["xwayland-satellite"] = true,
+    gtklock = true,
     session = true,
     config = true,
     fonts = true,
