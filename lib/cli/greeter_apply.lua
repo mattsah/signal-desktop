@@ -10,27 +10,46 @@ local G = require("signal.greeter")
 local M = {}
 
 local function usage()
-  print("Usage: signal-de-greeter-apply <user>")
+  print("Usage: signal-de-greeter-apply [--primary] <user>")
   print("  Resolve and apply the selected user's login display + theme source.")
+  print("  --primary  print only the primary monitor's connector name and exit.")
 end
 
 function M.main(args)
-  local user = (args and args[1]) or ""
-  if user == "" or user == "--help" or user == "-h" then
+  local user = ""
+  local primary_only = false
+  for _, a in ipairs(args or {}) do
+    if a == "--primary" then
+      primary_only = true
+    elseif a == "--help" or a == "-h" then
+      usage()
+      return
+    elseif a:sub(1, 1) ~= "-" then
+      user = a
+    end
+  end
+  if user == "" then
     usage()
     return
   end
 
   local dir = G.theme_dir(user)
   local display_json = U.read(dir .. "/display.json")
-  local blocks = G.render_display_blocks(display_json, "auto") or ""
 
   -- The primary monitor's connector name (configured `primary: on`, else the
   -- built-in, else the first output), resolved against the live monitor set.
-  -- ReGreet reads this to fullscreen on the user's primary at startup.
   local Display = require("signal.display")
   local primary = Display.primary_output({ display_outputs = display_json or "{}" })
   local primary_name = primary and primary.name or ""
+
+  -- `--primary` is the cheap query ReGreet runs synchronously at startup to
+  -- decide where to fullscreen; it prints just the connector name.
+  if primary_only then
+    print(primary_name)
+    return
+  end
+
+  local blocks = G.render_display_blocks(display_json, "auto") or ""
 
   -- Palette background for the greeter compositor (blackout + background), read
   -- from the resolved theme's CSS, falling back to the fixed default.
@@ -59,11 +78,6 @@ function M.main(args)
   local path = out_dir .. "/greeter.niri.kdl"
   assert(U.write(path, content))
   os.execute("chmod 644 " .. U.shell_quote(path) .. " 2>/dev/null")
-
-  -- ReGreet reads this to choose where to fullscreen at startup/user-switch.
-  local pn_path = out_dir .. "/primary-name"
-  assert(U.write(pn_path, (primary_name or "") .. "\n"))
-  os.execute("chmod 644 " .. U.shell_quote(pn_path) .. " 2>/dev/null")
 
   print("greeter apply: " .. user .. " -> " .. dir ..
     (primary_name ~= "" and (" (primary " .. primary_name .. ")") or ""))

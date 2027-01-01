@@ -246,6 +246,13 @@ function M.command_done(index, total, title, summary, elapsed, opts)
   local counter = M.step_counter(index, total)
   local indent = string.rep(" ", step_title_col(index, total))
   local summary_max = math.max(16, M.content_width() - #indent)
+  if opts.no_fraction then
+    -- Show the step number but no "out of N" fraction (e.g. "01" not "01/09").
+    local width = math.max(2, #tostring(total or 0))
+    counter = zero_pad(tonumber(index) or 0, width)
+    indent = string.rep(" ", 2 + 1 + 1 + #counter + 2)
+    summary_max = math.max(16, M.content_width() - #indent)
+  end
   local line = "  " .. M.green("✓") .. " " .. M.dim(counter) ..
     "  " .. M.bold(step_title_pad(title))
   if not opts.no_elapsed then

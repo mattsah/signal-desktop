@@ -353,9 +353,10 @@ local function print_plan()
   T.println("")
   for i, step in ipairs(steps) do
     if step.kind == "check-updates" then
-      -- Resolved before the plan is shown; render it as already done.
+      -- Resolved before the plan is shown; render it as already done. Show the
+      -- step number but no "out of N" fraction, since it never runs in the block.
       T.command_done(i, #steps, step.title, step.summary or step.detail, 0,
-        { no_elapsed = true })
+        { no_elapsed = true, no_fraction = true })
     else
       T.plan_step(i, step.title, step.detail, #steps)
     end

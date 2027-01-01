@@ -191,14 +191,24 @@ function M.reload(log, opts)
     require("signal.shell_prompt").sync(function(line) log(line) end)
   end)
   -- CSS changes reload in place via reload_style_on_change, but a changed
-  -- Waybar config (font-size-dependent icon rise, etc.) needs a config reload.
+  -- Waybar config (output set, font-size-dependent icon rise, etc.) needs a
+  -- full reload. SIGUSR2's in-place config reload duplicates bars when the
+  -- output set changes (stacking them until waybar segfaults), so restart the
+  -- systemd-managed bar cleanly and fall back to SIGUSR2 for a manual start.
   if live and (U.read(wb_cfg_path) or "") ~= wb_cfg_before then
-    local p = io.popen("pgrep -x waybar 2>/dev/null")
-    local wb_pid = p and p:read("*l") or nil
-    if p then p:close() end
-    if wb_pid and wb_pid ~= "" then
-      U.run("kill -USR2 " .. wb_pid .. " >/dev/null 2>&1", { log = "/dev/null" })
-      log("waybar config reloaded (SIGUSR2)")
+    if U.run("systemctl --user is-active --quiet waybar.service",
+        { log = "/dev/null" }) then
+      U.run("systemctl --user restart waybar.service >/dev/null 2>&1",
+        { log = "/dev/null" })
+      log("waybar restarted")
+    else
+      local p = io.popen("pgrep -x waybar 2>/dev/null")
+      local wb_pid = p and p:read("*l") or nil
+      if p then p:close() end
+      if wb_pid and wb_pid ~= "" then
+        U.run("kill -USR2 " .. wb_pid .. " >/dev/null 2>&1", { log = "/dev/null" })
+        log("waybar config reloaded (SIGUSR2)")
+      end
     end
   end
   if (U.read(term_cfg_path) or "") ~= term_cfg_before then

@@ -857,14 +857,17 @@ tests["gtklock is source-built with a dynamic-geometry patch"] = function()
   H.contains(lock, "GTKLOCK_BIN", "lock prefers the source-built gtklock")
   -- ReGreet (greeter) gets the matching runtime geometry patch too.
   local rpatch = assert(U.read(S.ROOT .. "/patches/regreet-0.5.0-signal-geometry.patch"))
-  H.contains(rpatch, "signal-regreet-dynamic-geometry-v3", "regreet geometry marker present")
+  H.contains(rpatch, "signal-regreet-dynamic-geometry-v6", "regreet geometry marker present")
+  H.contains(rpatch, "Texture::from_file", "regreet loads the wallpaper via GDK, not glycin")
+  H.contains(rpatch, "STYLE_PROVIDER_PRIORITY_APPLICATION + 2",
+    "dynamic geometry outranks the user CSS")
   H.contains(rpatch, "geo.height() / 2", "regreet disc is 50% of the output height")
   H.contains(rpatch, "signal-de-greeter-apply", "regreet hooks user/monitor changes into the resolver")
   H.contains(rpatch, "apply_user_css", "regreet re-reads the selected user's CSS at startup")
   H.contains(rpatch, "apply_user_background", "regreet re-points the wallpaper at the selected user")
   H.contains(rpatch, "model.cache.get_last_user()", "regreet resolves the cached previous user at startup")
   H.contains(rpatch, "set_width_request: 460", "regreet drops the static field width for dynamic sizing")
-  H.contains(rpatch, "primary-name", "regreet reads the resolver's resolved primary monitor")
+  H.contains(rpatch, "--primary", "regreet queries the resolver for the primary connector")
   H.contains(rpatch, "connector()", "regreet matches the primary by connector name")
   -- Static field widths moved to runtime: no width-request left in the layout.
   local layout = assert(U.read(S.ROOT .. "/config/gtklock/layout.ui.tmpl"))
@@ -935,7 +938,7 @@ tests["greeter apply records the resolved config without a live reload"] = funct
     "resolver never reloads Niri at runtime")
   -- The resolver must expose the primary connector name so ReGreet can
   -- fullscreen on the user's primary instead of the first monitor.
-  H.contains(src, "primary-name", "resolver writes the resolved primary name")
+  H.contains(src, "--primary", "resolver supports the --primary query")
   H.contains(src, "primary_output", "resolver resolves the primary from stored prefs")
 end
 
@@ -2801,6 +2804,15 @@ tests["Settings coalesces visual changes until close and ignores non-visual timi
     "lock-before-suspend edit does not trigger a visual reload")
   H.ok(not gui:find('apply({ skip_wallpaper = true, skip_waybar = true, skip_mako = true, fade = false })', 1, true),
     "idle timeout/fade edits do not trigger a visual reload")
+end
+
+tests["waybar config changes restart the managed bar instead of in-place reload"] = function()
+  local src = assert(U.read(S.ROOT .. "/lib/signal/reload.lua"))
+  -- SIGUSR2's in-place config reload duplicates bars when the output set
+  -- changes (stacking them until waybar segfaults), so the systemd-managed bar
+  -- is restarted cleanly on a config change instead.
+  H.contains(src, "systemctl --user restart waybar.service",
+    "managed waybar is restarted cleanly on config change")
 end
 
 tests["Settings diffs each change against its original value so reverts clear the counter"] = function()

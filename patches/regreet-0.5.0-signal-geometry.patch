@@ -1,6 +1,6 @@
 diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
---- rb/src/gui/component.rs	2027-01-01 11:08:29.864670352 -0800
-+++ rc/src/gui/component.rs	2027-01-01 11:14:17.502323032 -0800
+--- rb/src/gui/component.rs	2027-01-01 12:24:49.344105670 -0800
++++ rc/src/gui/component.rs	2027-01-01 12:25:04.244409477 -0800
 @@ -14,7 +14,7 @@
  };
  use tracing::{debug, info, warn};
@@ -10,7 +10,7 @@ diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
  
  use super::messages::{CommandMsg, InputMsg, UserSessInfo};
  use super::model::{Greeter, InputMode, Updates};
-@@ -83,6 +83,116 @@
+@@ -83,6 +83,124 @@
      }
  }
  
@@ -23,7 +23,7 @@ diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
 +    let disc = geo.height() / 2;
 +
 +    let css = format!(
-+        "/* signal-regreet-dynamic-geometry-v3 */ \
++        "/* signal-regreet-dynamic-geometry-v6 */ \
 +         .login-center {{ min-width: {disc}px; min-height: {disc}px; border-radius: {}px; }} \
 +         .clock-time {{ font-size: {}px; }} \
 +         .clock-date {{ font-size: {}px; }} \
@@ -50,7 +50,7 @@ diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
 +    gtk::style_context_add_provider_for_display(
 +        &monitor.display(),
 +        &provider,
-+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
++        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
 +    );
 +}
 +
@@ -93,18 +93,23 @@ diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
 +    }
 +}
 +
-+// Signal: load the selected user's staged CSS (palette) as a same-priority
-+// provider layered after the default bundle, so the user's colors override the
-+// default while the dynamic geometry (APPLICATION + 1) still wins.
++// Signal: load the selected user's staged CSS (palette) above the default
++// bundle, so the user's colors win, while the dynamic geometry
++// (APPLICATION + 2) still overrides the static sizes baked into the CSS.
 +fn apply_user_css(username: &str, display: &gtk::gdk::Display) {
-+    let Some(dir) = user_staging_dir(username) else { return; };
++    let Some(dir) = user_staging_dir(username) else {
++        warn!("Signal: no staging dir for user {username}; using the default bundle");
++        return;
++    };
++    let path = format!("{dir}/regreet.css");
 +    let provider = gtk::CssProvider::new();
-+    provider.load_from_path(format!("{dir}/regreet.css"));
++    provider.load_from_path(&path);
 +    gtk::style_context_add_provider_for_display(
 +        display,
 +        &provider,
-+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
++        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
 +    );
++    info!("Signal: applied user CSS {path}");
 +}
 +
 +// Signal: re-point the greeter background at the selected user's wallpaper and
@@ -119,15 +124,49 @@ diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
 +        BgFit::Cover => gtk::ContentFit::Cover,
 +        BgFit::ScaleDown => gtk::ContentFit::ScaleDown,
 +    });
-+    if let Ok(Some(texture)) = load_image(&bg_path).await {
++    if let Some(texture) = load_image(&bg_path) {
 +        background.set_paintable(Some(&texture));
++        info!("Signal: applied user wallpaper {bg_path}");
++    } else {
++        warn!("Signal: failed to load user wallpaper {bg_path}");
 +    }
 +}
 +
  /// Populate the user and session combo boxes with entries.
  fn setup_users_sessions(model: &Greeter, widgets: &GreeterWidgets) {
      // The user that is shown during initial login
-@@ -346,6 +456,9 @@
+@@ -145,15 +263,12 @@
+     }
+ }
+ 
+-async fn load_image(path: &str) -> Result<Option<Texture>, glycin::ErrorCtx> {
+-    let image = glycin::Loader::new(File::for_path(path)).load().await?;
+-    let texture = image.next_frame().await?.texture();
+-    if image.next_frame().await.is_ok() {
+-        // Another frame available, so this image is animated; fall back to GStreamer.
+-        Ok(None)
+-    } else {
+-        Ok(Some(texture))
+-    }
++// Signal: load the wallpaper with GDK's built-in PNG/JPEG loaders instead of
++// glycin. Debian stable ships glycin-loaders 1.x (compat 1) while ReGreet pins
++// glycin 3.x (compat 2), so glycin finds no loaders and every wallpaper load
++// fails. gdk-pixbuf is always present; use gdk::Texture::from_file.
++fn load_image(path: &str) -> Option<Texture> {
++    Texture::from_file(&File::for_path(path)).ok()
+ }
+ 
+ async fn setup_background(model: &Greeter, widgets: &GreeterWidgets) {
+@@ -161,7 +276,7 @@
+         return;
+     };
+ 
+-    if let Ok(Some(texture)) = load_image(bg_path).await {
++    if let Some(texture) = load_image(bg_path) {
+         widgets.ui.background.set_paintable(Some(&texture));
+     } else {
+         let media = gtk::MediaFile::for_filename(bg_path);
+@@ -346,6 +461,9 @@
                  widgets.window.fullscreen_on_monitor(monitor);
                  // For some reason, the GTK settings are reset when changing monitors, so re-apply them.
                  setup_settings(self, &widgets.window);
@@ -137,25 +176,7 @@ diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
              }
          }
      }
-@@ -383,11 +496,25 @@
-             warn!("Couldn't cancel greetd session: {err}");
-         };
- 
-+        // Signal: resolve the cached previous user's primary monitor before
-+        // fullscreening, so the greeter lands on the monitor marked `primary: on`
-+        // (or the built-in) instead of the first monitor. The resolver writes
-+        // /var/lib/regreet/primary-name, which choose_monitor reads. Blocking is
-+        // fine here: the resolver is a short subprocess and init has no other
-+        // tasks racing it.
-+        if let Some(user) = model.cache.get_last_user() {
-+            let user = user.to_string();
-+            let _ = std::process::Command::new("signal-de-greeter-apply")
-+                .arg(&user)
-+                .output();
-+        }
-+
-         model.choose_monitor(widgets.ui.display().name().as_str(), &sender);
-         if let Some(monitor) = &model.updates.monitor {
+@@ -388,6 +506,7 @@
              // The window needs to be manually fullscreened, since the monitor is `None` at widget
              // init.
              root.fullscreen_on_monitor(monitor);
@@ -163,7 +184,7 @@ diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
          } else {
              // Couldn't choose a monitor, so let the compositor choose it for us.
              root.fullscreen();
-@@ -411,6 +538,17 @@
+@@ -411,6 +530,17 @@
              );
          };
  
@@ -181,7 +202,7 @@ diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
          if let Some(user) = model.cache.get_last_user() {
              if model.config.skip_selection() && model.cache.has_last_session(user) {
                  debug!("Skipping user & session selection and using those from the cache");
-@@ -459,6 +597,9 @@
+@@ -459,6 +589,9 @@
              Self::Input::UserChanged(info) => {
                  self.sess_info = Some(info);
                  self.user_change_handler();
@@ -192,8 +213,8 @@ diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
              Self::Input::ToggleManualUser => self
                  .updates
 diff -ruN rb/src/gui/model.rs rc/src/gui/model.rs
---- rb/src/gui/model.rs	2027-01-01 11:08:29.864670352 -0800
-+++ rc/src/gui/model.rs	2027-01-01 11:13:22.215563038 -0800
+--- rb/src/gui/model.rs	2027-01-01 12:24:49.344105670 -0800
++++ rc/src/gui/model.rs	2027-01-01 12:24:49.352105815 -0800
 @@ -147,7 +147,7 @@
          }
      }
@@ -203,18 +224,27 @@ diff -ruN rb/src/gui/model.rs rc/src/gui/model.rs
      #[instrument(skip(self, sender))]
      pub(super) fn choose_monitor(
          &mut self,
-@@ -162,7 +162,17 @@
+@@ -162,7 +162,26 @@
              }
          };
  
 -        let mut chosen_monitor = None;
-+        // Signal: the connector name the resolver (signal-de-greeter-apply)
-+        // resolved as the user's primary (configured `primary: on`, else the
-+        // built-in, else the first output). Empty when it has not run yet.
-+        let primary_name = std::fs::read_to_string("/var/lib/regreet/primary-name")
-+            .unwrap_or_default()
-+            .trim()
-+            .to_string();
++        // Signal: resolve the cached previous user's primary connector name
++        // (configured `primary: on`, else the built-in, else the first output)
++        // synchronously, so the greeter fullscreens on their primary instead of
++        // the first monitor. Empty when the resolver is unavailable.
++        let primary_name = self
++            .cache
++            .get_last_user()
++            .and_then(|user| {
++                std::process::Command::new("signal-de-greeter-apply")
++                    .args(["--primary", user])
++                    .output()
++                    .ok()
++            })
++            .and_then(|out| String::from_utf8(out.stdout).ok())
++            .map(|s| s.trim().to_string())
++            .unwrap_or_default();
 +
 +        let mut first_monitor: Option<Monitor> = None;
 +        let mut builtin_monitor: Option<Monitor> = None;
@@ -222,7 +252,7 @@ diff -ruN rb/src/gui/model.rs rc/src/gui/model.rs
          for monitor in display
              .monitors()
              .into_iter()
-@@ -177,13 +187,34 @@
+@@ -177,13 +196,34 @@
                  let display_name = monitor.display().name();
                  sender.oneshot_command(async move { CommandMsg::MonitorRemoved(display_name) })
              });
@@ -261,7 +291,7 @@ diff -ruN rb/src/gui/model.rs rc/src/gui/model.rs
      }
  
      /// Run a command and log any errors in a background thread.
-@@ -480,7 +511,7 @@
+@@ -480,7 +520,7 @@
      }
  
      /// Get the currently selected username.
@@ -271,8 +301,8 @@ diff -ruN rb/src/gui/model.rs rc/src/gui/model.rs
          if self.updates.manual_user_mode {
              debug!(
 diff -ruN rb/src/gui/templates.rs rc/src/gui/templates.rs
---- rb/src/gui/templates.rs	2027-01-01 11:08:29.864670352 -0800
-+++ rc/src/gui/templates.rs	2027-01-01 11:08:29.872671090 -0800
+--- rb/src/gui/templates.rs	2027-01-01 12:24:49.344105670 -0800
++++ rc/src/gui/templates.rs	2027-01-01 12:24:49.352105815 -0800
 @@ -53,7 +53,6 @@
                      set_halign: gtk::Align::Center,
                      set_valign: gtk::Align::Center,
