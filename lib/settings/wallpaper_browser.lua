@@ -478,8 +478,10 @@ function M.open(opts)
 
   area.on_focus_in_event = function()
     area_focused = true
-    if focus == 0 and #cells > 0 then set_focus(1) end
-    area:queue_draw()
+    if focus == 0 and #cells > 0 then
+      focus = 1
+      area:queue_draw()
+    end
     return false
   end
   area.on_focus_out_event = function()
@@ -500,10 +502,13 @@ function M.open(opts)
   end
 
   area.on_button_press_event = function(_, event)
-    area:grab_focus()
+    local clicked_index = nil
     for _, rect in ipairs(hit_cells) do
       if event.x >= rect.x and event.x <= rect.x + rect.w and
          event.y >= rect.y and event.y <= rect.y + rect.h then
+        for i, cell in ipairs(cells) do
+          if cell.path == rect.path then clicked_index = i; break end
+        end
         if selected[rect.path] then
           selected[rect.path] = nil
           selected_count = selected_count - 1
@@ -516,10 +521,13 @@ function M.open(opts)
           selected_order[#selected_order + 1] = rect.path
         end
         update_footer()
-        area:queue_draw()
-        return true
+        break
       end
     end
+    -- Clicking moves keyboard focus to the clicked cell without scrolling.
+    if clicked_index then focus = clicked_index end
+    area:grab_focus()
+    area:queue_draw()
     return true
   end
 

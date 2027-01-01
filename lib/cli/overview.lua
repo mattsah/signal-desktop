@@ -7,6 +7,7 @@ local Apps = require("signal.apps")
 local Win = require("signal.windows")
 local UI = require("signal.ui")
 local FileIndex = require("signal.file_index")
+local PowerAction = require("signal.power_action")
 
 local M = {}
 
@@ -218,13 +219,23 @@ local ACTIONS = {
     id = "reboot", title = "Reboot",
     subtitle = "Restart the computer",
     keywords = "reboot restart power",
-    run = function() run_command("systemctl reboot") end,
+    run = function()
+      local ok = PowerAction.run("reboot", function(line)
+        io.stderr:write("signal-de-overview: " .. line .. "\n")
+      end)
+      if not ok then notify("Reboot failed") end
+    end,
   },
   {
     id = "shutdown", title = "Shut Down",
     subtitle = "Power off the computer",
     keywords = "shutdown poweroff power",
-    run = function() run_command("systemctl poweroff") end,
+    run = function()
+      local ok = PowerAction.run("shutdown", function(line)
+        io.stderr:write("signal-de-overview: " .. line .. "\n")
+      end)
+      if not ok then notify("Shut down failed") end
+    end,
   },
 }
 

@@ -36,6 +36,7 @@ local Update = require("signal.update")
 local Sudo = require("signal.sudo")
 local ShellPrompt = require("signal.shell_prompt")
 local SettingsPending = require("signal.settings_pending")
+local SettingsChanges = require("signal.settings_changes")
 
 local M = {}
 
@@ -85,11 +86,16 @@ local state = {
   pending_apply = nil,
   pending_changes = {},
   pending_anon = 0,
+  touched_settings = {},
   original_raw = nil,
+  original_conf_text = nil,
+  avatar_changed = false,
+  avatar_backup = nil,
   restore_scroll = nil,
   footer = nil,
   footer_label = nil,
   apply_button = nil,
+  reset_button = nil,
   external_picker = false,
 }
 
@@ -228,7 +234,7 @@ button.sig-nav:checked, button.sig-pill:checked { background-color: {{accent}}; 
 button.sig-action.sig-primary { background-color: {{accent}}; color: {{accent_fg}}; }
 button.sig-action.sig-primary:hover { background-color: {{accent}}; color: {{accent_fg}}; }
 button.sig-action.sig-danger { background-color: {{surface_alt}}; color: {{urgent}}; }
-button.sig-action.sig-danger:hover { background-color: {{urgent}}; color: {{accent_fg}}; }
+button.sig-action.sig-danger:hover { background-color: {{urgent}}; color: {{bg}}; }
 button.sig-prompt { background-image: none; background-color: transparent; border: none; border-radius: {{corner_radius}}px; box-shadow: none; padding: 0; margin: 0; min-width: 0; min-height: 0; }
 button.sig-prompt:hover { background-color: transparent; }
 button.sig-prompt:focus { box-shadow: inset 0 0 0 1px {{accent}}; }
@@ -335,6 +341,8 @@ local function defer(fn)
   end)
 end
 
+local update_footer
+
 -- Apply a queued visual change to the live desktop. Settings changes are
 -- coalesced while the window is open and flushed once on close; this runs only
 -- for that final flush (or when no Settings window is open).
@@ -348,6 +356,14 @@ local function apply_now(opts)
   if settle == nil then
     settle = opts.restart_wallpaper and 0.22 or 0.10
   end
+  local render_fn = opts.render_fn
+  if not render_fn then
+    if opts.render_mode == "lock" then
+      render_fn = function() return T.render_lock() end
+    elseif opts.render_mode == "clock" then
+      render_fn = function() return T.render_clock_settings(T.load()) end
+    end
+  end
   local ok = R.reload(function(line)
     if opts.verbose then set_status(line) end
   end, {
@@ -358,17 +374,27 @@ local function apply_now(opts)
     skip_mako = opts.skip_mako == true,
     fade = fade,
     fade_settle = settle,
-    render_fn = opts.render_fn,
+    render_fn = render_fn,
     after_render = function()
+      if state.avatar_changed then
+        state.avatar_changed = false
+        if type(state.avatar_backup) == "string" and U.exists(state.avatar_backup) then
+          os.remove(state.avatar_backup)
+        end
+        state.avatar_backup = nil
+      end
+      state.touched_settings = {}
       if not state.window then return end
       state.theme = opts.theme_override or T.load()
       state.raw = T.load_raw()
       state.original_raw = state.raw
+      state.original_conf_text = U.read(T.conf_path())
       update_css()
       if opts.rebuild then
         rebuild_all()
       end
       if opts.after then pcall(opts.after) end
+      update_footer()
     end,
   })
   if not ok then
@@ -397,7 +423,26 @@ local function refresh_settings_ui(opts)
   end
 end
 
-local function update_footer()
+local setting_spec
+
+local function has_resettable_changes()
+  if state.avatar_changed then return true end
+  if not state.touched_settings or next(state.touched_settings) == nil then
+    return false
+  end
+  local ok, current = pcall(T.load_raw)
+  if not ok then return true end
+  local baseline = state.original_raw or {}
+  for id in pairs(state.touched_settings) do
+    local spec = setting_spec(id)
+    if spec and SettingsChanges.dirty(spec, current, baseline) then
+      return true
+    end
+  end
+  return false
+end
+
+update_footer = function()
   if not state.footer or not state.footer_label then return end
   local count = 0
   for _ in pairs(state.pending_changes or {}) do count = count + 1 end
@@ -408,10 +453,231 @@ local function update_footer()
   else
     state.footer_label:set_text(" ")
   end
+  local resettable = has_resettable_changes()
   if state.apply_button then
     state.apply_button:set_opacity(count > 0 and 1 or 0)
     state.apply_button:set_sensitive(count > 0)
   end
+  if state.reset_button then
+    state.reset_button:set_opacity(resettable and 1 or 0)
+    state.reset_button:set_sensitive(resettable)
+  end
+end
+
+local function refresh_idle_service()
+  local ok = require("signal.idle").refresh(function(line)
+    io.stderr:write("signal-de-settings: " .. line .. "\n")
+  end)
+  return ok
+end
+
+local function restart_idle_timer()
+  pcall(function() require("signal.quick").clear("keep_awake") end)
+  return refresh_idle_service()
+end
+
+local function render_profile_identity()
+  local logs = {}
+  local ok = R.reload(function(line)
+    logs[#logs + 1] = line
+  end, {
+    silent = true,
+    skip_wallpaper = true,
+    skip_waybar = true,
+    skip_mako = true,
+    fade = false,
+  })
+  if not ok then
+    io.stderr:write("signal-de-settings: profile render failed: " ..
+      table.concat(logs, "; ") .. "\n")
+  end
+  return ok
+end
+
+-- Central settings descriptor table. Every control writes through
+-- change_setting(id, updates, opts); deferred (visual) settings are tracked by
+-- comparing their owned raw keys against the committed snapshot, coalesced
+-- into one pending apply, automatically cleared on revert, and restored by
+-- Reset. Immediate (behavior/timing) settings apply via their hook and are
+-- never counted in the footer.
+local COMMON_THEME = { skip_wallpaper = true, skip_waybar = true, skip_mako = true }
+local SETTING_SPECS = {
+  appearance = { keys = { "appearance" },
+    apply = { restart_wallpaper = true, fade = true }, rebuild = true },
+  palette_variant = { keys = { "palette_variant" }, apply = COMMON_THEME, rebuild = true },
+  theme_mode = { keys = { "theme_mode", "name" }, apply = COMMON_THEME, rebuild = true },
+  icon_theme = { keys = { "icon_theme" }, apply = COMMON_THEME, rebuild = true },
+  font = { keys = { "font" }, apply = { skip_wallpaper = true } },
+  mono_font = { keys = { "mono_font" },
+    apply = { skip_wallpaper = true, skip_waybar = true, skip_mako = true } },
+  font_size = { keys = { "font_size" }, apply = { skip_wallpaper = true } },
+  mono_size = { keys = { "mono_size" },
+    apply = { skip_wallpaper = true, skip_waybar = true, skip_mako = true } },
+  corner_radius = { keys = { "corner_radius" }, apply = { skip_wallpaper = true } },
+  spacing = { keys = { "spacing" }, apply = { skip_wallpaper = true } },
+  padding = { keys = { "padding" }, apply = { skip_wallpaper = true } },
+  prompt_style = { keys = { "prompt_style" }, apply = COMMON_THEME },
+  wallpaper = { keys = { "wallpaper" }, apply = { restart_wallpaper = true }, rebuild = true },
+  wallpaper_mode = { keys = { "wallpaper_mode" },
+    apply = { restart_wallpaper = true }, rebuild = true },
+  lock_wallpaper = {
+    keys = { "login_use_desktop", "login_wallpaper", "login_wallpaper_mode" },
+    custom_dirty = function(current, baseline)
+      local cur_desktop = tostring(current.login_use_desktop or "1") ~= "0"
+      local base_desktop = tostring(baseline.login_use_desktop or "1") ~= "0"
+      if cur_desktop ~= base_desktop then return true end
+      if cur_desktop then return false end
+      return not SettingsChanges.same_value(current.login_wallpaper, baseline.login_wallpaper)
+        or not SettingsChanges.same_value(current.login_wallpaper_mode,
+          baseline.login_wallpaper_mode)
+    end,
+    apply = { skip_wallpaper = true, skip_waybar = true, skip_mako = true, fade = false },
+    render = "lock",
+    rebuild = true,
+  },
+  niri_shadow = { keys = { "niri_shadow" }, apply = COMMON_THEME, rebuild = true },
+  niri_shadow_softness = { keys = { "niri_shadow_softness" }, apply = { skip_wallpaper = true } },
+  niri_shadow_spread = { keys = { "niri_shadow_spread" }, apply = { skip_wallpaper = true } },
+  niri_shadow_offset_x = { keys = { "niri_shadow_offset_x" }, apply = { skip_wallpaper = true } },
+  niri_shadow_offset_y = { keys = { "niri_shadow_offset_y" }, apply = { skip_wallpaper = true } },
+  niri_shadow_opacity = { keys = { "niri_shadow_opacity" }, apply = COMMON_THEME },
+  win_opacity = { keys = { "win_opacity" }, apply = COMMON_THEME },
+  win_inactive_opacity = { keys = { "win_inactive_opacity" }, apply = COMMON_THEME },
+  niri_animation_slowdown = { keys = { "niri_animation_slowdown" },
+    apply = { skip_wallpaper = true, skip_waybar = true, skip_mako = true, fade = false },
+    rebuild = true },
+  niri_window_open_ms = { keys = { "niri_window_open_ms" }, apply = { skip_wallpaper = true } },
+  niri_window_open_curve = { keys = { "niri_window_open_curve" },
+    apply = { skip_wallpaper = true, skip_waybar = true, skip_mako = true, fade = false },
+    rebuild = true },
+  niri_window_close_ms = { keys = { "niri_window_close_ms" }, apply = { skip_wallpaper = true } },
+  niri_window_close_curve = { keys = { "niri_window_close_curve" },
+    apply = { skip_wallpaper = true, skip_waybar = true, skip_mako = true, fade = false },
+    rebuild = true },
+  niri_animation_stiffness = { keys = { "niri_animation_stiffness" },
+    apply = { skip_wallpaper = true } },
+  niri_workspace_stiffness = { keys = { "niri_workspace_stiffness" },
+    apply = { skip_wallpaper = true } },
+  focus_model = { keys = { "focus_model" }, apply = COMMON_THEME },
+  display_reset_on_resume = { keys = { "display_reset_on_resume" },
+    apply = { skip_wallpaper = true, skip_mako = true, skip_waybar_fade = true }, rebuild = true },
+  time_format = { keys = { "time_format" },
+    apply = { skip_wallpaper = true, skip_mako = true }, render = "clock" },
+  date_format = { keys = { "date_format" },
+    apply = { skip_wallpaper = true, skip_mako = true }, render = "clock" },
+  week_start = { keys = { "week_start" },
+    apply = { skip_wallpaper = true, skip_mako = true }, render = "clock" },
+  avatar = { keys = {},
+    custom_dirty = function() return state.avatar_changed == true end,
+    apply = COMMON_THEME, rebuild = true },
+
+  -- Immediate behavior/timing settings (not counted in the footer).
+  focus_browser_on_open = { keys = { "focus_browser_on_open" }, immediate = true },
+  dim_brightness = { keys = { "dim_brightness" }, immediate = true },
+  lock_before_suspend = { keys = { "lock_before_suspend" }, immediate = true,
+    after_change = refresh_idle_service, on_reset = refresh_idle_service },
+  lock_fade_ms = { keys = { "lock_fade_ms" }, immediate = true },
+  profile = { keys = {}, immediate = true, after_change = render_profile_identity },
+}
+for _, key in ipairs({
+  "lock_timeout", "dim_timeout", "screen_off_timeout", "suspend_timeout",
+}) do
+  SETTING_SPECS[key] = {
+    keys = { key }, immediate = true,
+    after_change = restart_idle_timer, on_reset = restart_idle_timer,
+  }
+end
+for _, key in ipairs({
+  "notifications_calendar", "notifications_calendar_lead",
+  "notifications_battery", "notifications_battery_threshold", "notifications_battery_full",
+  "notifications_filesystem", "notifications_filesystem_threshold",
+  "notifications_filesystem_inode_threshold",
+  "notifications_memory", "notifications_memory_threshold",
+  "notifications_thermal", "notifications_thermal_threshold",
+  "notifications_updates", "notifications_reboot", "notifications_build",
+  "notifications_timeout",
+}) do
+  SETTING_SPECS[key] = { keys = { key }, immediate = true }
+end
+
+setting_spec = function(id)
+  local spec = SETTING_SPECS[id]
+  if spec then return spec end
+  if id:match("^color:") then
+    local key = id:sub(7)
+    return { keys = { key }, apply = COMMON_THEME, rebuild = true }
+  end
+  if id:match("^display:") then
+    local apply_opts
+    if id:match(":primary$") then
+      apply_opts = { skip_wallpaper = true, skip_waybar_fade = true }
+    else
+      apply_opts = { skip_wallpaper = true, skip_mako = true, skip_waybar_fade = true }
+    end
+    return { keys = { "display_outputs" }, apply = apply_opts, rebuild = true }
+  end
+  return { keys = { id }, apply = { skip_wallpaper = true } }
+end
+
+local function descriptor_apply_opts(spec)
+  local out = {}
+  for k, v in pairs(spec.apply or {}) do out[k] = v end
+  if spec.rebuild then out.rebuild = true end
+  out.render_mode = spec.render or "full"
+  return out
+end
+
+local function recompute_pending()
+  local current = T.load_raw()
+  local baseline = state.original_raw or {}
+  local pending = SettingsChanges.pending(state.touched_settings, current, baseline,
+    setting_spec)
+  state.pending_changes = pending
+  state.pending_apply = nil
+  for id in pairs(pending) do
+    local spec = setting_spec(id)
+    local opts = descriptor_apply_opts(spec)
+    opts.setting = id
+    state.pending_apply = SettingsPending.merge(state.pending_apply, opts)
+  end
+end
+
+-- Apply a settings edit through the central descriptor table. `updates` is a
+-- table of raw theme.conf keys written atomically (or nil when a custom writer
+-- such as Display.set already wrote the value). Returns false only when an
+-- immediate hook reports failure.
+local function change_setting(id, updates, opts)
+  opts = opts or {}
+  local spec = setting_spec(id)
+  if updates ~= nil then T.set_many(updates) end
+  state.raw = T.load_raw()
+  if opts.before_refresh then pcall(opts.before_refresh, updates) end
+  state.touched_settings = state.touched_settings or {}
+  state.touched_settings[id] = true
+  if spec.immediate then
+    local result = true
+    if spec.after_change then result = spec.after_change(updates, opts) end
+    if opts.after then pcall(opts.after) end
+    if state.window then update_footer() end
+    return result
+  end
+  if not state.window then
+    local apply_opts = descriptor_apply_opts(spec)
+    for k, v in pairs(opts) do apply_opts[k] = v end
+    apply_opts.setting = id
+    return apply_now(apply_opts)
+  end
+  recompute_pending()
+  update_footer()
+  local rebuild = opts.rebuild == true or spec.rebuild == true
+  if rebuild or opts.after or opts.theme_override then
+    refresh_settings_ui({
+      rebuild = rebuild,
+      after = opts.after,
+      theme_override = opts.theme_override,
+    })
+  end
+  return true
 end
 
 -- Apply the coalesced pending changes immediately (the same reload that runs
@@ -425,60 +691,65 @@ local function flush_pending()
   if pending then apply_now(pending) end
 end
 
--- Classify the current value of a named setting against the committed
--- (original) snapshot so reverting a change removes it from the pending set
--- instead of counting it. The diff logic lives in settings_pending.lua so it
--- can be tested without GTK.
-local function current_diff_state(key)
-  local cur_ok, cur = pcall(T.load_raw)
-  if not cur_ok then return "changed" end
-  return SettingsPending.diff_state(key, cur, state.original_raw or {})
-end
-
-local function apply(opts)
-  opts = opts or {}
-  if state.window then
-    local key = opts.setting
-    if key and current_diff_state(key) == "original" then
-      -- Reverted to its original value: drop it from the pending set. No
-      -- reload is queued for the revert itself.
-      if state.pending_changes then state.pending_changes[key] = nil end
-    else
-      state.pending_apply = SettingsPending.merge(state.pending_apply, opts)
-      if not key then
-        state.pending_anon = (state.pending_anon or 0) + 1
-        key = "anonymous:" .. tostring(state.pending_anon)
-      end
-      state.pending_changes = state.pending_changes or {}
-      state.pending_changes[key] = true
+-- Discard every change in this window (pending visual changes and immediate
+-- behavior edits) by restoring the config text captured at open and running
+-- the affected side-effect hooks.
+local function reset_pending()
+  if not state.window then return end
+  local current_before = T.load_raw()
+  local baseline = state.original_raw or {}
+  local reset_hooks = {}
+  for id in pairs(state.touched_settings or {}) do
+    local spec = setting_spec(id)
+    if spec and spec.immediate and spec.on_reset
+        and SettingsChanges.dirty(spec, current_before, baseline) then
+      reset_hooks[#reset_hooks + 1] = spec.on_reset
     end
-    -- If nothing still differs from the committed state, drop the coalesced
-    -- reload too so closing doesn't fire a pointless fade.
-    local any = false
-    for _ in pairs(state.pending_changes or {}) do any = true break end
-    if not any then state.pending_apply = nil end
-    update_footer()
-    refresh_settings_ui(opts)
-    return true
   end
-  return apply_now(opts)
-end
-
--- Lock/login wallpaper settings only affect the lock screen files; render
--- them immediately without touching desktop theme, gsettings, or Firefox.
-local function apply_lock_setting(opts)
-  local ok, err = pcall(T.render_lock)
-  if not ok then
-    set_status("Apply failed — see ~/.cache/signal-de/logs", true)
-    return false
+  if state.avatar_changed then
+    local face = S.HOME .. "/.face"
+    if type(state.avatar_backup) == "string" and U.exists(state.avatar_backup) then
+      U.run("cp -f -- " .. U.shell_quote(state.avatar_backup) .. " " ..
+        U.shell_quote(face), { log = "/dev/null" })
+    elseif state.avatar_backup == false then
+      os.remove(face)
+    end
+    state.avatar_changed = false
   end
-  if state.window then
-    state.theme = T.load()
-    state.raw = T.load_raw()
-    update_css()
-    if opts and opts.rebuild then rebuild_all() end
+  if type(state.avatar_backup) == "string" and U.exists(state.avatar_backup) then
+    os.remove(state.avatar_backup)
   end
-  return true
+  state.avatar_backup = nil
+  local text = state.original_conf_text
+  if text then
+    local path = T.conf_path()
+    local tmp = path .. ".tmp." .. tostring(os.time()) .. "." ..
+      tostring(math.random(100000, 999999))
+    if U.write(tmp, text) and os.rename(tmp, path) then
+      -- restored
+    else
+      if U.exists(tmp) then os.remove(tmp) end
+      U.write(path, text)
+    end
+  elseif baseline then
+    local updates = {}
+    for k, v in pairs(baseline) do updates[k] = v end
+    T.set_many(updates)
+  end
+  state.scale_seq = state.scale_seq + 1
+  state.pending_apply = nil
+  state.pending_changes = {}
+  state.pending_anon = 0
+  state.touched_settings = {}
+  pcall(function() ShellPrompt.take_force_render() end)
+  state.raw = T.load_raw()
+  state.theme = T.load()
+  update_footer()
+  update_css()
+  rebuild_all()
+  for _, fn in ipairs(reset_hooks) do pcall(fn) end
+  pcall(T.render_lock)
+  set_status("All changes reset")
 end
 
 local function schedule_rebuild(status_text)
@@ -850,14 +1121,7 @@ local function stepper_row(label_text, key, lower, upper, step, opts)
     local my = state.scale_seq
     GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, function()
       if not state.window or my ~= state.scale_seq then return false end
-      T.set_many({ [key] = text })
-      apply({
-        setting = key,
-        skip_wallpaper = true,
-        skip_waybar = opts.skip_waybar == true,
-        skip_mako = opts.skip_mako == true,
-        rebuild = opts.rebuild == true,
-      })
+      change_setting(key, { [key] = text }, { rebuild = opts.rebuild == true })
       local shown_unit = unit ~= "" and unit or (opts.status_unit or "")
       set_status(label_text .. ": " .. text .. (shown_unit ~= "" and (" " .. shown_unit) or ""))
       return false
@@ -912,16 +1176,20 @@ end
 -- ---------------------------------------------------------------------------
 
 local function apply_wallpaper_path(path)
-  T.set_many({ wallpaper = path })
-  local raw = T.load_raw()
-  -- Generate the auto palette for this wallpaper even if Theme is Manual.
-  local _, err = Auto.generate(raw, nil)
-  local ok = apply({ setting = "wallpaper", restart_wallpaper = true, rebuild = true })
+  local auto_err = nil
+  local raw_mode = T.load_raw().theme_mode
+  local ok = change_setting("wallpaper", { wallpaper = path }, {
+    before_refresh = function()
+      -- Generate the auto palette for this wallpaper even if Theme is Manual.
+      local _, err = Auto.generate(T.load_raw(), nil)
+      auto_err = err
+    end,
+  })
   if not ok then
     set_status("Failed to apply wallpaper", true)
-  elseif err then
-    set_status("Applied " .. basename(path) .. " · auto palette error: " .. tostring(err), true)
-  elseif raw.theme_mode == "manual" then
+  elseif auto_err then
+    set_status("Applied " .. basename(path) .. " · auto palette error: " .. tostring(auto_err), true)
+  elseif raw_mode == "manual" then
     set_status("Applied " .. basename(path) .. " · auto palette regenerated (Manual active)")
   else
     set_status("Applied " .. basename(path) .. " · theme regenerated")
@@ -1020,8 +1288,8 @@ local function open_bg_picker(key, title, status_label, extra)
     end
     local updates = { [key] = canonical(filename) or filename }
     for k, v in pairs(extra or {}) do updates[k] = v end
-    T.set_many(updates)
-    if apply_lock_setting({ rebuild = true }) then
+    local id = key == "login_wallpaper" and "lock_wallpaper" or key
+    if change_setting(id, updates, { rebuild = true }) then
       set_status(status_label .. " updated: " .. basename(filename))
     end
     state.external_picker = false
@@ -1348,19 +1616,8 @@ local function duration_picker_row(label_text, key, choices, format_fn, opts)
   return setting_row(label_text, options, format_fn(cur), function(val)
     if state.refreshing then return end
     if tonumber(T.load_raw()[key]) == val then return end
-    T.set_many({ [key] = tostring(val) })
-    if opts.restart_idle then
-      require("signal.quick").clear("keep_awake")
-    end
-    -- Idle timers and fade timings are read live by the idle/session helpers;
-    -- updating them does not need a visual desktop reload.
-    local suffix = ""
-    if opts.restart_idle then
-      local ok_idle = require("signal.idle").refresh(function(line)
-        io.stderr:write("signal-de-settings: " .. line .. "\n")
-      end)
-      if not ok_idle then suffix = " (idle service update failed)" end
-    end
+    local result = change_setting(key, { [key] = tostring(val) })
+    local suffix = result == false and " (idle service update failed)" or ""
     set_status(label_text .. ": " .. format_fn(val) .. suffix)
   end, {
     placeholder = "Search durations…",
@@ -1581,15 +1838,17 @@ local function prompt_preview_grid(theme, current, on_select)
   local styles = {}
   for _, style in ipairs(ShellPrompt.STYLES) do styles[#styles + 1] = style end
   if current == "custom" then styles[#styles + 1] = ShellPrompt.CUSTOM end
+  local current_id = current
+  local tiles = {}
   for index, style in ipairs(styles) do
-    local selected = style.id == current
     local area = Gtk.DrawingArea()
     area:set_size_request(220, 96)
     area:set_hexpand(true)
     area:set_valign(Gtk.Align.FILL)
     area.on_draw = function(widget, cr)
       draw_prompt_preview(cr, style.id, theme,
-        widget:get_allocated_width(), widget:get_allocated_height(), selected)
+        widget:get_allocated_width(), widget:get_allocated_height(),
+        style.id == current_id)
       return true
     end
     local tile = Gtk.Button()
@@ -1599,10 +1858,13 @@ local function prompt_preview_grid(theme, current, on_select)
     tile:set_tooltip_text(style.detail)
     tile:add(area)
     tile.on_clicked = function()
-      if style.id ~= "custom" and not selected then
+      if style.id ~= current_id then
+        current_id = style.id
+        for _, entry in ipairs(tiles) do entry.area:queue_draw() end
         defer(function() on_select(style.id) end)
       end
     end
+    tiles[#tiles + 1] = { area = area, style = style }
     grid:attach(tile, (index - 1) % 2, math.floor((index - 1) / 2), 1, 1)
   end
   return grid
@@ -1619,8 +1881,7 @@ local function build_appearance(box)
     { label = "Dark", value = "dark" },
     { label = "Light", value = "light" },
   }, raw.appearance, function(value)
-    T.set_many({ appearance = value })
-    apply({ setting = "appearance", restart_wallpaper = true, fade = true, rebuild = true })
+    change_setting("appearance", { appearance = value })
     local resolved = state.theme and state.theme.appearance or value
     local label = value == "auto"
       and ("Auto (" .. resolved:sub(1, 1):upper() .. resolved:sub(2) .. ")")
@@ -1673,8 +1934,7 @@ local function build_appearance(box)
     end
     local label_text = icon_option_label(value)
     if IconThemes.available(value) then
-      T.set_many({ icon_theme = value })
-      apply({ setting = "icon_theme", skip_wallpaper = true, skip_waybar = true, skip_mako = true, rebuild = true })
+      change_setting("icon_theme", { icon_theme = value })
       set_status("Icons: " .. label_text)
       return
     end
@@ -1698,8 +1958,7 @@ local function build_appearance(box)
       os.remove(job.status)
       state.icon_job = nil
       if code == 0 and IconThemes.available(job.value) then
-        T.set_many({ icon_theme = job.value })
-        apply({ setting = "icon_theme", skip_wallpaper = true, skip_waybar = true, skip_mako = true, rebuild = true })
+        change_setting("icon_theme", { icon_theme = job.value })
         set_status("Icons: " .. job.label .. " installed")
       else
         set_status("Could not install " .. job.label .. ": " ..
@@ -1723,15 +1982,25 @@ local function build_appearance(box)
     { label = "Auto", value = "auto" },
     { label = "Manual", value = "manual" },
   }, raw.theme_mode, function(value)
+    local base = state.original_raw or {}
     if value == "manual" then
-      local vals = { theme_mode = "manual", name = "custom" }
-      for _, key in ipairs(T.COLOR_VARS) do vals[key] = t[key] end
-      T.set_many(vals)
-      apply({ setting = "theme_mode", skip_wallpaper = true, skip_waybar = true, skip_mako = true, rebuild = true })
+      local vals = { theme_mode = "manual" }
+      vals.name = (base.theme_mode == "manual" and base.name) or "custom"
+      if base.theme_mode == "manual" then
+        for _, key in ipairs(T.COLOR_VARS) do
+          if base[key] ~= nil then vals[key] = base[key] end
+        end
+      else
+        for _, key in ipairs(T.COLOR_VARS) do vals[key] = t[key] end
+      end
+      change_setting("theme_mode", vals)
       set_status("Palette: Manual — pick any color below")
     else
-      T.set_many({ theme_mode = "auto", name = "auto" })
-      apply({ setting = "theme_mode", skip_wallpaper = true, rebuild = true })
+      local vals = { theme_mode = "auto", name = "auto" }
+      for _, key in ipairs(T.COLOR_VARS) do
+        if base[key] ~= nil then vals[key] = base[key] end
+      end
+      change_setting("theme_mode", vals)
       set_status("Palette: Auto — derived from " .. tostring(raw.wallpaper))
     end
   end)), false, false, 0)
@@ -1745,8 +2014,7 @@ local function build_appearance(box)
       { label = "Inverted", value = "inverted" },
       { label = "Complementary", value = "complementary" },
     }, raw.palette_variant or "default", function(value)
-      T.set_many({ palette_variant = value })
-      apply({ setting = "palette_variant", skip_wallpaper = true, skip_waybar = true, skip_mako = true, rebuild = true })
+      change_setting("palette_variant", { palette_variant = value })
       set_status("Palette variant: " .. (variant_labels[value] or value))
     end)), false, false, 0)
     if t.auto_error then
@@ -1777,8 +2045,19 @@ local function build_appearance(box)
         cell:pack_start(hl, false, false, 0)
         local cb = color_button(hex, info.label, function(out)
           hl:set_text(out)
-          T.set_many({ [info.key] = out })
-          apply({ setting = "color:" .. info.key, skip_wallpaper = true, skip_waybar = true, skip_mako = true, rebuild = true })
+          local updates = { [info.key] = out }
+          if info.key == "accent" then
+            local base = state.original_raw or {}
+            local appearance = (state.theme and state.theme.appearance)
+              or (state.raw and state.raw.appearance) or "dark"
+            if base.accent and tostring(base.accent):lower() == out:lower()
+                and base.accent_fg then
+              updates.accent_fg = base.accent_fg
+            else
+              updates.accent_fg = T.accent_foreground(out, appearance)
+            end
+          end
+          change_setting("color:" .. info.key, updates)
           set_status(info.label .. " set to " .. out)
         end)
         cell:pack_end(cb, false, false, 0)
@@ -1800,9 +2079,8 @@ local function build_appearance(box)
         local hex = t[info.key]
         local cell = Gtk.Box({ orientation = Gtk.Orientation.VERTICAL, spacing = am.spacing })
         local cb = color_button(hex, info.label .. " " .. hex, function(out)
-          T.set_many({ [info.key] = out })
           cb:set_tooltip_text(info.label .. " " .. out)
-          apply({ setting = "color:" .. info.key, skip_wallpaper = true, skip_waybar = true, skip_mako = true, rebuild = true })
+          change_setting("color:" .. info.key, { [info.key] = out })
           set_status(info.label .. " set to " .. out)
         end)
         cb:set_size_request(42, 28)
@@ -1820,13 +2098,11 @@ local function build_appearance(box)
   -- Fonts card
   local fonts = card(box, "Fonts")
   fonts:pack_start(row("Interface", font_combo(raw.font, false, function(val)
-    T.set_many({ font = val })
-    apply({ setting = "font", skip_wallpaper = true })
+    change_setting("font", { font = val })
     set_status("Interface font: " .. val)
   end)), false, false, 0)
   fonts:pack_start(row("Terminal", font_combo(raw.mono_font, true, function(val)
-    T.set_many({ mono_font = val })
-    apply({ setting = "mono_font", skip_wallpaper = true, skip_waybar = true, skip_mako = true })
+    change_setting("mono_font", { mono_font = val })
     set_status("Terminal font: " .. val .. " (open Alacritty windows update live)")
   end)), false, false, 0)
   fonts:pack_start(stepper_row("Interface size", "font_size", 8, 24, 1, {
@@ -1848,16 +2124,36 @@ local function build_appearance(box)
   if ShellPrompt.installed() then
     prompt_card = card(box, "Prompt")
     local detected = ShellPrompt.detect_style()
-    local current_prompt_style = detected or "custom"
+    local committed_prompt_style = detected or "custom"
+    local current_prompt_style = committed_prompt_style
+    -- While a prompt change is pending in this window, the generated
+    -- starship.toml still reflects the old style until apply-on-close; show
+    -- the pending selection so the tile border updates immediately.
+    if state.pending_changes and state.pending_changes.prompt_style
+        and state.raw and state.raw.prompt_style then
+      local wanted = tostring(state.raw.prompt_style)
+      if ShellPrompt.style(wanted).id == wanted then
+        current_prompt_style = wanted
+      end
+    end
     local function select_prompt_style(val)
       if state.refreshing then return end
       val = tostring(val)
-      if ShellPrompt.detect_style() == val then return end
-      ShellPrompt.force_next_render()
-      if T.load_raw().prompt_style ~= val then
-        T.set_many({ prompt_style = val })
+      local orig = state.original_raw and state.original_raw.prompt_style
+      local target
+      if val == committed_prompt_style then
+        -- Selecting the committed style again undoes the pending change.
+        target = orig
+        if not target and val ~= "custom" then target = val end
+      else
+        ShellPrompt.force_next_render()
+        target = val
       end
-      apply({ setting = "prompt_style", skip_wallpaper = true, skip_waybar = true, skip_mako = true, rebuild = true })
+      if target then
+        -- No page rebuild: the clicked tile updates its border immediately and
+        -- the change stays pending until Apply Now or closing the window.
+        change_setting("prompt_style", { prompt_style = target })
+      end
       set_status("Prompt: " .. ShellPrompt.style(val).label)
     end
     local prompt_grid = prompt_preview_grid(t, current_prompt_style,
@@ -1891,8 +2187,7 @@ local function build_appearance(box)
   desktop_card:pack_start(row("Scaling", make_wallpaper_mode_combo(
     raw.wallpaper_mode or "fill", function(val)
       if val == T.load_raw().wallpaper_mode then return end
-      T.set_many({ wallpaper_mode = val })
-      apply({ setting = "wallpaper_mode", restart_wallpaper = true, rebuild = true })
+      change_setting("wallpaper_mode", { wallpaper_mode = val })
       set_status("Wallpaper scaling: " .. wallpaper_mode_label(val))
     end, true)), false, false, 0)
 
@@ -1930,9 +2225,16 @@ local function build_lockscreen(box)
       if not raw_now.login_wallpaper_mode or raw_now.login_wallpaper_mode == "" then
         updates.login_wallpaper_mode = raw_now.wallpaper_mode or "fill"
       end
+    else
+      local base = state.original_raw or {}
+      if tostring(base.login_use_desktop or "1") ~= "0" then
+        if base.login_wallpaper ~= nil then updates.login_wallpaper = base.login_wallpaper end
+        if base.login_wallpaper_mode ~= nil then
+          updates.login_wallpaper_mode = base.login_wallpaper_mode
+        end
+      end
     end
-    T.set_many(updates)
-    apply_lock_setting({ rebuild = true })
+    change_setting("lock_wallpaper", updates, { rebuild = true })
     set_status("Wallpaper: " .. (active and "matching desktop" or "custom"))
   end
 
@@ -1955,8 +2257,7 @@ local function build_lockscreen(box)
     login_card:pack_start(row("Scaling", make_wallpaper_mode_combo(login_mode, function(val)
       local raw_now = T.load_raw()
       if (raw_now.login_wallpaper_mode or "fill") == val then return end
-      T.set_many({ login_wallpaper_mode = val })
-      apply_lock_setting({ rebuild = true })
+      change_setting("lock_wallpaper", { login_wallpaper_mode = val }, { rebuild = true })
       set_status("Wallpaper scaling: " .. wallpaper_mode_label(val))
     end, true)), false, false, 0)
   end
@@ -2000,7 +2301,7 @@ local function build_power(box)
       if state.refreshing then return end
       local text = tostring(value)
       if tostring(T.load_raw().dim_brightness or "30") == text then return end
-      T.set_many({ dim_brightness = text })
+      change_setting("dim_brightness", { dim_brightness = text })
       -- screen.lua reads dim_brightness from theme.conf when dimming.
       set_status("Dim level: " .. text .. "%")
     end, { placeholder = "Search brightness levels…", height = 160 }),
@@ -2016,13 +2317,7 @@ local function build_power(box)
       if state.refreshing then return end
       local value = on and "on" or "off"
       if tostring(T.load_raw().lock_before_suspend or "on") == value then return end
-      T.set_many({ lock_before_suspend = value })
-      -- suspend.lua reads this live; only the idle service definition changes.
-      pcall(function()
-        require("signal.idle").refresh(function(line)
-          io.stderr:write("signal-de-settings: " .. line .. "\n")
-        end)
-      end)
+      change_setting("lock_before_suspend", { lock_before_suspend = value })
       set_status("Lock before suspend: " .. (on and "on" or "off"))
     end), false, false, 0)
 end
@@ -2073,8 +2368,7 @@ local function build_notifications(box)
     local current = raw[key] ~= nil and raw[key] or default
     target:pack_start(toggle_row(label_text, current ~= "off", function(active)
       if state.refreshing then return end
-      T.set_many({ [key] = active and "on" or "off" })
-      state.raw = T.load_raw()
+      change_setting(key, { [key] = active and "on" or "off" })
       set_status(status_prefix .. ": " .. (active and "on" or "off"))
     end), false, false, 0)
   end
@@ -2088,8 +2382,7 @@ local function build_notifications(box)
         local text = tostring(value)
         local stored = T.load_raw()[key]
         if tostring(stored or tostring(default)) == text then return end
-        T.set_many({ [key] = text })
-        state.raw = T.load_raw()
+        change_setting(key, { [key] = text })
         set_status(status_prefix .. " at " .. text .. "%")
       end, { placeholder = placeholder, height = 190 }), false, false, 0)
   end
@@ -2119,8 +2412,7 @@ local function build_notifications(box)
       if state.refreshing then return end
       local text = tostring(value)
       if tostring(T.load_raw().notifications_timeout or "0") == text then return end
-      T.set_many({ notifications_timeout = text })
-      state.raw = T.load_raw()
+      change_setting("notifications_timeout", { notifications_timeout = text })
       set_status("Automatic dismiss: " .. format_notification_timeout(tonumber(value)))
     end, { placeholder = "Search durations…", height = 190 }),
     false, false, 0)
@@ -2129,8 +2421,8 @@ local function build_notifications(box)
   cal_card:pack_start(toggle_row("Event reminders",
     raw.notifications_calendar ~= "off", function(active)
       if state.refreshing then return end
-      T.set_many({ notifications_calendar = active and "on" or "off" })
-      state.raw = T.load_raw()
+      change_setting("notifications_calendar", {
+        notifications_calendar = active and "on" or "off" })
       set_status("Calendar reminders: " .. (active and "on" or "off"))
     end), false, false, 0)
   local lead = tonumber(raw.notifications_calendar_lead) or 15
@@ -2159,8 +2451,7 @@ local function build_notifications(box)
       if state.refreshing then return end
       local text = tostring(value)
       if tostring(T.load_raw().notifications_calendar_lead or "15") == text then return end
-      T.set_many({ notifications_calendar_lead = text })
-      state.raw = T.load_raw()
+      change_setting("notifications_calendar_lead", { notifications_calendar_lead = text })
       set_status("Calendar reminder lead: " .. format_notification_lead(value))
     end, { placeholder = "Search reminder times…", height = 190 }),
     false, false, 0)
@@ -2171,8 +2462,8 @@ local function build_notifications(box)
     batt_card:pack_start(toggle_row("Low battery",
       raw.notifications_battery ~= "off", function(active)
         if state.refreshing then return end
-        T.set_many({ notifications_battery = active and "on" or "off" })
-        state.raw = T.load_raw()
+        change_setting("notifications_battery", {
+          notifications_battery = active and "on" or "off" })
         set_status("Low battery alert: " .. (active and "on" or "off"))
       end), false, false, 0)
     local threshold = tonumber(raw.notifications_battery_threshold) or 20
@@ -2183,8 +2474,8 @@ local function build_notifications(box)
         if state.refreshing then return end
         local text = tostring(value)
         if tostring(T.load_raw().notifications_battery_threshold or "20") == text then return end
-        T.set_many({ notifications_battery_threshold = text })
-        state.raw = T.load_raw()
+        change_setting("notifications_battery_threshold", {
+          notifications_battery_threshold = text })
         set_status("Low battery alert at " .. text .. "%")
       end, { placeholder = "Search battery percentages…", height = 190 }),
       false, false, 0)
@@ -2196,8 +2487,8 @@ local function build_notifications(box)
   fs_card:pack_start(toggle_row("Low disk space",
     raw.notifications_filesystem ~= "off", function(active)
       if state.refreshing then return end
-      T.set_many({ notifications_filesystem = active and "on" or "off" })
-      state.raw = T.load_raw()
+      change_setting("notifications_filesystem", {
+        notifications_filesystem = active and "on" or "off" })
       set_status("Low disk space alert: " .. (active and "on" or "off"))
     end), false, false, 0)
   local fs_threshold = tonumber(raw.notifications_filesystem_threshold) or 90
@@ -2208,8 +2499,8 @@ local function build_notifications(box)
       if state.refreshing then return end
       local text = tostring(value)
       if tostring(T.load_raw().notifications_filesystem_threshold or "90") == text then return end
-      T.set_many({ notifications_filesystem_threshold = text })
-      state.raw = T.load_raw()
+      change_setting("notifications_filesystem_threshold", {
+        notifications_filesystem_threshold = text })
       set_status("Low disk space alert at " .. text .. "%")
     end, { placeholder = "Search disk percentages…", height = 190 }),
     false, false, 0)
@@ -2250,8 +2541,8 @@ local function build_notifications(box)
         if state.refreshing then return end
         local text = tostring(value)
         if tostring(T.load_raw().notifications_thermal_threshold or "90") == text then return end
-        T.set_many({ notifications_thermal_threshold = text })
-        state.raw = T.load_raw()
+        change_setting("notifications_thermal_threshold", {
+          notifications_thermal_threshold = text })
         set_status("CPU temperature alert at " .. text .. "°C")
       end, { placeholder = "Search temperatures…", height = 190 }),
       false, false, 0)
@@ -2303,8 +2594,8 @@ local function display_output_setting_row(out, field, label_text, options, opts)
     local now = Display.settings_for(out, T.load_raw())[field]
     if tostring(now) == tostring(val) then return end
     Display.set(out, field, val)
-    apply({ setting = "display:" .. tostring(out.key or out.name or "output") .. ":" .. field,
-      skip_wallpaper = true, skip_mako = true, skip_waybar_fade = true, rebuild = true })
+    change_setting("display:" .. tostring(out.key or out.name or "output") .. ":" .. field,
+      nil, { rebuild = true })
     set_status(label_text .. ": " .. option_label(options, val))
   end, {
     placeholder = opts.placeholder or "Search…",
@@ -2578,8 +2869,7 @@ local function build_arrangement(box)
     if zone == "badge" then
       Display.set_primary(it.out)
       primary_key = it.out.key
-      apply({ setting = "display:" .. it.out.key .. ":primary",
-        skip_wallpaper = true, skip_waybar_fade = true, rebuild = true })
+      change_setting("display:" .. it.out.key .. ":primary", nil, { rebuild = true })
       set_status("Primary: " .. it.name)
       area:queue_draw()
       return true
@@ -2622,8 +2912,7 @@ local function build_arrangement(box)
         new[m] = { x = m.x, y = m.y }
         Display.set(m.out, "position", m.x .. "," .. m.y)
       end
-      apply({ setting = "display:arrangement",
-        skip_wallpaper = true, skip_mako = true, skip_waybar_fade = true })
+      change_setting("display:arrangement", nil)
       set_status("Arranged " .. it.name)
 
       -- Reset to the old layout, then animate the monitors and transform into
@@ -2671,9 +2960,8 @@ local function build_display(box)
     arr:pack_start(hint, false, false, 0)
     local reset = styled_button("Reset Arrangement", nil, function()
       Display.reset_positions()
-      apply({ setting = "display:reset-arrangement",
-        skip_wallpaper = true, skip_mako = true, skip_waybar_fade = true, rebuild = true })
-      schedule_rebuild("Arrangement reset")
+      change_setting("display:reset-arrangement", nil, { rebuild = true })
+      set_status("Arrangement reset")
     end, { valign = Gtk.Align.CENTER, halign = Gtk.Align.CENTER })
     reset:set_margin_top(6)
     arr:pack_start(reset, false, false, 0)
@@ -2687,8 +2975,8 @@ local function build_display(box)
       c:pack_start(toggle_row("Enabled", Display.enabled(out, state.raw), function(on)
         if state.refreshing then return end
         Display.set(out, "enabled", on and "on" or "off")
-        apply({ setting = "display:" .. tostring(out.key or out.name or "output") .. ":enabled",
-          skip_wallpaper = true, skip_mako = true, skip_waybar_fade = true, rebuild = true })
+        change_setting("display:" .. tostring(out.key or out.name or "output") .. ":enabled",
+          nil, { rebuild = true })
         set_status("Display " .. (out.name or "") .. ": " .. (on and "On" or "Off"))
       end), false, false, 0)
     end
@@ -2791,8 +3079,7 @@ local function build_display(box)
       if state.refreshing then return end
       local value = on and "on" or "off"
       if (T.load_raw().display_reset_on_resume or "off") == value then return end
-      T.set_many({ display_reset_on_resume = value })
-      apply({ setting = "display_reset_on_resume", skip_wallpaper = true, skip_mako = true, skip_waybar_fade = true, rebuild = true })
+      change_setting("display_reset_on_resume", { display_reset_on_resume = value })
       set_status("Modeset on resume: " .. (on and "On" or "Off"))
     end), false, false, 0)
 end
@@ -2856,8 +3143,7 @@ local function build_windows(box)
       local my = state.scale_seq
       GLib.timeout_add(GLib.PRIORITY_DEFAULT, 220, function()
         if not state.window or my ~= state.scale_seq then return false end
-        T.set_many({ [key] = v })
-        apply({ setting = key, skip_wallpaper = true, skip_waybar = true, skip_mako = true })
+        change_setting(key, { [key] = v })
         set_status(title .. status_suffix .. ": " .. v)
         return false
       end)
@@ -2866,17 +3152,16 @@ local function build_windows(box)
   end
   local focus_card = card(box, "Focus")
   focus_card:pack_start(row("Mode", pill_group({
-    { label = "Click to focus", value = "click" },
-    { label = "Focus follows mouse", value = "follow" },
+    { label = "Click", value = "click" },
+    { label = "Follow", value = "follow" },
   }, raw.focus_model or "follow", function(value)
-    T.set_many({ focus_model = value })
-    apply({ setting = "focus_model", skip_wallpaper = true, skip_waybar = true, skip_mako = true })
+    change_setting("focus_model", { focus_model = value })
     set_status("Focus model: " .. (value == "follow" and "focus follows mouse" or "click to focus"))
   end)), false, false, 0)
   focus_card:pack_start(toggle_row("Focus opened links",
     (raw.focus_browser_on_open or "on") ~= "off", function(on)
       local value = on and "on" or "off"
-      T.set_many({ focus_browser_on_open = value })
+      change_setting("focus_browser_on_open", { focus_browser_on_open = value })
       set_status("Focus browser on opened links: " .. value)
     end), false, false, 0)
 
@@ -2884,8 +3169,7 @@ local function build_windows(box)
   shadow_card:pack_start(toggle_row("Enabled", (raw.niri_shadow or "on") ~= "off",
     function(on)
       local value = on and "on" or "off"
-      T.set_many({ niri_shadow = value })
-      apply({ setting = "niri_shadow", skip_wallpaper = true, skip_waybar = true, skip_mako = true, rebuild = true })
+      change_setting("niri_shadow", { niri_shadow = value })
       set_status("Window drop shadow: " .. value)
     end), false, false, 0)
   if raw.niri_shadow ~= "off" then
@@ -2907,9 +3191,7 @@ local function build_windows(box)
     return setting_row(label_text, options, option_label(options, cur), function(val)
       if state.refreshing then return end
       if tostring(T.load_raw()[key]) == tostring(val) then return end
-      T.set_many({ [key] = tostring(val) })
-      apply({ setting = key, skip_wallpaper = true, skip_waybar = true, skip_mako = true,
-              fade = false, rebuild = true })
+      change_setting(key, { [key] = tostring(val) })
       set_status(label_text .. ": " .. option_label(options, val))
     end, { placeholder = "Search…", height = 170 })
   end
@@ -2948,28 +3230,6 @@ local function build_windows(box)
   end
 end
 
-local function render_clock_formats(updates, after)
-  local base = state.theme
-  local t = {}
-  if base then
-    for k, v in pairs(base) do t[k] = v end
-  else
-    t = T.load()
-  end
-  for k, v in pairs(updates or {}) do t[k] = v end
-  local setting = nil
-  for k in pairs(updates or {}) do setting = k; break end
-  return apply({
-    setting = setting or "clock_format",
-    skip_wallpaper = true,
-    skip_mako = true,
-    theme_override = t,
-    after = after,
-    fade_settle = 0.08,
-    render_fn = function() return T.render_clock_settings(t) end,
-  })
-end
-
 local function preview_row(label_text)
   local m = metrics()
   local box = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.spacing })
@@ -2999,30 +3259,23 @@ local function build_datetime(box)
     { label = "12-hour (AM/PM)", value = "12h" },
     { label = "24-hour", value = "24h" },
   }, raw.time_format or "24h", function(value)
-    T.set_many({ time_format = value })
-    if render_clock_formats({ time_format = value }, update_preview) then
-      set_status("Time format: " ..
-        (value == "12h" and "12-hour (AM/PM)" or "24-hour"))
-    end
+    change_setting("time_format", { time_format = value }, { after = update_preview })
+    set_status("Time format: " ..
+      (value == "12h" and "12-hour (AM/PM)" or "24-hour"))
   end)), false, false, 0)
   clock:pack_start(row("Date", pill_group({
     { label = "Month Day", value = "month_day" },
     { label = "Day Month", value = "day_month" },
   }, raw.date_format or "month_day", function(value)
-    T.set_many({ date_format = value })
-    if render_clock_formats({ date_format = value }, update_preview) then
-      set_status("Date format: " ..
-        (value == "day_month" and "Day Month" or "Month Day"))
-    end
+    change_setting("date_format", { date_format = value }, { after = update_preview })
+    set_status("Date format: " ..
+      (value == "day_month" and "Day Month" or "Month Day"))
   end)), false, false, 0)
   clock:pack_start(row("Week start", pill_group({
     { label = "Monday", value = "monday" },
     { label = "Sunday", value = "sunday" },
   }, raw.week_start or "monday", function(value)
-    T.set_many({ week_start = value })
-    if state.theme then state.theme.week_start = value end
-    state.raw.week_start = value
-    update_preview()
+    change_setting("week_start", { week_start = value }, { after = update_preview })
     set_status("Calendar week starts on " ..
       (value == "sunday" and "Sunday" or "Monday"))
   end)), false, false, 0)
@@ -4050,16 +4303,27 @@ local function build_accounts(box)
         d:destroy()
         if not filename then return end
         defer(function()
+          if not state.window then return end
+          if state.avatar_backup == nil then
+            local face = S.HOME .. "/.face"
+            if U.exists(face) then
+              U.mkdir(S.CACHE)
+              local dest = S.CACHE .. "/settings-avatar-backup-" ..
+                tostring(os.time()) .. "-" .. tostring(math.random(100000, 999999))
+              local ok_cp = U.run("cp -f -- " .. U.shell_quote(face) .. " " ..
+                U.shell_quote(dest), { log = "/dev/null" })
+              state.avatar_backup = ok_cp and dest or false
+            else
+              state.avatar_backup = false
+            end
+          end
           local ok_face, err_face = Avatar.install(filename)
           if not ok_face then
             set_status(tostring(err_face), true)
             return
           end
-          apply({
-            setting = "avatar",
-            skip_wallpaper = true, skip_waybar = true, skip_mako = true,
-            rebuild = true,
-          })
+          state.avatar_changed = true
+          change_setting("avatar", nil, { rebuild = true })
           set_status("Avatar updated")
         end)
       end
@@ -4128,13 +4392,12 @@ local function build_accounts(box)
     profile_saved = { name = full, email = email, location = location }
     profile_dirty = false
     T.reset_identity_cache()
-    local applied = apply({
-      setting = "profile",
-      skip_wallpaper = true, skip_waybar = true, skip_mako = true,
-      fade = false,
-    })
-    if applied then set_status("Profile updated") end
-    return applied
+    if change_setting("profile", nil) then
+      set_status("Profile updated")
+      return true
+    end
+    set_status("Profile updated — theme refresh failed", true)
+    return false
   end
 
   local function profile_changed()
@@ -5179,6 +5442,13 @@ function M.run(args)
   state.theme = T.load()
   state.raw = T.load_raw()
   state.original_raw = state.raw
+  state.original_conf_text = U.read(T.conf_path())
+  state.touched_settings = {}
+  state.pending_changes = {}
+  state.pending_apply = nil
+  state.pending_anon = 0
+  state.avatar_changed = false
+  state.avatar_backup = nil
   state.sidebar_index = sidebar_index_for(state.page)
   state.provider = Gtk.CssProvider()
   local ok_provider, err_provider = pcall(function()
@@ -5352,6 +5622,12 @@ function M.run(args)
     -- Apply button sits across from the change counter. It keeps its layout
     -- slot reserved so the footer never grows/shrinks as changes come and go:
     -- hidden state is opacity + insensitive, not a visibility toggle.
+    local reset_btn = styled_button("Reset", { "sig-action" }, reset_pending)
+    reset_btn:set_margin_top(wm.padding)
+    reset_btn:set_margin_bottom(wm.window_pad)
+    reset_btn:set_opacity(0)
+    reset_btn:set_sensitive(false)
+    footer:pack_end(reset_btn, false, false, 0)
     local apply_btn = styled_button("Apply Now", { "sig-action", "sig-primary" }, flush_pending)
     apply_btn:set_margin_top(wm.padding)
     apply_btn:set_margin_bottom(wm.window_pad)
@@ -5362,6 +5638,7 @@ function M.run(args)
     state.footer = footer
     state.footer_label = footer_label
     state.apply_button = apply_btn
+    state.reset_button = reset_btn
 
     local function other_dialog_visible()
       local ok, wins = pcall(function() return Gtk.Window.list_toplevels() end)
@@ -5485,6 +5762,9 @@ function M.run(args)
       state.footer = nil
       state.footer_label = nil
       state.apply_button = nil
+      state.reset_button = nil
+      state.original_conf_text = nil
+      state.touched_settings = {}
       state.external_picker = false
       if pending then apply_now(pending) end
     end
@@ -5572,9 +5852,12 @@ function M.run(args)
             is_stepper_button(w)
           if actual then
             total = total + 1
-            -- The footer Apply button is intentionally right-aligned across
-            -- from the change counter, so it is exempt from the left-align check.
-            if w ~= state.apply_button and not is_left_aligned(w) then bad = bad + 1 end
+            -- The footer Reset/Apply buttons are intentionally right-aligned
+            -- across from the change counter, so they are exempt.
+            if w ~= state.apply_button and w ~= state.reset_button
+               and not is_left_aligned(w) then
+              bad = bad + 1
+            end
           end
           if has_class(w, "sig-subsection") then
             sections = sections + 1

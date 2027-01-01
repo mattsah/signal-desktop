@@ -124,6 +124,19 @@ function M.contrast(a, b)
   return (la + 0.05) / (lb + 0.05)
 end
 
+-- Pick the closer-to-readable dark or light foreground for a bright or dark
+-- accent surface. Always reaches at least 4.5:1 by falling back to pure
+-- black/white when tinted options fail.
+function M.accent_foreground(accent_hex, appearance)
+  local dark_fg = appearance == "light" and "#1a1714" or "#141210"
+  local light_fg = appearance == "light" and "#faf7f4" or "#f5f0e8"
+  local chosen = M.contrast(accent_hex, dark_fg) >= M.contrast(accent_hex, light_fg)
+    and dark_fg or light_fg
+  if M.contrast(accent_hex, chosen) >= 4.5 then return chosen end
+  return M.contrast(accent_hex, "#000000") >= M.contrast(accent_hex, "#ffffff")
+    and "#000000" or "#ffffff"
+end
+
 -- Adjust lightness (then saturation if needed) until `hex` reaches `ratio`
 -- contrast against `against`. Direction is "lighten" on dark backgrounds and
 -- "darken" on light backgrounds.
@@ -143,6 +156,22 @@ local function ensure_contrast(h, s, l, against, ratio, direction)
     if M.contrast(hex, against) >= ratio then return hex, h, s2, l end
   end
   return hex, h, s, l
+end
+
+-- Return a colour at least `ratio` contrast against `against`. Keeps `fg` when
+-- it already passes; otherwise adjusts lightness away from the background and
+-- finally falls back to black or white so the guarantee always holds.
+function M.readable(fg, against, ratio)
+  ratio = ratio or 4.5
+  if not fg or not against then return fg end
+  if M.contrast(fg, against) >= ratio then return fg end
+  local r, g, b = M.hex_to_rgb(fg)
+  local h, s, l = M.rgb_to_hsl(r, g, b)
+  local direction = M.luminance(against) < 0.5 and "lighten" or "darken"
+  local hex = ensure_contrast(h, s, l, against, ratio, direction)
+  if M.contrast(hex, against) >= ratio then return hex end
+  return M.contrast(against, "#000000") >= M.contrast(against, "#ffffff")
+    and "#000000" or "#ffffff"
 end
 
 -- ---------------------------------------------------------------------------
@@ -590,10 +619,13 @@ function M.derive(wallpaper_path, appearance, prepared_sample, prepared_analysis
   end
   repair("fg", pal.bg, 4.5)
   repair("fg", pal.surface, 7.0)
+  repair("fg", pal.surface_alt, 7.0)
   repair("muted", pal.bg, 4.5)
   repair("muted", pal.surface, 4.5)
+  repair("muted", pal.surface_alt, 4.5)
   repair("accent", pal.bg, 4.5)
   repair("accent", pal.surface, 4.5)
+  repair("accent", pal.surface_alt, 4.5)
   local dark_fg = M.hsl_to_hex(base_hue, clamp(tint_s * 0.5, 0.02, 0.10), dark and 0.08 or 0.12)
   local light_fg = dark
     and M.hsl_to_hex(base_hue, clamp(tint_s * 0.3, 0.02, 0.10), 0.97)
@@ -606,7 +638,16 @@ function M.derive(wallpaper_path, appearance, prepared_sample, prepared_analysis
   end
   pal.accent_fg = best_fg
   repair("urgent", pal.bg, 4.5)
-  for i = 1, 6 do repair("ansi" .. i, pal.bg, 4.5) end
+  repair("urgent", pal.surface, 4.5)
+  repair("urgent", pal.surface_alt, 4.5)
+  for i = 1, 6 do
+    repair("ansi" .. i, pal.bg, 4.5)
+    repair("ansi" .. i, pal.surface, 4.5)
+    repair("ansi" .. i, pal.surface_alt, 4.5)
+  end
+  repair("ansi8", pal.bg, 4.5)
+  repair("ansi8", pal.surface, 4.5)
+  repair("ansi8", pal.surface_alt, 4.5)
 
   pal.appearance = resolved
   pal.variant = variant
@@ -909,18 +950,18 @@ function M.audit(pal)
       ok = M.contrast(fg, bg) >= ratio,
     }
   end
-  row("fg on bg", pal.fg, pal.bg, 4.5)
-  row("fg on surface", pal.fg, pal.surface, 7.0)
-  row("muted on surface", pal.muted, pal.surface, 4.5)
-  row("accent on bg", pal.accent, pal.bg, 4.5)
+  local function surface_rows(label, field, ratio)
+    row(label .. " on bg", pal[field], pal.bg, ratio)
+    row(label .. " on surface", pal[field], pal.surface, ratio)
+    row(label .. " on surface_alt", pal[field], pal.surface_alt, ratio)
+  end
+  surface_rows("fg", "fg", 4.5)
+  surface_rows("muted", "muted", 4.5)
+  surface_rows("accent", "accent", 4.5)
+  surface_rows("urgent", "urgent", 4.5)
+  surface_rows("ansi8", "ansi8", 4.5)
   row("accent_fg on accent", pal.accent_fg, pal.accent, 4.5)
-  row("urgent on bg", pal.urgent, pal.bg, 4.5)
-  row("ansi1 on bg", pal.ansi1, pal.bg, 4.5)
-  row("ansi2 on bg", pal.ansi2, pal.bg, 4.5)
-  row("ansi3 on bg", pal.ansi3, pal.bg, 4.5)
-  row("ansi4 on bg", pal.ansi4, pal.bg, 4.5)
-  row("ansi5 on bg", pal.ansi5, pal.bg, 4.5)
-  row("ansi6 on bg", pal.ansi6, pal.bg, 4.5)
+  for i = 1, 6 do surface_rows("ansi" .. i, "ansi" .. i, 4.5) end
   return out
 end
 

@@ -848,17 +848,38 @@ tests["gtklock is source-built with a dynamic-geometry patch"] = function()
   end
   H.ok(listed, "gtklock is downloaded with the other upstream sources")
   local patch = assert(U.read(S.ROOT .. "/patches/gtklock-4.0.0-signal-geometry.patch"))
-  H.contains(patch, "signal-gtklock-dynamic-geometry-v3", "patch embeds the geometry marker")
-  H.contains(patch, "SIGNAL_GTKLOCK_SCALE", "gtklock corrects for the fractional scale")
+  H.contains(patch, "signal-gtklock-dynamic-geometry-v5", "patch embeds the geometry marker")
+  H.contains(patch, "gint disc = geo.height / 2;",
+    "gtklock uses the same logical half-height disc as the greeter")
+  H.not_contains(patch, "SIGNAL_GTKLOCK_SCALE",
+    "gtklock does not double-apply the fractional scale")
   H.contains(patch, "window_apply_geometry", "patch adds the runtime geometry helper")
   H.contains(patch, "set_size_request(w->input_field", "patch sizes the input field from the disc")
   H.contains(patch, "set_size_request(w->unlock_button", "patch sizes the unlock button from the disc")
   H.contains(patch, "min-width: %dpx; min-height: %dpx", "patch overrides the static disc size")
+  H.contains(patch, "signal-geo-%p", "gtklock scopes each monitor's CSS to its own window")
+  H.contains(patch, ".%s .glass-disc", "scoped lock CSS targets the window's own disc")
   local lock = assert(U.read(S.ROOT .. "/lib/signal/lock.lua"))
   H.contains(lock, "GTKLOCK_BIN", "lock prefers the source-built gtklock")
   -- ReGreet (greeter) gets the matching runtime geometry patch too.
   local rpatch = assert(U.read(S.ROOT .. "/patches/regreet-0.5.0-signal-geometry.patch"))
-  H.contains(rpatch, "signal-regreet-dynamic-geometry-v6", "regreet geometry marker present")
+  H.contains(rpatch, "signal-regreet-dynamic-geometry-v8", "regreet geometry marker present")
+  H.contains(rpatch, "display: &Display",
+    "regreet enumerates monitors from the window's own display")
+  H.contains(rpatch, "choose_monitor(&display, &sender)",
+    "regreet selects from the window's current display")
+  H.contains(rpatch, "connect_items_changed",
+    "regreet re-resolves when outputs appear after startup")
+  H.contains(rpatch, 'connect_notify_local(Some("geometry")',
+    "regreet reacts to monitor geometry changes")
+  H.contains(rpatch, 'connect_notify_local(Some("scale-factor")',
+    "regreet reacts to fractional scale changes")
+  H.contains(rpatch, "window.fullscreen_on_monitor(monitor);",
+    "regreet re-fullscreens when its monitor changes")
+  H.contains(rpatch, "apply_dynamic_geometry(monitor);",
+    "regreet re-applies dynamic geometry when its monitor changes")
+  H.contains(rpatch, "GEOMETRY_PROVIDER",
+    "regreet reuses one dynamic geometry CSS provider")
   H.contains(rpatch, "Texture::from_file", "regreet loads the wallpaper via GDK, not glycin")
   H.contains(rpatch, "STYLE_PROVIDER_PRIORITY_APPLICATION + 2",
     "dynamic geometry outranks the user CSS")
@@ -1761,10 +1782,12 @@ tests["Wallz catalog groups folders and the browser/minus controls are wired"] =
       "Settings ignores Escape while the external selector is open")
     H.contains(gui, "local pending_result = nil",
       "Settings waits for the picker process to exit before clearing protection")
-    H.contains(gui, "local function apply_lock_setting(opts)",
-      "Lock/login wallpaper picks render lock files immediately")
+    H.contains(gui, 'render = "lock"',
+      "Lock/login wallpaper changes use the lock-only renderer descriptor")
+    H.contains(gui, 'opts.render_mode == "lock"',
+      "Settings maps the lock renderer mode to theme.render_lock")
     H.contains(gui, "pcall(T.render_lock)",
-      "Lock/login wallpaper changes use the lock-only renderer")
+      "Reset still refreshes lock/login templates with the lock-only renderer")
     H.contains(gui, '"Choose", launch_wallpapers, true, {',
       "Desktop wallpaper button label is Choose")
     H.contains(gui, '"Choose", function()',
@@ -2724,12 +2747,274 @@ tests["power menu masks every monitor and closes on any backdrop click"] = funct
   H.contains(gui, "get_n_monitors", "power backdrop enumerates monitors")
   H.contains(gui, "on_button_press_event = function()",
     "power backdrop closes on a click outside the menu")
+  H.contains(gui, "Fade.blur_mask_in()", "power menu triggers the central blur mask")
+  H.contains(gui, "Fade.blur_mask_out()", "power menu fades the central blur mask out")
+  H.contains(gui, "Fade.blur_mask_in()\n  UIKit.present(surface",
+    "power mask starts immediately before the main panel maps")
+  H.not_contains(gui, "set_source_rgba(scrim", "power menu no longer paints its own scrim")
+  H.contains(gui, "monitor = UIKit.primary_monitor()",
+    "power menu renders on the primary output")
+  H.contains(gui, "Fade.OVERLAY_FADE_MS + 60",
+    "power keeps its surface mapped through the mask fade-out")
+  H.not_contains(gui, "paint_with_alpha(fade_alpha",
+    "power panel opacity is driven by the compositor mask timeline")
 end
 
-tests["lock passes the fractional scale so gtklock matches the greeter geometry"] = function()
+tests["wallpaper selector and dropdowns stay on the primary output"] = function()
+  local sel = assert(U.read(S.ROOT .. "/lib/wallpaper_selector/gui.lua"))
+  H.contains(sel, "monitor = UIKit.primary_monitor()",
+    "wallpaper selector maps onto the primary output")
+  local uikit = assert(U.read(S.ROOT .. "/lib/signal/uikit.lua"))
+  H.contains(uikit, "function M.primary_monitor()", "uikit resolves the primary Gdk monitor")
+  H.contains(uikit, "get_model", "primary monitor matches Niri's configured output model")
+end
+
+tests["wallpaper browser click focuses without scrolling, prompt tiles update, focus labels"] = function()
+  local browser = assert(U.read(S.ROOT .. "/lib/settings/wallpaper_browser.lua"))
+  H.contains(browser, "Clicking moves keyboard focus to the clicked cell without scrolling",
+    "browser click comment documents focus without scroll")
+  H.contains(browser, "if clicked_index then focus = clicked_index end",
+    "clicking a thumbnail moves focus to that thumbnail")
+  H.not_contains(browser, "area:grab_focus()\n    for _, rect in ipairs(hit_cells)",
+    "browser click does not focus the area before resolving the cell")
+  local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+  H.contains(gui, '{ label = "Click", value = "click" }', "focus mode uses Click label")
+  H.contains(gui, '{ label = "Follow", value = "follow" }', "focus mode uses Follow label")
+  H.contains(gui, "local current_id = current", "prompt grid tracks selected preview")
+  H.contains(gui, "state.pending_changes.prompt_style",
+    "prompt border reflects the pending selection before apply")
+  H.contains(gui, "local committed_prompt_style = detected or \"custom\"",
+    "prompt selection compares against the committed style")
+  H.contains(gui, "if val == committed_prompt_style then",
+    "re-selecting the committed prompt undoes the pending change")
+  H.contains(gui, 'change_setting("prompt_style", { prompt_style = target })',
+    "prompt changes go through the central change_setting path")
+  H.contains(gui, 'prompt_style = { keys = { "prompt_style" }, apply = COMMON_THEME }',
+    "prompt change descriptor stays pending without rebuilding the page")
+  H.contains(gui, 'styled_button("Reset", { "sig-action" }, reset_pending)',
+    "footer has a Reset button next to Apply Now")
+  H.contains(gui, "local function reset_pending()", "Reset restores the window snapshot")
+  H.contains(gui, "state.original_conf_text = U.read(T.conf_path())",
+    "Settings captures the original config text for Reset")
+  H.contains(gui, "state.reset_button",
+    "footer reset button follows the pending-change count")
+end
+
+tests["lock and greeter confine pointer and keep focus on the primary screen"] = function()
+  local patch = assert(U.read(S.ROOT .. "/patches/niri-26.04-opacity-fade.patch"))
+  H.contains(patch, "pub fn pointer_confine_output", "Niri confines pointer for lock/greeter")
+  H.contains(patch, "is_greeter_session", "Niri detects the greeter session")
+  H.contains(patch, "SIGNAL_DE_GREETER", "greeter session sets the env marker")
+  H.contains(patch, "pub fn confine_pointer", "pointer motion clamps to the confined output")
+  H.contains(patch, "lock_surface_focus", "lock focus resolves the primary lock surface")
+  H.contains(patch, "move_cursor_to_output(&primary)", "locking moves the pointer to primary")
+  local tmpl = assert(U.read(S.ROOT .. "/config/greetd/niri.kdl.tmpl"))
+  H.contains(tmpl, "focus-ring {\n        off\n    }", "greeter compositor disables focus ring")
+  H.contains(tmpl, "open-fullscreen true", "greeter window is forced fullscreen")
+  H.contains(tmpl, 'match app-id=r#"^apps\\.regreet$"#', "greeter window rule matches ReGreet")
+  local lm = assert(U.read(S.ROOT .. "/lib/signal/login_manager.lua"))
+  H.contains(lm, "env SIGNAL_DE_GREETER=1", "greetd runs Niri with the greeter marker")
+  H.contains(lm, "exec >/var/log/regreet/greeter.log 2>&1",
+    "greeter compositor output is logged instead of printed to the VT")
+  H.contains(lm, "/var/lib/regreet/greeter.niri.kdl",
+    "greeter compositor uses the resolved per-user Niri config")
+  H.contains(lm, "install_repo_file(live_niri, \"/etc/greetd/niri.kdl\")",
+    "etc greetd niri symlinks to the resolved live config")
+  local ga = assert(U.read(S.ROOT .. "/lib/cli/greeter_apply.lua"))
+  H.contains(ga, 'dir:match("^(.*)/greetd$")',
+    "greeter apply keeps the user's login icon data dir reachable")
+end
+
+tests["reboot and shutdown share a compositor fade from power and launcher"] = function()
+  local PA = require("signal.power_action")
+  H.contains(PA.command("reboot", "systemctl"), "--no-block reboot",
+    "reboot uses a non-blocking systemd request")
+  H.contains(PA.command("shutdown", "systemctl"), "--no-block poweroff",
+    "shutdown uses a non-blocking systemd request")
+  local power = assert(U.read(S.ROOT .. "/lib/power/gui.lua"))
+  H.contains(power, 'PowerAction.run(action.id',
+    "power menu uses the shared fade then system power action")
+  H.not_contains(power, 'U.shell_quote(systemctl) .. " reboot"',
+    "power menu no longer invokes reboot without the fade")
+  local overview = assert(U.read(S.ROOT .. "/lib/cli/overview.lua"))
+  H.contains(overview, 'PowerAction.run("reboot"',
+    "launcher reboot uses the shared fade")
+  H.contains(overview, 'PowerAction.run("shutdown"',
+    "launcher shutdown uses the shared fade")
+  H.not_contains(overview, 'run_command("systemctl reboot")',
+    "launcher no longer invokes reboot without the fade")
+  local src = assert(U.read(S.ROOT .. "/lib/signal/power_action.lua"))
+  H.contains(src, "Fade.fade_to_black", "system power fades every monitor to black")
+  H.contains(src, "Fade.clear", "failed system power clears the held fade")
+
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local marker = tmp .. "/stub.out"
+    local niri = tmp .. "/.local/bin/niri-sde"
+    local systemctl = tmp .. "/systemctl-stub"
+    write_stub(niri, stub_body("niri"))
+    write_stub(systemctl, stub_body("systemctl"))
+    local code = [[
+      local PA = require("signal.power_action")
+      local logs = {}
+      local function log(line) logs[#logs + 1] = line end
+      local ok = PA.run("reboot", log, {
+        systemctl = os.getenv("TEST_SYSTEMCTL"), settle_ms = 10,
+      })
+      print("OK", tostring(ok))
+      print("LOGS", table.concat(logs, " | "))
+      os.exit(ok and 0 or 1)
+    ]]
+    local ok_run, _, out_run = run_isolated(tmp,
+      "timeout 10 lua5.4 -e " .. U.shell_quote(code), {
+        "LUA_PATH=" .. lua_path(),
+        "SIGNAL_TEST_STUB_OUT=" .. marker,
+        "TEST_SYSTEMCTL=" .. systemctl,
+        "NIRI_SOCKET=test-socket",
+      }, 15)
+    if not ok_run then error("power action fade test failed:\n" .. tostring(out_run), 0) end
+    H.contains(out_run, "OK\ttrue", "power action succeeds with stubs")
+    H.contains(out_run, "fade to black: 500 ms", "power action requests the fade")
+    local recorded = U.read(marker) or ""
+    local fade_pos = recorded:find("signal-fade-to-black --duration-ms 500", 1, true)
+    local sys_pos = recorded:find("systemctl --no-block reboot", 1, true)
+    H.ok(fade_pos ~= nil, "power action invokes the compositor fade first")
+    H.ok(sys_pos ~= nil and fade_pos < sys_pos,
+      "system power command runs after the fade finishes")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["blur mask locks keyboard focus to the overlay above it"] = function()
+  local patch = assert(U.read(S.ROOT .. "/patches/niri-26.04-opacity-fade.patch"))
+  H.contains(patch, "let blur_mask_focus = if self.niri.blur_mask_blocks_input()",
+    "keyboard focus prefers the exclusive overlay above the mask")
+  H.contains(patch, "mapped.place_within_backdrop() || !mapped.fades_with_blur_mask()",
+    "mask focus only picks the overlay apps above it")
+  H.contains(patch, "window focus under\n+        // the pointer must not change while the mask is up",
+    "focus-follows-mouse is suspended while the mask blocks input")
+  H.contains(patch, "if !self.niri.blur_mask_blocks_input() {\n+                    self.niri.layout.focus_output(&output);",
+    "clicking another monitor does not steal active output under the mask")
+end
+
+tests["login fade reveals every output together only after all have presented"] = function()
+  local patch = assert(U.read(S.ROOT .. "/patches/niri-26.04-opacity-fade.patch"))
+  H.contains(patch, "pub theme_reveal_pending: bool", "Niri tracks a global reveal gate")
+  H.contains(patch, "pub theme_reveal_seen: HashSet<Output>", "Niri tracks presented outputs")
+  H.contains(patch, "fn start_global_theme_reveal", "Niri starts all reveals from one clock time")
+  H.contains(patch, "fade.start_reveal_at(now)", "all outputs share one reveal start")
+  H.contains(patch, "holding new output {} black until all outputs are ready",
+    "outputs connecting during the reveal stay black")
+  local ft = assert(U.read(S.ROOT .. "/patches/niri-26.04-opacity-fade.patch"))
+  H.contains(ft, "start_reveal_at", "FadeTiming supports a shared reveal timestamp")
+end
+
+tests["waybar tooltips anchor to monitor-local bottom center"] = function()
+  local c = assert(U.read(S.ROOT .. "/config/waybar/center-tooltip.c"))
+  H.not_contains(c, "gdk_window_get_origin(parent_window", "tooltip does not rely on Wayland parent origin")
+  H.contains(c, "sw / 2", "tooltip anchors at the horizontal center")
+  H.contains(c, "sh - margin", "tooltip anchors at the bottom margin")
+end
+
+tests["generated light/dark palettes and Manuscript roles meet contrast targets"] = function()
+  local Auto = require("signal.autotheme")
+  local MT = require("signal.manuscript_theme")
+  local U = require("signal.util")
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    for _, hex in ipairs({ "#ffe066", "#ff9e5e", "#9be7ff", "#e8d8a0" }) do
+      local img = tmp .. "/" .. hex:gsub("#", "") .. ".png"
+      assert(U.run("convert -size 32x18 xc:'" .. hex .. "' " .. U.shell_quote(img)),
+        "create contrast fixture")
+      for _, appearance in ipairs({ "light", "dark" }) do
+        local pal = assert(Auto.derive(img, appearance))
+        for _, row in ipairs(Auto.audit(pal)) do
+          H.ok(row.ok, row.label .. " " .. tostring(row.ratio) .. " >= " .. tostring(row.required))
+        end
+        local roles = MT.roles(pal)
+        local pairs_to_check = {
+          { "fg/bg", roles.fg, roles.bg },
+          { "fg/surface_alt", roles.fg, roles.surface_alt },
+          { "muted/surface_alt", roles.muted, roles.surface_alt },
+          { "accent_fg/accent", roles.accent_fg, roles.accent },
+          { "inline_code_fg/bg", roles.inline_code_fg, roles.inline_code_bg },
+          { "quote_fg/bg", roles.quote_fg, roles.quote_bg },
+          { "link/bg", roles.link, roles.bg },
+          { "wikilink/bg", roles.wikilink, roles.bg },
+          { "h1/bg", roles.h1, roles.bg },
+          { "h5/bg", roles.h5, roles.bg },
+          { "h6/bg", roles.h6, roles.bg },
+          { "search_match", roles.search_match_fg, roles.search_match_bg },
+          { "callout fg", roles.fg, roles.callout_note_bg },
+          { "callout danger", roles.fg, roles.callout_danger_bg },
+          { "ansi8/code_bg", roles.ansi8, roles.code_bg },
+          { "ansi3/code_bg", roles.ansi3, roles.code_bg },
+        }
+        for _, pair in ipairs(pairs_to_check) do
+          H.ok(Auto.contrast(pair[2], pair[3]) >= 4.5,
+            appearance .. " " .. pair[1] .. " contrast")
+        end
+      end
+    end
+    local bright = Auto.accent_foreground("#ffe066", "light")
+    H.ok(Auto.contrast(bright, "#ffe066") >= 4.5, "bright accents use dark button text")
+    local theme = assert(U.read(S.ROOT .. "/lib/signal/theme.lua"))
+    H.contains(theme, "function M.accent_foreground", "theme exposes accent contrast helper")
+    local settings = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+    H.contains(settings, "updates.accent_fg = T.accent_foreground",
+      "editing accent updates button text")
+    H.contains(theme, "U.write(tmp, content)", "generated theme files write atomically")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["blur mask overlay is central and shared by all full-screen overlays"] = function()
+  local Fade = require("signal.fade")
+  H.ok(type(Fade.blur_mask_in) == "function", "fade exposes blur_mask_in")
+  H.ok(type(Fade.blur_mask_out) == "function", "fade exposes blur_mask_out")
+  H.ok(Fade.OVERLAY_FADE_MS == 500, "overlay fade matches Niri's 500ms fade")
+  local power = assert(U.read(S.ROOT .. "/lib/power/gui.lua"))
+  H.contains(power, "Fade.OVERLAY_FADE_MS + 60", "power menu uses shared fade duration")
+  H.not_contains(power, "Fade.ease(", "power panel opacity is compositor-driven")
+  local sel = assert(U.read(S.ROOT .. "/lib/wallpaper_selector/gui.lua"))
+  H.contains(sel, "Fade.blur_mask_in()", "wallpaper selector triggers the central blur mask")
+  H.contains(sel, "Fade.blur_mask_out()", "wallpaper selector fades the blur mask out")
+  H.contains(sel, "Fade.OVERLAY_FADE_MS + 60",
+    "wallpaper selector stays mapped through the mask fade-out")
+  H.not_contains(sel, "Fade.ease(", "wallpaper panel opacity is compositor-driven")
+  H.not_contains(sel, "signal-de-wallpapers-backdrop",
+    "wallpaper selector no longer owns a blur backdrop surface")
+  H.not_contains(sel, "draw_scrim", "wallpaper selector no longer paints its own scrim")
+  local rules = assert(U.read(S.ROOT .. "/config/niri/window-rules.kdl"))
+  H.not_contains(rules, "background-effect", "layer rules no longer blur backdrops")
+  H.not_contains(rules, "signal-de-power-backdrop", "power backdrop has no blur rule")
+  H.not_contains(rules, "signal-de-wallpapers-backdrop", "selector backdrop has no blur rule")
+  local patch = assert(U.read(S.ROOT .. "/patches/niri-26.04-opacity-fade.patch"))
+  H.contains(patch, "pub struct BlurMask", "Niri owns a central BlurMask overlay")
+  H.contains(patch, "SignalBlurMaskIn", "Niri exposes blur-mask-in action")
+  H.contains(patch, "SignalBlurMaskOut", "Niri exposes blur-mask-out action")
+  H.contains(patch, "fn blur_mask_blocks_input", "blur mask blocks input beneath it")
+  H.contains(patch, "fn blur_mask_blocks_keyboard", "blur mask blocks keyboard focus beneath it")
+  H.contains(patch, "mask.scrim.into()", "Niri draws the shared mask scrim")
+  H.contains(patch, "mask.blur.into()", "Niri draws the shared mask blur")
+  H.contains(patch, "fades_with_blur_mask", "Niri layers can fade with the blur mask")
+  H.contains(patch, '"signal-de-power" | "signal-de-wallpapers"',
+    "power menu and selector layer namespaces fade with the mask")
+  H.contains(patch, "extra_alpha: f32", "layer alpha multiply shares the mask fade")
+  H.not_contains(patch, "HelperBackdrop", "helper uses the shared blur mask")
+end
+
+tests["login and lock geometry share half the output height"] = function()
+  local LoginBg = require("signal.login_bg")
+  local geo = LoginBg.geometry(1536, 960)
+  H.eq(geo.disc, 480, "disc is half the logical output height")
+  H.eq(geo.clock, 58, "clock is 0.12x the disc")
+  H.eq(geo.date, 16, "date is 0.28x the clock")
   local lock = assert(U.read(S.ROOT .. "/lib/signal/lock.lua"))
-  H.contains(lock, "SIGNAL_GTKLOCK_SCALE",
-    "lock passes the fractional scale to gtklock")
+  H.not_contains(lock, "SIGNAL_GTKLOCK_SCALE",
+    "lock no longer passes a redundant fractional scale env")
 end
 
 tests["hot-plug output changes queue instead of overwriting each other"] = function()
@@ -2793,6 +3078,22 @@ tests["Settings coalesces visual changes until close and ignores non-visual timi
   both_skip = SP.merge(both_skip, { skip_waybar = true, skip_mako = true })
   H.eq(both_skip.skip_waybar, true, "all-skipped Waybar stays skipped")
   H.eq(both_skip.skip_mako, true, "all-skipped Mako stays skipped")
+  -- Specialized renderers survive coalescing only when every pending setting
+  -- uses the same mode; mixing a specialized setting with a full one falls
+  -- back to a full theme render. Rebuild requests survive too.
+  local lock = SP.merge(nil, { render_mode = "lock", rebuild = true, fade = false,
+    skip_waybar = true, skip_mako = true })
+  lock = SP.merge(lock, { render_mode = "lock", rebuild = true, fade = false,
+    skip_waybar = true, skip_mako = true })
+  H.eq(lock.render_mode, "lock", "lock-only pending changes keep the lock renderer")
+  H.eq(lock.rebuild, true, "pending rebuild requests survive merging")
+  H.eq(lock.fade, false, "lock-only pending changes still skip the fade")
+  local clock = SP.merge(nil, { render_mode = "clock", skip_wallpaper = true })
+  clock = SP.merge(clock, { render_mode = "clock", skip_wallpaper = true })
+  H.eq(clock.render_mode, "clock", "clock-only pending changes keep the clock renderer")
+  local mixed = SP.merge(lock, { render_mode = "clock", skip_wallpaper = true })
+  H.eq(mixed.render_mode, "full", "mixed render modes fall back to full theme render")
+  H.eq(mixed.rebuild, true, "rebuild still survives mixed pending changes")
 
   local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
   H.contains(gui, "state.pending_apply = SettingsPending.merge(state.pending_apply, opts)",
@@ -2844,6 +3145,82 @@ tests["waybar config changes restart the managed bar instead of in-place reload"
   -- is restarted cleanly on a config change instead.
   H.contains(src, "systemctl --user restart waybar.service",
     "managed waybar is restarted cleanly on config change")
+end
+
+tests["Settings central change registry tracks, reverts, applies and resets consistently"] = function()
+  local Changes = require("signal.settings_changes")
+  -- Numeric formatting differences are not changes.
+  H.ok(Changes.same_value("12", "12.0"), "numeric string formatting compares equal")
+  H.ok(Changes.same_value("0.95", "0.950"), "decimal padding compares equal")
+  H.ok(not Changes.same_value("12", "13"), "different numbers differ")
+  H.ok(Changes.same_value(nil, nil), "missing keys compare equal")
+  H.ok(not Changes.same_value("5", nil), "present vs missing differs")
+  local sp = { keys = { "corner_radius", "spacing" } }
+  H.ok(Changes.dirty(sp, { corner_radius = "6", spacing = "10" },
+    { corner_radius = "5", spacing = "10" }), "any owned key differing is dirty")
+  H.ok(not Changes.dirty(sp, { corner_radius = "5.0", spacing = "10" },
+    { corner_radius = "5", spacing = "10" }), "numeric revert clears dirty")
+  local touched = { corner_radius = true, appearance = true, focus_model = true }
+  local resolver = function(id)
+    if id == "appearance" then return { keys = { "appearance" }, apply = { fade = true } } end
+    if id == "corner_radius" then return { keys = { "corner_radius" }, apply = { skip_wallpaper = true } } end
+    if id == "focus_model" then return { keys = { "focus_model" }, immediate = true } end
+  end
+  local pending = Changes.pending(touched,
+    { appearance = "light", corner_radius = "6", focus_model = "click" },
+    { appearance = "auto", corner_radius = "5", focus_model = "follow" },
+    resolver)
+  H.ok(pending.appearance and pending.corner_radius, "deferred settings count as pending")
+  H.ok(not pending.focus_model, "immediate settings are never counted as pending")
+
+  local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+  H.contains(gui, "local function change_setting(id, updates, opts)",
+    "Settings exposes one central change_setting writer")
+  H.contains(gui, "local SETTING_SPECS = {", "Settings central descriptor registry exists")
+  H.contains(gui, "local function recompute_pending()",
+    "pending state recomputes from touched ids and the committed snapshot")
+  H.contains(gui, "local rebuild = opts.rebuild == true or spec.rebuild == true",
+    "UI rebuild is a descriptor concern, not per-control ad hoc logic")
+  H.contains(gui, "corner_radius = { keys = { \"corner_radius\" }",
+    "rounding is tracked by the central registry")
+  H.contains(gui, "week_start = { keys = { \"week_start\" }",
+    "week start is tracked by the central registry")
+  H.contains(gui, 'lock_wallpaper = {',
+    "lock/login wallpaper tracks as one visual setting")
+  H.contains(gui, "local cur_desktop = tostring(current.login_use_desktop or \"1\") ~= \"0\"",
+    "lock wallpaper compares active custom vs desktop modes semantically")
+  H.contains(gui, 'render = "clock"',
+    "date/time settings use the fast clock renderer descriptor")
+  H.contains(gui, "render_profile_identity",
+    "profile updates rerender login identity immediately")
+  H.contains(gui, 'focus_browser_on_open = { keys = { "focus_browser_on_open" }, immediate = true }',
+    "browser-focus preference applies immediately and is not counted")
+  H.contains(gui, 'lock_timeout", "dim_timeout", "screen_off_timeout", "suspend_timeout"',
+    "idle timers use the immediate spec table")
+  H.contains(gui, "after_change = restart_idle_timer, on_reset = restart_idle_timer",
+    "immediate timers refresh the idle service on change and Reset")
+  H.contains(gui, "SettingsChanges.pending(state.touched_settings",
+    "central pending recompute uses SettingsChanges")
+  H.contains(gui, "state.pending_apply = SettingsPending.merge(state.pending_apply, opts)",
+    "central pending apply still coalesces through SettingsPending")
+  H.contains(gui, "local function reset_pending()", "Reset restores the change baseline")
+  H.contains(gui, "local reset_hooks = {}", "Reset gathers immediate reset hooks")
+  H.contains(gui, "state.touched_settings = {}", "Reset clears the touched setting set")
+  H.contains(gui, "local function has_resettable_changes()",
+    "Reset availability includes immediate changes, not only deferred reloads")
+  H.contains(gui, "local resettable = has_resettable_changes()",
+    "footer Reset button follows all resettable divergences")
+  H.contains(gui, "if state.window then update_footer() end",
+    "immediate setting edits refresh footer/Reset state")
+  H.contains(gui, "local function descriptor_apply_opts(spec)",
+    "descriptor apply flags, rebuild, and renderer mode are centralized")
+  H.contains(gui, 'render_fn = function() return T.render_clock_settings(T.load()) end',
+    "clock renderer mode uses the fast clock renderer")
+  -- Controls no longer write config directly; everything routes through
+  -- change_setting (the only T.set_many calls are inside change_setting/reset).
+  local writes = 0
+  for _ in gui:gmatch("T%.set_many%(") do writes = writes + 1 end
+  H.ok(writes <= 3, "direct theme.conf writes are centralized (found " .. writes .. ")")
 end
 
 tests["Settings diffs each change against its original value so reverts clear the counter"] = function()

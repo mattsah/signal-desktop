@@ -245,9 +245,10 @@ function M.install(log, opts)
   validate_login_access(log)
 
   -- Install the default bundle first: it is the greeter's seed + fallback.
-  -- /etc/greetd/* symlink to it (not any user's home), so startup never depends
-  -- on home traversal. The resolver re-points the compositor + ReGreet at the
-  -- selected user's staging at runtime.
+  -- /etc/greetd/{regreet.toml,regreet.css} symlink to it (not any user's home),
+  -- while niri.kdl points at the live config refreshed from the staged output
+  -- config, so startup never depends on home traversal. ReGreet applies the
+  -- selected user's staging CSS/wallpaper at runtime.
   local Default = require("signal.greeter_default")
   local ok_def, err_def = Default.install(log, {})
   if not ok_def then return false, err_def end
@@ -257,17 +258,37 @@ function M.install(log, opts)
   local ok2, err2 = install_repo_file(Default.OUT_DIR .. "/regreet.css",
     "/etc/greetd/regreet.css")
   if not ok2 then return false, err2 end
-  local ok3, err3 = install_repo_file(Default.OUT_DIR .. "/niri.kdl",
-    "/etc/greetd/niri.kdl")
-  if not ok3 then return false, err3 end
-  local ok4, err4 = write_root("/etc/greetd/config.toml",
-    greetd_config("dbus-run-session /usr/local/bin/niri-sde --config /etc/greetd/niri.kdl"))
-  if not ok4 then return false, err4 end
   local SU = Sudo.prefix()
   for _, d in ipairs({ "/var/lib/regreet", "/var/log/regreet" }) do
     U.run(SU .. "install -d -o _greetd -g _greetd -m 0755 " .. U.shell_quote(d),
       { log = "/dev/null" })
   end
+  -- The greeter compositor reads the same per-user output config that
+  -- signal-de-greeter-apply writes on each greeter/user selection. Refresh it
+  -- from the just-rendered staged Niri config when present (so output scale,
+  -- mode and login icon data dir are current); otherwise seed from the default
+  -- bundle on first install and keep any previously resolved config.
+  local live_niri = "/var/lib/regreet/greeter.niri.kdl"
+  local seed = S.GREETD_DIR .. "/niri.kdl"
+  if not U.exists(seed) then
+    seed = (not U.exists(live_niri)) and (Default.OUT_DIR .. "/niri.kdl") or nil
+  end
+  if seed then
+    local content = U.read(seed)
+    if content then
+      local ok_seed = write_root(live_niri, content, "0664", "_greetd", "_greetd")
+      if not ok_seed then return false, "could not seed greeter niri config" end
+    end
+  end
+  local ok3, err3 = install_repo_file(live_niri, "/etc/greetd/niri.kdl")
+  if not ok3 then return false, err3 end
+  local greeter_cmd = "/bin/sh -c " ..
+    U.shell_quote("exec >/var/log/regreet/greeter.log 2>&1; " ..
+      "exec dbus-run-session env SIGNAL_DE_GREETER=1 " ..
+      "/usr/local/bin/niri-sde --config /etc/greetd/niri.kdl")
+  local ok4, err4 = write_root("/etc/greetd/config.toml",
+    greetd_config(greeter_cmd))
+  if not ok4 then return false, err4 end
   local ok_state, err_state = update_regreet_state()
   if not ok_state then return false, err_state end
   log("login screen: ReGreet (greetd)")

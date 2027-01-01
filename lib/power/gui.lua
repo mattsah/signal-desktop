@@ -14,6 +14,7 @@ local UI = require("signal.ui")
 local Icons = require("signal.icons")
 local UIKit = require("signal.uikit")
 local Fade = require("signal.fade")
+local PowerAction = require("signal.power_action")
 
 local M = {}
 
@@ -34,10 +35,12 @@ function M.run()
   UIKit.init_app("signal-de-power", "Power")
 
   local t = T.load()
+  local primary_monitor = UIKit.primary_monitor()
   local surface = UIKit.create_surface({
     title = "Power",
     namespace = "signal-de-power",
     events = { "BUTTON_PRESS", "POINTER_MOTION", "KEY_PRESS" },
+    monitor = primary_monitor,
   })
   local win, area = surface.win, surface.area
   local SW, SH = surface.SW, surface.SH
@@ -64,22 +67,24 @@ function M.run()
   }
 
   local closing = false
+
   local function finish()
     if closing then return end
     closing = true
-    Gtk.main_quit()
+    Fade.blur_mask_out()
+    -- Keep the surface mapped while Niri fades the blur mask (and this panel
+    -- with it) out; then quit.
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, Fade.OVERLAY_FADE_MS + 60, function()
+      Gtk.main_quit()
+      return false
+    end)
   end
   UI.on_close(finish)
 
-  -- Backdrop surfaces: compositor-blurred desktop (see the layer-rule for
-  -- signal-de-power-backdrop) plus an appearance-matched scrim, one per monitor
-  -- so the mask covers every screen and clicking anywhere off the menu closes
-  -- it. The scrim matches the shortcut helper and wallpaper selector: white in
-  -- light themes, black in dark themes, at the shared 75% opacity.
-  local scrim_light = UIKit.luminance(t.bg or "#000000") > 0.5
-  local scrim_value = scrim_light and 1.0 or 0.0
-  -- Fade the menu + scrim in together (opacity 0 -> 1 like the shortcut helper).
-  local fade_alpha = 0
+  -- Transparent input capturers, one per monitor so clicking anywhere off the
+  -- menu closes it. The blur + scrim themselves are Niri's central blur-mask
+  -- overlay (triggered below), uniform with the shortcut helper and wallpaper
+  -- selector.
   local backdrops = {}
   do
     local function make_backdrop(monitor)
@@ -98,10 +103,6 @@ function M.run()
         cr:set_operator(cairo.Operator.CLEAR)
         cr:paint()
         cr:restore()
-        cr:set_operator(cairo.Operator.OVER)
-        cr:set_source_rgba(scrim_value, scrim_value, scrim_value, 0.75 * fade_alpha)
-        cr:rectangle(0, 0, W, H)
-        cr:fill()
         return true
       end
       s.area.on_button_press_event = function()
@@ -116,18 +117,33 @@ function M.run()
       local ok, count = pcall(function() return display:get_n_monitors() end)
       if ok and type(count) == "number" then n = count end
     end
+    local primary_geo = nil
+    if primary_monitor then
+      local ok, geo = pcall(function() return primary_monitor:get_geometry() end)
+      if ok and geo then primary_geo = geo end
+    end
     if n > 0 then
       for i = 0, n - 1 do
-        backdrops[#backdrops + 1] = make_backdrop(display:get_monitor(i))
+        local mon = display:get_monitor(i)
+        local same = false
+        if primary_geo then
+          local ok, geo = pcall(function() return mon:get_geometry() end)
+          same = ok and geo and geo.x == primary_geo.x and geo.y == primary_geo.y
+            and geo.width == primary_geo.width and geo.height == primary_geo.height
+        end
+        -- The main surface already covers the primary output and closes on
+        -- outside clicks; other monitors need their own transparent capturer.
+        if not same then
+          backdrops[#backdrops + 1] = make_backdrop(mon)
+        end
       end
-    else
+    elseif not primary_monitor then
       backdrops[#backdrops + 1] = make_backdrop(nil)
     end
   end
 
   local function activate(action)
     if not action or closing then return end
-    local systemctl = U.which("systemctl") or "systemctl"
     local function log_activate(line)
       local f = io.open(S.LOGS .. "/power.log", "a")
       if f then
@@ -136,6 +152,14 @@ function M.run()
       end
     end
     log_activate("action: " .. tostring(action.id))
+    local systemctl = U.which("systemctl") or "systemctl"
+    if action.id == "reboot" or action.id == "shutdown" then
+      -- Fade every monitor to black, then ask systemd without blocking.
+      if PowerAction.run(action.id, log_activate, { systemctl = systemctl }) then
+        finish()
+      end
+      return
+    end
     local cmd
     if action.id == "lock" then
       cmd = U.shell_quote(S.ROOT .. "/bin/signal-de-lock")
@@ -143,15 +167,6 @@ function M.run()
       cmd = U.shell_quote(S.ROOT .. "/bin/signal-de-logout")
     elseif action.id == "suspend" then
       cmd = U.shell_quote(S.ROOT .. "/bin/signal-de-suspend")
-    elseif action.id == "reboot" then
-      -- Fade every monitor to black before the reboot takes hold.
-      local faded, ms = Fade.fade_to_black(log_activate, Fade.standard_ms())
-      if faded then Fade.sleep_ms(ms + 80) end
-      cmd = U.shell_quote(systemctl) .. " reboot"
-    elseif action.id == "shutdown" then
-      local faded, ms = Fade.fade_to_black(log_activate, Fade.standard_ms())
-      if faded then Fade.sleep_ms(ms + 80) end
-      cmd = U.shell_quote(systemctl) .. " poweroff"
     else
       return
     end
@@ -251,27 +266,14 @@ function M.run()
   end
 
   area.on_draw = function(w, cr)
-    if fade_alpha >= 1 then return draw(w, cr) end
-    cr:push_group()
-    local ret = draw(w, cr)
-    cr:pop_group_to_source()
-    cr:paint_with_alpha(fade_alpha)
-    return ret
-  end
-
-  -- Animate the menu + scrim opacity 0 -> 1 over ~150ms (matches the shortcut
-  -- helper's fade-in) without fading the desktop to black.
-  do
-    local start = nil
-    area:add_tick_callback(function(widget, frame_clock)
-      local now = frame_clock.get_frame_time(frame_clock)
-      if not start then start = now end
-      local p = math.min(1, (now - start) / 150000)
-      fade_alpha = p
-      widget:queue_draw()
-      for _, b in ipairs(backdrops) do b.area:queue_draw() end
-      return p < 1
-    end)
+    local alloc = w:get_allocation()
+    if alloc.width <= 0 or alloc.height <= 0 then return true end
+    cr:save()
+    cr:set_operator(cairo.Operator.CLEAR)
+    cr:paint()
+    cr:restore()
+    cr:set_operator(cairo.Operator.OVER)
+    return draw(w, cr)
   end
 
   local function hit_at(x, y)
@@ -282,6 +284,7 @@ function M.run()
   end
 
   local function handle_click(x, y)
+    if closing then return true end
     if not state.panel or not UIKit.point_in(state.panel, x, y) then
       finish()
       return true
@@ -306,6 +309,7 @@ function M.run()
   end
 
   local function handle_key(event)
+    if closing then return true end
     local k = event.keyval
     if k == Gdk.KEY_Escape or k == Gdk.KEY_q then
       finish()
@@ -337,6 +341,9 @@ function M.run()
   area.on_key_press_event = function(_, event) return handle_key(event) end
   win.on_key_press_event = function(_, event) return handle_key(event) end
 
+  -- Map the off-primary capturers first (they are transparent input-only
+  -- surfaces), then start the mask immediately before the main panel maps so
+  -- its fade-in starts from zero in lockstep with the compositor mask.
   for _, backdrop in ipairs(backdrops) do
     UIKit.present(backdrop, {
       realize = false,
@@ -347,6 +354,7 @@ function M.run()
       end,
     })
   end
+  Fade.blur_mask_in()
   UIKit.present(surface, {
     realize = false,
     is_closing = function() return closing end,

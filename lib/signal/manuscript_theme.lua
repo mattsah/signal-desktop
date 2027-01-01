@@ -27,41 +27,109 @@ local function mix(a, b, t)
   return Auto.rgb_to_hex(ar + (br - ar) * t, ag + (bg - ag) * t, ab + (bb - ab) * t)
 end
 
+local function readable(fg, bg, ratio)
+  return Auto.readable(fg, bg, ratio or 4.5)
+end
+
+local function readable_against_all(fg, backgrounds, ratio)
+  local out = fg
+  for _, bg in ipairs(backgrounds) do out = readable(out, bg, ratio) end
+  return out
+end
+
+-- Blend `color` into `surface`, reducing the tint until every text colour
+-- stays readable on the resulting background.
+local function tinted_bg(surface, color, max_tint, texts, ratio)
+  local factor = max_tint
+  while factor >= 0 do
+    local out = mix(surface, color, factor)
+    local ok = true
+    for _, fg in ipairs(texts) do
+      if Auto.contrast(fg, out) < ratio then ok = false; break end
+    end
+    if ok then return out end
+    factor = factor - 0.02
+  end
+  return surface
+end
+
 function M.roles(p)
   local r = {}
   for _, key in ipairs(ROLE_KEYS) do r[key] = p[key] end
-  local fg = p.fg or "#e8e4e3"
-  local accent = p.accent or "#f05a56"
+  local bg = p.bg or "#161210"
   local surface = p.surface or "#251d1b"
   local surface_alt = p.surface_alt or "#362a26"
-  local bg = p.bg or "#161210"
-  local muted = p.muted or "#b2a49f"
-  r.h1 = accent
-  r.h2 = mix(accent, fg, 0.12)
-  r.h3 = mix(accent, fg, 0.24)
-  r.h4 = mix(accent, fg, 0.36)
-  r.h5 = mix(accent, fg, 0.48)
-  r.h6 = muted
-  r.inline_code_fg = p.ansi3 or mix(accent, fg, 0.55)
-  r.inline_code_bg = surface_alt
-  r.quote_fg = mix(fg, muted, 0.45)
+  local appearance = p.appearance
+    or (Auto.luminance(bg) > 0.5 and "light" or "dark")
+  local base_bgs = { bg, surface, surface_alt }
+
+  -- Repair text roles against every surface before building derived roles.
+  local fg = readable_against_all(p.fg or "#e8e4e3", base_bgs, 4.5)
+  local muted = readable_against_all(p.muted or "#b2a49f", base_bgs, 4.5)
+  local accent = readable_against_all(p.accent or "#f05a56", base_bgs, 4.5)
+  local urgent = readable_against_all(p.urgent or accent, base_bgs, 4.5)
+  local accent_fg = r.accent_fg
+  if not (accent_fg and Auto.contrast(accent_fg, accent) >= 4.5) then
+    accent_fg = Auto.accent_foreground(accent, appearance)
+  end
+  r.fg, r.muted, r.accent, r.urgent, r.accent_fg =
+    fg, muted, accent, urgent, accent_fg
+
+  for i = 1, 6 do
+    local key = "ansi" .. i
+    r[key] = readable_against_all(r[key] or accent, base_bgs, 4.5)
+  end
+  r.ansi8 = readable_against_all(r.ansi8 or muted, base_bgs, 4.5)
+  for i = 9, 14 do
+    local key = "ansi" .. i
+    r[key] = readable_against_all(r[key] or accent, base_bgs, 4.5)
+  end
+
+  local callout_texts = { fg, muted }
   r.quote_bg = surface
-  r.callout_note_bg = mix(surface, p.ansi4 or accent, 0.18)
-  r.callout_tip_bg = mix(surface, p.ansi2 or accent, 0.18)
-  r.callout_warning_bg = mix(surface, p.ansi3 or accent, 0.18)
-  r.callout_danger_bg = mix(surface, p.urgent or accent, 0.22)
-  r.callout_important_bg = mix(surface, p.ansi5 or accent, 0.18)
   r.code_bg = surface_alt
-  r.code_fg = fg
   r.table_bg = surface_alt
-  r.link = accent
-  r.wikilink = mix(accent, p.ansi4 or accent, 0.55)
-  r.footnote = p.ansi4 or accent
-  r.search_match_bg = p.ansi3 or accent
-  r.search_match_fg = bg
-  r.search_current_bg = p.ansi2 or accent
-  r.search_current_fg = bg
-  r.replace_flash_bg = mix(bg, p.ansi2 or accent, 0.35)
+  r.inline_code_bg = surface_alt
+  r.callout_note_bg = tinted_bg(surface, r.ansi4 or accent, 0.18, callout_texts, 4.5)
+  r.callout_tip_bg = tinted_bg(surface, r.ansi2 or accent, 0.18, callout_texts, 4.5)
+  r.callout_warning_bg = tinted_bg(surface, r.ansi3 or accent, 0.18, callout_texts, 4.5)
+  r.callout_danger_bg = tinted_bg(surface, r.urgent or accent, 0.22, callout_texts, 4.5)
+  r.callout_important_bg = tinted_bg(surface, r.ansi5 or accent, 0.18, callout_texts, 4.5)
+
+  local content_bgs = {
+    bg, surface, surface_alt,
+    r.callout_note_bg, r.callout_tip_bg, r.callout_warning_bg,
+    r.callout_danger_bg, r.callout_important_bg,
+  }
+  r.accent = readable_against_all(r.accent, content_bgs, 4.5)
+  r.urgent = readable_against_all(r.urgent, content_bgs, 4.5)
+
+  r.inline_code_fg = readable(r.ansi3 or mix(accent, fg, 0.55), r.inline_code_bg, 4.5)
+  r.quote_fg = readable(mix(fg, muted, 0.45), r.quote_bg, 4.5)
+  r.code_fg = readable(fg, r.code_bg, 4.5)
+
+  local h1 = r.accent
+  local h2 = mix(r.accent, fg, 0.12)
+  local h3 = mix(r.accent, fg, 0.24)
+  local h4 = mix(r.accent, fg, 0.36)
+  local h5 = mix(r.accent, fg, 0.48)
+  r.h1 = readable_against_all(h1, content_bgs, 4.5)
+  r.h2 = readable_against_all(h2, content_bgs, 4.5)
+  r.h3 = readable_against_all(h3, content_bgs, 4.5)
+  r.h4 = readable_against_all(h4, content_bgs, 4.5)
+  r.h5 = readable_against_all(h5, content_bgs, 4.5)
+  r.h6 = readable_against_all(muted, content_bgs, 4.5)
+
+  r.link = readable_against_all(r.accent, content_bgs, 4.5)
+  r.wikilink = readable_against_all(
+    mix(r.accent, r.ansi4 or r.accent, 0.55), content_bgs, 4.5)
+  r.footnote = readable_against_all(r.ansi4 or r.accent, content_bgs, 4.5)
+
+  r.search_match_bg = r.ansi3 or r.accent
+  r.search_match_fg = readable(bg, r.search_match_bg, 4.5)
+  r.search_current_bg = r.ansi2 or r.accent
+  r.search_current_fg = readable(bg, r.search_current_bg, 4.5)
+  r.replace_flash_bg = tinted_bg(bg, r.ansi2 or r.accent, 0.35, { fg }, 4.5)
   return r
 end
 

@@ -14,6 +14,15 @@ M.THEME_FADE_OUT_MS = 500
 M.THEME_FADE_IN_MS = 500
 -- Standard fade-out for explicit lock/logout (matches the shared fade timing).
 M.FADE_OUT_MS = 500
+-- Shared fade duration of the compositor blur-mask overlay (matches Niri's
+-- FADE_DURATION); client panels animate alongside it with the same curve.
+M.OVERLAY_FADE_MS = 500
+
+-- Smoothstep easing matching Niri's ui::fade::ease.
+function M.ease(p)
+  p = math.max(0, math.min(1, tonumber(p) or 0))
+  return p * p * (3 - 2 * p)
+end
 
 function M.niri_bin()
   local local_bin = S.LOCAL_BIN .. "/niri-sde"
@@ -85,6 +94,22 @@ end
 function M.reveal_lock_fade(log)
   local ok = M.action({ "signal-reveal-lock-fade" }, log)
   if ok and log then log("revealing lock screen") end
+  return ok
+end
+
+-- Central Niri blur/mask overlay: full-screen blurred desktop + scrim that
+-- fades in/out and blocks input to everything beneath it. Used by the power
+-- menu and wallpaper selector; the Super-hold shortcut helper triggers the
+-- same overlay from inside Niri.
+function M.blur_mask_in(log)
+  local ok = M.action({ "signal-blur-mask-in" }, log)
+  if ok and log then log("blur mask in") end
+  return ok
+end
+
+function M.blur_mask_out(log)
+  local ok = M.action({ "signal-blur-mask-out" }, log)
+  if ok and log then log("blur mask out") end
   return ok
 end
 

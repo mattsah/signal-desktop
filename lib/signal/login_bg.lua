@@ -89,14 +89,14 @@ end
 
 -- Disc + clock/date sizing in logical px. Shared by the lock screen and the
 -- login greeter so they stay pixel-identical and scale with resolution: the
--- disc is a fixed fraction of the smaller screen dimension, and the clock/date
--- scale from the disc so the clock, date, and form always fit inside the circle
--- with comfortable padding (≈4-5x the theme spacing).
+-- disc is half the output height (matching the runtime-computed geometry in
+-- patched ReGreet/gtklock), and the clock/date scale from the disc so the
+-- clock, date, and form always fit inside the circle with comfortable padding
+-- (≈4-5x the theme spacing).
 function M.geometry(w, h)
   w = tonumber(w) or 1920
   h = tonumber(h) or 1080
-  local s = math.min(w, h)
-  local disc = math.max(600, math.floor(s * 0.55 + 0.5))
+  local disc = math.floor(h * 0.5 + 0.5)
   local clock = math.floor(disc * 0.12 + 0.5)
   local date = math.floor(clock * 0.28 + 0.5)
   return {

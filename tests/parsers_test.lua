@@ -595,16 +595,17 @@ tests["Manuscript theme derives roles and renders palette templates"] = function
     H.ok(tostring(roles[key]):match("^#%x%x%x%x%x%x$") ~= nil,
       "valid role color for " .. key)
   end
-  H.eq(roles.h1, dark.accent, "heading uses accent")
+  local Auto = require("signal.autotheme")
+  H.ok(Auto.contrast(roles.h1, roles.bg) >= 4.5, "heading contrast on background")
   H.eq(roles.inline_code_bg, dark.surface_alt, "inline code uses surface")
   H.eq(roles.code_bg, dark.surface_alt, "code block uses surface")
-  H.eq(roles.ansi1, dark.ansi1, "syntax keyword palette passed through")
+  H.ok(Auto.contrast(roles.ansi1, roles.bg) >= 4.5, "syntax keyword contrast")
   local t = { appearance = "dark", corner_radius = 5, spacing = 10, padding = 10 }
   local vars, lr, dr = MT.vars(t, light, dark)
   local conf_tmpl = assert(U.read(S.ROOT .. "/config/manuscript/theme.conf.tmpl"))
   local conf = U.render(conf_tmpl, vars)
   H.contains(conf, "mode=dark", "mode recorded")
-  H.contains(conf, "dark_h1=" .. dark.accent, "dark heading color rendered")
+  H.contains(conf, "dark_h1=" .. dr.h1, "dark heading color rendered")
   H.contains(conf, "light_bg=" .. light.bg, "light background rendered")
   H.not_contains(conf, "{{", "no unresolved palette placeholders")
 

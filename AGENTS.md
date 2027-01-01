@@ -320,6 +320,11 @@ Runtime locations (never in the source tree):
   update or remove its adapter or template output and verify it still matches
   the current config schema (seed only missing configs; never clobber user
   edits).
+- **Contrast guarantees:** Auto palettes and generated Manuscript roles repair
+  text colours to at least 4.5:1 against `bg`, `surface`, `surface_alt`, callout
+  backgrounds and accent fills (`accent_fg` always readable on accent, including
+  after manual accent edits); generated theme files write atomically so
+  file-watchers reload complete content instead of truncated files.
 - **Generated app themes:** Theme files for installed apps (for example Flectar
   Mail and Manuscript) are generated outputs, not hand-edited settings. Keep
   templates under `config/<app>/`, register outputs in `features.lua`, and add
@@ -354,32 +359,38 @@ Runtime locations (never in the source tree):
   any other system-wide Starship installation is left separate. Cargo is only
   used as a build tool for source packages, never as an install manager.
 - **Login/lock:** `login_bg.lua` resolves the desktop (or dedicated login)
-  wallpaper, scales it to the exact output size via the session's own
-  `display-v2` cache, and copies it world-readable under
+  wallpaper and copies the raw file world-readable under
   `~/.signal-de-login-bg/` so the `_greetd` greeter and the user lock screen
-  share one pre-warmed image (no ImageMagick composition at lock time). The
-  frosted-glass disc is a translucent 75% appearance-matched scrim drawn as a
-  CSS element by both themes (`.glass-disc` on gtklock, `frame.login-center` on
-  ReGreet), sized from the smaller screen dimension (`max(600, min*0.55)`) with
-  a clock of `0.12×` and date of `0.28×` the disc, so the clock/date/form always
-  fit with ≈4-5× the theme spacing of padding, and login/lock stay pixel-identical
-  at any resolution; ReGreet patch is
-  `patches/regreet-0.5.0-signal-login.patch`; gtklock uses generated
-  `~/.config/gtklock/{layout.ui,style.css}`. Both share 460px fields, row
-  metrics, fonts, placeholders, clock/date, background, and the clock/date type
-  scale (4px date gap, 40px clock-to-form gap); the lock
-  body must contain the same visible rows as the login form (keep the
-  caps-lock/error labels on the unlock-button row so empty labels add no
-  height, or the centered clock shifts relative to login). The greetd Niri
-  config embeds the same per-output scale/mode blocks as the user session
-  (`display.render_blocks`) so the login screen uses the same logical
-  resolution and physical CSS-pixel size as the lock screen on scaled or
-  high-DPI displays. `signal-de-lock`
+  share one image (both scale it at runtime). The frosted-glass disc is a
+  translucent 75% appearance-matched scrim drawn as a CSS element by both
+  themes (`.glass-disc` on gtklock, `frame.login-center` on ReGreet), sized to
+  half the output height (logical px; static CSS uses the same formula, and
+  patched ReGreet/gtklock re-derive it at runtime on monitor/geometry changes)
+  with a clock of `0.12×` and date of `0.28×` the disc, so the clock/date/form
+  always fit with ≈4-5× the theme spacing of padding, and login/lock stay
+  pixel-identical at any resolution; ReGreet patches are
+  `patches/regreet-0.5.0-signal-login.patch` and
+  `patches/regreet-0.5.0-signal-geometry.patch`; gtklock uses generated
+  `~/.config/gtklock/{layout.ui,style.css}` plus
+  `patches/gtklock-4.0.0-signal-geometry.patch`. Both share row metrics, fonts,
+  placeholders, clock/date, background, and the clock/date type scale (4px date
+  gap, 40px clock-to-form gap); the lock body must contain the same visible
+  rows as the login form (keep the caps-lock/error labels on the unlock-button
+  row so empty labels add no height, or the centered clock shifts relative to
+  login). `/etc/greetd/niri.kdl` points at the `_greetd`-writable
+  `/var/lib/regreet/greeter.niri.kdl` that `signal-de-greeter-apply` rewrites
+  from the selected user's display config (`display.render_blocks`, including
+  per-output scale/mode), seeded from the user's staged Niri config or the
+  default bundle on first install. Greeter compositor stdout/stderr (including
+  the startup-script ReGreet invocation) is redirected to
+  `/var/log/regreet/greeter.log` rather than the greeter VT. `signal-de-lock`
   prepares the login wallpaper and avatar before launching its fade or
   `gtklock`, and refuses to start `gtklock` if that image is unavailable;
-  explicit lock/logout use the uniform compositor fade (500ms via
-  `ui::fade::FADE_DURATION`), while `lock_fade_ms` (default 2s) only controls
-  the interruptable idle fades (idle auto lock, screen off, idle suspend);
+  explicit lock/logout and reboot/shutdown (shared by the power menu and
+  launcher through `signal.power_action`) use the uniform compositor fade
+  (500ms via `ui::fade::FADE_DURATION`), while `lock_fade_ms` (default 2s) only
+  controls the interruptable idle fades (idle auto lock, screen off, idle
+  suspend);
   login and unlock fade in from black. Lock/login themes derive their own
   palette from the effective lock/login wallpaper (custom `login_wallpaper`
   when `login_use_desktop=0`, otherwise the desktop wallpaper): a matching
@@ -404,7 +415,20 @@ Runtime locations (never in the source tree):
   Airplane mode.
 - **Niri patch:** `patches/niri-26.04-opacity-fade.patch` carries fade actions,
   overview/backdrop pieces, close chips, themed hotkey overlay/helper, window
-  focus rules, and lock/logout fade overlay with cancelable idle warning.
+  focus rules, and lock/logout fade overlay with cancelable idle warning. It
+  also provides the two compositor-owned full-screen masks: fade-to-black
+  (`ThemeFade`) and the central blur/mask overlay (`BlurMask`, ~500ms ease
+  fade, desktop blur from `blur` config plus a 75% appearance-matched scrim).
+  Power menu, wallpaper selector and the Super-hold helper all trigger the same
+  blur-mask overlay (`signal-blur-mask-in` / `signal-blur-mask-out`; the helper
+  does so internally) and draw their own surfaces above it; layers in the
+  `signal-de-power` / `signal-de-wallpapers` namespaces multiply their alpha by
+  the mask's own clock so panels and mask fade together. While visible the mask
+  blocks pointer/keyboard focus to windows and layers beneath it. Theme
+  fade-ins hold every output black until all outputs have presented a frame,
+  then reveal together from one timestamp. Locked sessions always focus the
+  primary lock surface and confine the pointer there; the greeter compositor
+  runs with `SIGNAL_DE_GREETER=1` to confine the pointer to the login screen.
   Update the patch and rebuild; never hand-edit installed binaries.
 - **Live reload and wallpapers:** `signal-de-reload` renders/validates configs,
   crossfades Waybar CSS in place, reloads Mako, notifies terminals/browser/
@@ -420,11 +444,12 @@ Runtime locations (never in the source tree):
   on Enter, Escape, outside click, clicking the selected card, or a
   double-click on a nearby card, and writes the confirmed path to the result
   file for a caller setting. Settings' Lockscreen login wallpaper picker uses
-  this mode so the Settings window stays open while picking, then immediately
-  runs the lock-only theme renderer (`theme.render_lock`) for the lock/login
-  templates and background using the cached lock-wallpaper palette. Lock/login
-  wallpaper changes never re-render desktop outputs, GTK gsettings, or Firefox;
-  those follow only the desktop wallpaper and auto/light/dark setting. Clicking
+  this mode so the Settings window stays open while picking; the change is
+  tracked as a pending visual setting (`lock_wallpaper`, applied without the
+  desktop fade) and rendered with the lock/login templates and background
+  using the cached lock-wallpaper palette. Lock/login wallpaper changes never
+  target desktop wallpaper outputs, GTK gsettings, or Firefox; those follow
+  only the desktop wallpaper and auto/light/dark setting. Clicking
   a wallpaper picker/full selector layer surface must not trigger Niri's
   Settings click-outside close rule. Settings → Theme → Wallpaper has
   `Install wallpapers…`, which opens a separate grouped preview window for the
@@ -452,8 +477,9 @@ Runtime locations (never in the source tree):
   columns to another monitor's active workspace. Escape closes overlays;
   Enter/click activates; file pickers select single-click, open double-click.
   Divider drag/`Super`+right-drag resizes adjacent columns together. Held
-  `Super` (2s) opens the shortcut helper, canceled by input; helper draws over
-  frost-glass full-screen backdrop above all layers. Helper completions add
+  `Super` (2s) opens the shortcut helper, canceled by input; helper fades in
+  with the shared blur/mask overlay above all layers and blocks clicks/focus
+  beneath it. Helper completions add
   one modifier at a time to the chord string and are order-independent, so
   multi-modifier combinations are revealed from either held prefix.
 - **Settings window:** fixed 1024×820 centered overlay (Niri rule + patched
@@ -468,16 +494,28 @@ Runtime locations (never in the source tree):
   opacity) always show padded zeros (for example `0.90`). Pages backed by
   daemon state (Bluetooth, Wi-Fi) refresh while visible and cancel poll timers
   when leaving the page.
-  Visual settings write `theme.conf` immediately but coalesce desktop reloads
-  (`lib/signal/settings_pending.lua`) into one apply when the window closes
-  (`Escape` or click-away); a footer is always present and shows the distinct
-  count of pending changes ("N settings will apply on close [esc]"), empty
-  when there is nothing to apply; the footer text line has single padding
-  above and double padding below. Non-visual settings (idle
-  timers, fade timing, dim brightness, lock-before-suspend, notifications,
-  app/MIME defaults, network/Bluetooth/account actions, browser-focus/open
-  behavior) take effect immediately and are never deferred or counted in the
-  footer. The last section and scroll position persist in
+  All configuration edits route through the central descriptor registry and
+  `change_setting(id, updates, opts)` in `lib/settings/gui.lua` (with pure
+  value/diff helpers in `lib/signal/settings_changes.lua`): descriptors own
+  raw keys, immediate vs deferred behavior, apply flags, UI rebuilds, and
+  specialized fast renderers (`lock`, `clock`), write `theme.conf` atomically,
+  and are tracked against the window's committed snapshot so numeric-equivalent
+  reverts, multi-key changes (theme mode, lock wallpaper, accent foreground),
+  and re-selects clear pending entries consistently. Pending reloads
+  (`lib/signal/settings_pending.lua`) merge flags/rebuilds/renderer modes and
+  flush once on Apply Now or window close (`Escape` or click-away); a footer
+  is always present and shows the distinct count of pending changes ("N
+  settings will apply on close [esc]"), empty when there is nothing to apply;
+  the footer text line has single padding above and double padding below.
+  Reset is enabled whenever any touched setting (including immediate ones)
+  differs from the snapshot, restores the config captured when the window
+  opened (plus any avatar backup), and runs the relevant immediate hooks.
+  Non-visual settings (idle timers, fade timing, dim brightness,
+  lock-before-suspend, notifications, app/MIME defaults,
+  network/Bluetooth/account actions, browser-focus/open behavior) take effect
+  immediately through descriptor hooks and are never deferred or counted in
+  the footer; account profile updates rerender login identity without a fade.
+  The last section and scroll position persist in
   `~/.cache/signal-de/settings-state` and reopen on the next launch unless an
   explicit page/section argument or request overrides them. The Waybar/menu
   Settings action passes no page (old `settings about` commands are treated as

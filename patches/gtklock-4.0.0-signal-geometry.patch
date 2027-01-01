@@ -1,6 +1,6 @@
 diff -ruN a/src/source.c b/src/source.c
 --- a/src/source.c	2024-10-21 13:29:53.000000000 -0700
-+++ b/src/source.c	2027-01-01 12:55:09.064194251 -0800
++++ b/src/source.c	2027-01-01 10:54:27.940113612 -0800
 @@ -49,6 +49,7 @@
  static gchar *layout_path = NULL;
  static gchar **module_path = NULL;
@@ -42,8 +42,8 @@ diff -ruN a/src/source.c b/src/source.c
  
 diff -ruN a/src/window.c b/src/window.c
 --- a/src/window.c	2024-10-21 13:29:53.000000000 -0700
-+++ b/src/window.c	2027-01-01 12:55:09.060194290 -0800
-@@ -286,6 +286,56 @@
++++ b/src/window.c	2027-01-01 14:45:01.496376418 -0800
+@@ -286,6 +286,59 @@
  
  #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
  
@@ -54,16 +54,10 @@ diff -ruN a/src/window.c b/src/window.c
 +static void window_apply_geometry(struct Window *w, GdkMonitor *monitor, GtkBuilder *builder) {
 +	GdkRectangle geo;
 +	gdk_monitor_get_geometry(monitor, &geo);
-+	// GTK3 renders at the integer scale (ceil of the fractional scale) while
-+	// geo.height is the fractional-logical height, so scale it back so login
-+	// and lock stay pixel-identical to the GTK4 greeter.
-+	gint integer_scale = gdk_monitor_get_scale_factor(monitor);
-+	gdouble fractional_scale = integer_scale;
-+	const char *scale_env = g_getenv("SIGNAL_GTKLOCK_SCALE");
-+	if (scale_env != NULL) fractional_scale = g_ascii_strtod(scale_env, NULL);
-+	if (fractional_scale <= 0.0) fractional_scale = integer_scale;
-+	gint disc = (gint)((gdouble)geo.height * fractional_scale /
-+		(2.0 * (gdouble)integer_scale) + 0.5);
++	// GTK3 reports GdkMonitor geometry in the same fractional-logical pixels
++	// as GTK4 here, so CSS sizes map identically across both toolkits. The
++	// integer surface scale only affects buffer resolution, not CSS geometry.
++	gint disc = geo.height / 2;
 +
 +	GtkWidget *disc_widget = GTK_WIDGET(gtk_builder_get_object(builder, "glass-disc"));
 +	if (disc_widget != NULL) gtk_widget_set_size_request(disc_widget, disc, disc);
@@ -72,35 +66,44 @@ diff -ruN a/src/window.c b/src/window.c
 +	if (w->unlock_button != NULL)
 +		gtk_widget_set_size_request(w->unlock_button, (gint)(disc * 0.333 + 0.5), -1);
 +
++	// Scope the per-monitor CSS to this window with a unique class so each
++	// monitor's lock surface gets its own geometry instead of the last
++	// screen-wide provider winning for every window.
++	gchar *scope = g_strdup_printf("signal-geo-%p", (void *)w);
++	gtk_style_context_add_class(gtk_widget_get_style_context(w->window), scope);
++
 +	gchar *css = g_strdup_printf(
-+		"/* signal-gtklock-dynamic-geometry-v3 */ "
-+		".glass-disc { min-width: %dpx; min-height: %dpx; border-radius: 50%%; } "
-+		"window #clock-label { font-size: %dpx; } "
-+		"window #date-label { font-size: %dpx; } "
-+		".user-name { font-size: %dpx; } "
-+		"entry.login-entry { font-size: %dpx; min-height: %dpx; } "
-+		".password-entry { font-size: %dpx; } "
-+		"button.login-button { font-size: %dpx; min-height: %dpx; } "
-+		".lock-error, .lock-warning, infobar label { font-size: %dpx; }",
-+		disc, disc,
-+		(gint)(disc * 0.12 + 0.5), (gint)(disc * 0.0336 + 0.5),
-+		(gint)(disc * 0.043 + 0.5), (gint)(disc * 0.035 + 0.5),
-+		(gint)(disc * 0.047 + 0.5), (gint)(disc * 0.025 + 0.5),
-+		(gint)(disc * 0.027 + 0.5), (gint)(disc * 0.037 + 0.5),
-+		(gint)(disc * 0.022 + 0.5));
++		"/* signal-gtklock-dynamic-geometry-v5 */ "
++		".%s .glass-disc { min-width: %dpx; min-height: %dpx; border-radius: 50%%; } "
++		".%s #clock-label { font-size: %dpx; } "
++		".%s #date-label { font-size: %dpx; } "
++		".%s .user-name { font-size: %dpx; } "
++		".%s entry.login-entry { font-size: %dpx; min-height: %dpx; } "
++		".%s .password-entry { font-size: %dpx; } "
++		".%s button.login-button { font-size: %dpx; min-height: %dpx; } "
++		".%s .lock-error, .%s .lock-warning, .%s infobar label { font-size: %dpx; }",
++		scope, disc, disc,
++		scope, (gint)(disc * 0.12 + 0.5),
++		scope, (gint)(disc * 0.0336 + 0.5),
++		scope, (gint)(disc * 0.043 + 0.5),
++		scope, (gint)(disc * 0.035 + 0.5), (gint)(disc * 0.047 + 0.5),
++		scope, (gint)(disc * 0.025 + 0.5),
++		scope, (gint)(disc * 0.027 + 0.5), (gint)(disc * 0.037 + 0.5),
++		scope, scope, scope, (gint)(disc * 0.022 + 0.5));
 +
 +	GtkCssProvider *provider = gtk_css_provider_new();
 +	gtk_css_provider_load_from_data(provider, css, -1, NULL);
 +	gtk_style_context_add_provider_for_screen(gtk_widget_get_screen(w->window),
 +		GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
 +	g_object_unref(provider);
++	g_free(scope);
 +	g_free(css);
 +}
 +
  struct Window *create_window(GdkMonitor *monitor) {
  	struct Window *w = g_malloc0(sizeof(struct Window) + gtklock->modules->len * sizeof(void *));
  	if(!w) report_error_and_exit("Failed allocation");
-@@ -365,6 +415,8 @@
+@@ -365,6 +418,8 @@
  	w->date_label = GTK_WIDGET(gtk_builder_get_object(builder, "date-label"));
  	window_update_date(w);
  

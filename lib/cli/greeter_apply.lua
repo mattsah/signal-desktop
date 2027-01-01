@@ -62,7 +62,9 @@ function M.main(args)
   local content = U.render(tmpl, {
     bg = bg,
     greeter_outputs_kdl = blocks,
-    login_icon_data_dir = "/usr/local/share/icons:/usr/share/icons",
+    -- Keep the per-user login icon/avatar data dir on XDG_DATA_DIRS; the
+    -- template appends the system icon directories.
+    login_icon_data_dir = dir:match("^(.*)/greetd$") or (S.HOME .. "/.signal-de-login-bg"),
   })
 
   -- Record the resolved config to a _greetd-writable path for diagnostics.
@@ -76,8 +78,9 @@ function M.main(args)
   if not U.exists(out_dir) then U.mkdir(out_dir) end
   if not U.exists(out_dir) then out_dir = S.HOME end
   local path = out_dir .. "/greeter.niri.kdl"
-  assert(U.write(path, content))
-  os.execute("chmod 644 " .. U.shell_quote(path) .. " 2>/dev/null")
+  if U.write(path, content) then
+    os.execute("chmod 644 " .. U.shell_quote(path) .. " 2>/dev/null")
+  end
 
   print("greeter apply: " .. user .. " -> " .. dir ..
     (primary_name ~= "" and (" (primary " .. primary_name .. ")") or ""))

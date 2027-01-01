@@ -1,7 +1,7 @@
 diff -ruN a/niri-config/src/binds.rs b/niri-config/src/binds.rs
 --- a/niri-config/src/binds.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/niri-config/src/binds.rs	2027-01-01 06:07:45.239400944 -0800
-@@ -112,6 +112,17 @@
++++ b/niri-config/src/binds.rs	2027-01-01 13:26:36.801744858 -0800
+@@ -112,6 +112,19 @@
      Spawn(#[knuffel(arguments)] Vec<String>),
      SpawnSh(#[knuffel(argument)] String),
      DoScreenTransition(#[knuffel(property(name = "delay-ms"))] Option<u16>),
@@ -16,10 +16,12 @@ diff -ruN a/niri-config/src/binds.rs b/niri-config/src/binds.rs
 +    SignalRevealLockFade,
 +    SignalFadeToBlack(#[knuffel(property(name = "duration-ms"))] Option<u16>),
 +    SignalClearFade,
++    SignalBlurMaskIn,
++    SignalBlurMaskOut,
      #[knuffel(skip)]
      ConfirmScreenshot {
          write_to_disk: bool,
-@@ -401,6 +412,19 @@
+@@ -401,6 +414,21 @@
              niri_ipc::Action::Spawn { command } => Self::Spawn(command),
              niri_ipc::Action::SpawnSh { command } => Self::SpawnSh(command),
              niri_ipc::Action::DoScreenTransition { delay_ms } => Self::DoScreenTransition(delay_ms),
@@ -36,12 +38,14 @@ diff -ruN a/niri-config/src/binds.rs b/niri-config/src/binds.rs
 +                Self::SignalFadeToBlack(duration_ms)
 +            }
 +            niri_ipc::Action::SignalClearFade {} => Self::SignalClearFade,
++            niri_ipc::Action::SignalBlurMaskIn {} => Self::SignalBlurMaskIn,
++            niri_ipc::Action::SignalBlurMaskOut {} => Self::SignalBlurMaskOut,
              niri_ipc::Action::Screenshot { show_pointer, path } => {
                  Self::Screenshot(show_pointer, path)
              }
 diff -ruN a/niri-config/src/layer_rule.rs b/niri-config/src/layer_rule.rs
 --- a/niri-config/src/layer_rule.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/niri-config/src/layer_rule.rs	2027-01-01 06:07:45.239400944 -0800
++++ b/niri-config/src/layer_rule.rs	2027-01-01 14:06:26.357642377 -0800
 @@ -21,6 +21,9 @@
      pub place_within_backdrop: Option<bool>,
      #[knuffel(child, unwrap(argument))]
@@ -54,7 +58,7 @@ diff -ruN a/niri-config/src/layer_rule.rs b/niri-config/src/layer_rule.rs
      #[knuffel(child, default)]
 diff -ruN a/niri-config/src/lib.rs b/niri-config/src/lib.rs
 --- a/niri-config/src/lib.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/niri-config/src/lib.rs	2027-01-01 06:07:45.239400944 -0800
++++ b/niri-config/src/lib.rs	2027-01-01 12:36:21.332483878 -0800
 @@ -1492,6 +1492,7 @@
              hotkey_overlay: HotkeyOverlay {
                  skip_at_startup: true,
@@ -65,7 +69,7 @@ diff -ruN a/niri-config/src/lib.rs b/niri-config/src/lib.rs
                  disable_failed: false,
 diff -ruN a/niri-config/src/misc.rs b/niri-config/src/misc.rs
 --- a/niri-config/src/misc.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/niri-config/src/misc.rs	2027-01-01 06:07:45.239400944 -0800
++++ b/niri-config/src/misc.rs	2027-01-01 12:36:21.332483878 -0800
 @@ -64,23 +64,146 @@
      }
  }
@@ -217,8 +221,8 @@ diff -ruN a/niri-config/src/misc.rs b/niri-config/src/misc.rs
  
 diff -ruN a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
 --- a/niri-ipc/src/lib.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/niri-ipc/src/lib.rs	2027-01-01 06:07:45.239400944 -0800
-@@ -220,6 +220,37 @@
++++ b/niri-ipc/src/lib.rs	2027-01-01 13:26:36.765744717 -0800
+@@ -220,6 +220,41 @@
          #[cfg_attr(feature = "clap", arg(short, long))]
          delay_ms: Option<u16>,
      },
@@ -253,12 +257,16 @@ diff -ruN a/niri-ipc/src/lib.rs b/niri-ipc/src/lib.rs
 +    },
 +    /// Clear a held fade-to-black overlay.
 +    SignalClearFade {},
++    /// Fade in the full-screen blur/mask overlay (Signal overlays).
++    SignalBlurMaskIn {},
++    /// Fade out the full-screen blur/mask overlay (Signal overlays).
++    SignalBlurMaskOut {},
      /// Open the screenshot UI.
      Screenshot {
          ///  Whether to show the mouse pointer by default in the screenshot UI.
 diff -ruN a/src/backend/tty.rs b/src/backend/tty.rs
 --- a/src/backend/tty.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/backend/tty.rs	2027-01-01 06:10:14.405125490 -0800
++++ b/src/backend/tty.rs	2027-01-01 12:36:21.332483878 -0800
 @@ -64,7 +64,7 @@
  use super::{IpcOutputMap, RenderResult};
  use crate::backend::OutputId;
@@ -307,9 +315,24 @@ diff -ruN a/src/backend/tty.rs b/src/backend/tty.rs
              let vblank_frame = tracy_client::Client::running()
                  .unwrap()
                  .non_continuous_frame(surface.vblank_frame_name);
+diff -ruN a/src/handlers/mod.rs b/src/handlers/mod.rs
+--- a/src/handlers/mod.rs	2026-04-25 04:19:21.000000000 -0700
++++ b/src/handlers/mod.rs	2027-01-01 13:56:26.358766350 -0800
+@@ -462,6 +462,11 @@
+     }
+ 
+     fn lock(&mut self, confirmation: SessionLocker) {
++        // Signal: lock screen renders only on the primary output, so move the
++        // pointer there and keep it confined while locked.
++        if let Some(primary) = self.niri.primary_output() {
++            self.move_cursor_to_output(&primary);
++        }
+         self.niri.lock(confirmation);
+     }
+ 
 diff -ruN a/src/handlers/xdg_shell.rs b/src/handlers/xdg_shell.rs
 --- a/src/handlers/xdg_shell.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/handlers/xdg_shell.rs	2027-01-01 06:07:45.239400944 -0800
++++ b/src/handlers/xdg_shell.rs	2027-01-01 12:36:21.332483878 -0800
 @@ -155,6 +155,13 @@
          serial: Serial,
          edges: xdg_toplevel::ResizeEdge,
@@ -326,7 +349,7 @@ diff -ruN a/src/handlers/xdg_shell.rs b/src/handlers/xdg_shell.rs
          let mut grab_start_data = None;
 diff -ruN a/src/input/mod.rs b/src/input/mod.rs
 --- a/src/input/mod.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/input/mod.rs	2027-01-01 06:07:45.243400989 -0800
++++ b/src/input/mod.rs	2027-01-01 14:10:26.062967151 -0800
 @@ -2,7 +2,8 @@
  use std::cmp::min;
  use std::collections::hash_map::Entry;
@@ -528,7 +551,27 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
                  // After updating XKB state from accessibility-grabbed keys, return right away and
                  // don't handle them.
                  #[cfg(feature = "dbus")]
-@@ -536,6 +700,22 @@
+@@ -528,6 +692,19 @@
+                     )
+                 };
+ 
++                if matches!(res, FilterResult::Forward)
++                    && pressed
++                    && this.niri.blur_mask_blocks_keyboard()
++                {
++                    let key_sym = raw.or(Some(modified));
++                    let is_modifier = key_sym
++                        .is_some_and(crate::ui::hotkey_overlay::is_modifier_keysym);
++                    if !is_modifier {
++                        this.niri.suppressed_keys.insert(key_code);
++                        return FilterResult::Intercept(None);
++                    }
++                }
++
+                 if matches!(res, FilterResult::Forward) {
+                     // If we didn't find any bind, try other hardcoded keys.
+                     if this.niri.keyboard_focus.is_overview() && pressed {
+@@ -536,6 +713,22 @@
                              this.niri.suppressed_keys.insert(key_code);
                              return FilterResult::Intercept(Some(bind));
                          }
@@ -551,7 +594,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
                      }
  
                      // Interaction with the active window, immediately update the active window's
-@@ -706,6 +886,45 @@
+@@ -706,6 +899,51 @@
                      self.niri.do_screen_transition(renderer, delay_ms);
                  });
              }
@@ -594,10 +637,16 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
 +            Action::SignalClearFade => {
 +                self.niri.clear_lock_fade();
 +            }
++            Action::SignalBlurMaskIn => {
++                self.niri.do_blur_mask(true);
++            }
++            Action::SignalBlurMaskOut => {
++                self.niri.do_blur_mask(false);
++            }
              Action::ScreenshotScreen(write_to_disk, show_pointer, path) => {
                  let active = self.niri.layout.active_output().cloned();
                  if let Some(active) = active {
-@@ -2386,6 +2603,9 @@
+@@ -2386,6 +2624,9 @@
      }
  
      fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
@@ -607,7 +656,16 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
          let was_inside_hot_corner = self.niri.pointer_inside_hot_corner;
          // Any of the early returns here mean that the pointer is not inside the hot corner.
          self.niri.pointer_inside_hot_corner = false;
-@@ -2639,6 +2859,9 @@
+@@ -2518,6 +2759,8 @@
+             }
+         }
+ 
++        new_pos = self.niri.confine_pointer(new_pos);
++
+         if let Some(output) = self.niri.screenshot_ui.selection_output() {
+             let geom = self.niri.global_space.output_geometry(output).unwrap();
+             let mut point = (new_pos - geom.loc.to_f64())
+@@ -2639,6 +2882,9 @@
          &mut self,
          event: I::PointerMotionAbsoluteEvent,
      ) {
@@ -617,7 +675,15 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
          let was_inside_hot_corner = self.niri.pointer_inside_hot_corner;
          // Any of the early returns here mean that the pointer is not inside the hot corner.
          self.niri.pointer_inside_hot_corner = false;
-@@ -2734,6 +2957,10 @@
+@@ -2650,6 +2896,7 @@
+         }) else {
+             return;
+         };
++        let pos = self.niri.confine_pointer(pos);
+ 
+         let serial = SERIAL_COUNTER.next_serial();
+ 
+@@ -2734,6 +2981,10 @@
      }
  
      fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
@@ -628,7 +694,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
          let pointer = self.niri.seat.get_pointer().unwrap();
  
          let serial = SERIAL_COUNTER.next_serial();
-@@ -2752,6 +2979,46 @@
+@@ -2752,6 +3003,46 @@
          }
  
          if ButtonState::Pressed == button_state {
@@ -675,7 +741,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
              let mods = self.niri.seat.get_keyboard().unwrap().modifier_state();
              let modifiers = modifiers_from_state(mods);
  
-@@ -2873,11 +3140,42 @@
+@@ -2873,11 +3164,42 @@
                  }
              }
  
@@ -719,7 +785,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
                      let mod_down = modifiers_from_state(mods).contains(mod_key.to_modifiers());
                      if is_overview_open || mod_down {
                          let location = pointer.current_location();
-@@ -2912,7 +3210,7 @@
+@@ -2912,7 +3234,7 @@
                      }
                  }
                  // Check if we need to start an interactive resize.
@@ -728,7 +794,18 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
                      let mod_down = modifiers_from_state(mods).contains(mod_key.to_modifiers());
                      if mod_down {
                          let location = pointer.current_location();
-@@ -3056,6 +3354,9 @@
+@@ -3000,7 +3322,9 @@
+                 // FIXME: granular.
+                 self.niri.queue_redraw_all();
+             } else if let Some(output) = self.niri.output_under_cursor() {
+-                self.niri.layout.focus_output(&output);
++                if !self.niri.blur_mask_blocks_input() {
++                    self.niri.layout.focus_output(&output);
++                }
+ 
+                 // FIXME: granular.
+                 self.niri.queue_redraw_all();
+@@ -3056,6 +3380,9 @@
      }
  
      fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
@@ -738,7 +815,15 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
          let pointer = &self.niri.seat.get_pointer().unwrap();
  
          let source = event.source();
-@@ -4057,6 +4358,9 @@
+@@ -3511,6 +3838,7 @@
+         let Some(pos) = self.compute_tablet_position(&event) else {
+             return;
+         };
++        let pos = self.niri.confine_pointer(pos);
+ 
+         if let Some(output) = self.niri.screenshot_ui.selection_output() {
+             let geom = self.niri.global_space.output_geometry(output).unwrap();
+@@ -4057,6 +4385,9 @@
      }
  
      fn on_touch_down<I: InputBackend>(&mut self, evt: I::TouchDownEvent) {
@@ -748,7 +833,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
          let Some(handle) = self.niri.seat.get_touch() else {
              return;
          };
-@@ -4147,9 +4451,14 @@
+@@ -4147,9 +4478,14 @@
                  handle.set_grab(self, grab, serial);
              } else if let Some((window, _)) = under.window {
                  self.niri.layout.activate_window(&window);
@@ -764,7 +849,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
                      let start_data = TouchGrabStartData {
                          focus: None,
                          slot,
-@@ -4212,6 +4521,9 @@
+@@ -4212,6 +4548,9 @@
          )
      }
      fn on_touch_motion<I: InputBackend>(&mut self, evt: I::TouchMotionEvent) {
@@ -774,7 +859,7 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
          let Some(handle) = self.niri.seat.get_touch() else {
              return;
          };
-@@ -4594,6 +4906,8 @@
+@@ -4594,6 +4933,8 @@
              | Action::Suspend
              | Action::PowerOffMonitors
              | Action::PowerOnMonitors
@@ -785,8 +870,8 @@ diff -ruN a/src/input/mod.rs b/src/input/mod.rs
      )
 diff -ruN a/src/layer/mapped.rs b/src/layer/mapped.rs
 --- a/src/layer/mapped.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layer/mapped.rs	2027-01-01 06:07:45.243400989 -0800
-@@ -134,6 +134,10 @@
++++ b/src/layer/mapped.rs	2027-01-01 14:06:26.357642377 -0800
+@@ -134,6 +134,17 @@
          &self.surface
      }
  
@@ -794,12 +879,49 @@ diff -ruN a/src/layer/mapped.rs b/src/layer/mapped.rs
 +        self.rules.keep_above_fade
 +    }
 +
++    pub fn fades_with_blur_mask(&self) -> bool {
++        matches!(
++            self.surface.namespace(),
++            "signal-de-power" | "signal-de-wallpapers"
++        )
++    }
++
      pub fn rules(&self) -> &ResolvedLayerRules {
          &self.rules
      }
+@@ -190,10 +201,11 @@
+         ns: Option<usize>,
+         location: Point<f64, Logical>,
+         xray_pos: XrayPos,
++        extra_alpha: f32,
+         push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
+     ) {
+         let scale = Scale::from(self.scale);
+-        let alpha = self.rules.opacity.unwrap_or(1.).clamp(0., 1.);
++        let alpha = (self.rules.opacity.unwrap_or(1.) * extra_alpha).clamp(0., 1.);
+ 
+         let bob_offset = self.bob_offset();
+         let location = location + bob_offset;
+@@ -261,6 +273,7 @@
+         ns: Option<usize>,
+         location: Point<f64, Logical>,
+         xray_pos: XrayPos,
++        extra_alpha: f32,
+         push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
+     ) {
+         if ctx.target.should_block_out(self.rules.block_out_from) {
+@@ -268,7 +281,7 @@
+         }
+ 
+         let scale = Scale::from(self.scale);
+-        let alpha = self.rules.opacity.unwrap_or(1.).clamp(0., 1.);
++        let alpha = (self.rules.opacity.unwrap_or(1.) * extra_alpha).clamp(0., 1.);
+ 
+         let bob_offset = self.bob_offset();
+         let location = location + bob_offset;
 diff -ruN a/src/layer/mod.rs b/src/layer/mod.rs
 --- a/src/layer/mod.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layer/mod.rs	2027-01-01 06:07:45.243400989 -0800
++++ b/src/layer/mod.rs	2027-01-01 14:06:26.381642491 -0800
 @@ -28,6 +28,9 @@
      /// Whether to bob this window up and down.
      pub baba_is_float: bool,
@@ -822,7 +944,7 @@ diff -ruN a/src/layer/mod.rs b/src/layer/mod.rs
  
 diff -ruN a/src/layout/floating.rs b/src/layout/floating.rs
 --- a/src/layout/floating.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layout/floating.rs	2027-01-01 06:07:45.243400989 -0800
++++ b/src/layout/floating.rs	2027-01-01 12:36:21.364483828 -0800
 @@ -1102,6 +1102,7 @@
              window,
              original_window_size,
@@ -833,7 +955,7 @@ diff -ruN a/src/layout/floating.rs b/src/layout/floating.rs
  
 diff -ruN a/src/layout/scrolling.rs b/src/layout/scrolling.rs
 --- a/src/layout/scrolling.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layout/scrolling.rs	2027-01-01 06:07:45.243400989 -0800
++++ b/src/layout/scrolling.rs	2027-01-01 12:36:21.364483828 -0800
 @@ -14,7 +14,7 @@
  use super::monitor::InsertPosition;
  use super::tab_indicator::{TabIndicator, TabIndicatorRenderElement, TabInfo};
@@ -1134,7 +1256,7 @@ diff -ruN a/src/layout/scrolling.rs b/src/layout/scrolling.rs
  
 diff -ruN a/src/layout/tests.rs b/src/layout/tests.rs
 --- a/src/layout/tests.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layout/tests.rs	2027-01-01 06:07:45.243400989 -0800
++++ b/src/layout/tests.rs	2027-01-01 12:36:21.364483828 -0800
 @@ -3086,6 +3086,79 @@
  }
  
@@ -1217,7 +1339,7 @@ diff -ruN a/src/layout/tests.rs b/src/layout/tests.rs
          Op::AddOutput(3),
 diff -ruN a/src/layout/tile.rs b/src/layout/tile.rs
 --- a/src/layout/tile.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layout/tile.rs	2027-01-01 06:07:45.243400989 -0800
++++ b/src/layout/tile.rs	2027-01-01 12:36:21.364483828 -0800
 @@ -35,6 +35,12 @@
      baba_is_float_offset, round_logical_in_physical, round_logical_in_physical_max1,
  };
@@ -1362,7 +1484,7 @@ diff -ruN a/src/layout/tile.rs b/src/layout/tile.rs
              let p = fullscreen_progress as f32;
 diff -ruN a/src/layout/workspace.rs b/src/layout/workspace.rs
 --- a/src/layout/workspace.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/layout/workspace.rs	2027-01-01 06:07:45.243400989 -0800
++++ b/src/layout/workspace.rs	2027-01-01 12:36:21.364483828 -0800
 @@ -154,6 +154,16 @@
      pub window: W::Id,
      pub original_window_size: Size<f64, Logical>,
@@ -1382,7 +1504,7 @@ diff -ruN a/src/layout/workspace.rs b/src/layout/workspace.rs
  /// Resolved width or height in logical pixels.
 diff -ruN a/src/niri.rs b/src/niri.rs
 --- a/src/niri.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/niri.rs	2027-01-01 06:19:16.561263808 -0800
++++ b/src/niri.rs	2027-01-01 14:10:26.086967296 -0800
 @@ -153,6 +153,7 @@
  use crate::protocols::virtual_pointer::VirtualPointerManagerState;
  use crate::render_helpers::blur::BlurOptions;
@@ -1391,9 +1513,11 @@ diff -ruN a/src/niri.rs b/src/niri.rs
  use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
  use crate::render_helpers::renderer::NiriRenderer;
  use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
-@@ -168,8 +169,12 @@
+@@ -167,9 +168,14 @@
+ use crate::screencasting::Screencasting;
  use crate::ui::config_error_notification::ConfigErrorNotification;
  use crate::ui::exit_confirm_dialog::{ExitConfirmDialog, ExitConfirmDialogRenderElement};
++use crate::ui::blur_mask::BlurMask;
  use crate::ui::hotkey_overlay::HotkeyOverlay;
 +use crate::ui::lock_fade::LockFade;
 +use crate::ui::overview_close::OverviewCloseButtons;
@@ -1404,7 +1528,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
  use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
  use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
  use crate::utils::spawning::{CHILD_DISPLAY, CHILD_ENV};
-@@ -184,13 +189,20 @@
+@@ -184,13 +190,20 @@
  use crate::window::mapped::MappedId;
  use crate::window::{InitialConfigureState, Mapped, ResolvedWindowRules, Unmapped, WindowRef};
  
@@ -1426,7 +1550,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
  pub struct Niri {
      pub config: Rc<RefCell<Config>>,
  
-@@ -211,6 +223,16 @@
+@@ -211,6 +224,25 @@
      /// Whether niri was run with `--session`
      pub is_session_instance: bool,
  
@@ -1440,18 +1564,29 @@ diff -ruN a/src/niri.rs b/src/niri.rs
 +    /// Signal: safety timer for a deferred login fade-in.
 +    pub login_fade_fallback: Option<RegistrationToken>,
 +
++    /// Signal: all-output theme reveal gate. While pending, every output
++    /// stays black until each has presented a frame, then they fade in
++    /// together from one clock time.
++    pub theme_reveal_pending: bool,
++    pub theme_reveal_seen: HashSet<Output>,
++
++    /// Signal: greeter compositor session (confine pointer to the active output).
++    pub is_greeter_session: bool,
++
      /// Name of the Wayland socket.
      ///
      /// This is `None` when creating `Niri` without a Wayland socket.
-@@ -387,6 +409,7 @@
+@@ -386,7 +418,9 @@
+ 
      pub screenshot_ui: ScreenshotUi,
      pub config_error_notification: ConfigErrorNotification,
++    pub blur_mask: Rc<RefCell<BlurMask>>,
      pub hotkey_overlay: HotkeyOverlay,
 +    pub overview_close_buttons: OverviewCloseButtons,
      pub exit_confirm_dialog: ExitConfirmDialog,
  
      pub window_mru_ui: WindowMruUi,
-@@ -482,10 +505,33 @@
+@@ -482,10 +516,33 @@
      pub lock_surface: Option<LockSurface>,
      pub lock_color_buffer: SolidColorBuffer,
      screen_transition: Option<ScreenTransition>,
@@ -1485,16 +1620,71 @@ diff -ruN a/src/niri.rs b/src/niri.rs
  #[derive(Debug, Default)]
  pub enum RedrawState {
      /// The compositor is idle.
-@@ -2411,7 +2457,7 @@
+@@ -1133,6 +1190,39 @@
+             }
+         }
+ 
++        // Signal: while the blur mask blocks input, keep keyboard focus on the
++        // exclusive overlay surface sitting above the mask on any output,
++        // regardless of which monitor the pointer is on.
++        let blur_mask_focus = if self.niri.blur_mask_blocks_input() {
++            let mut found = None;
++            for output in self.niri.output_state.keys() {
++                let layers = layer_map_for_output(output);
++                for surface in layers.layers_on(Layer::Overlay).rev() {
++                    if surface.cached_state().keyboard_interactivity
++                        != wlr_layer::KeyboardInteractivity::Exclusive
++                    {
++                        continue;
++                    }
++                    let Some(mapped) = self.niri.mapped_layer_surfaces.get(surface) else {
++                        continue;
++                    };
++                    if mapped.place_within_backdrop() || !mapped.fades_with_blur_mask() {
++                        continue;
++                    }
++                    found = Some(KeyboardFocus::LayerShell {
++                        surface: surface.wl_surface().clone(),
++                    });
++                    break;
++                }
++                if found.is_some() {
++                    break;
++                }
++            }
++            found
++        } else {
++            None
++        };
++
+         // Compute the current focus.
+         let focus = if self.niri.exit_confirm_dialog.is_open() {
+             KeyboardFocus::ExitConfirmDialog
+@@ -1144,6 +1234,8 @@
+             KeyboardFocus::ScreenshotUi
+         } else if self.niri.window_mru_ui.is_open() {
+             KeyboardFocus::Mru
++        } else if let Some(mask_focus) = blur_mask_focus {
++            mask_focus
+         } else if let Some(output) = self.niri.layout.active_output() {
+             let mon = self.niri.layout.monitor_for_output(output).unwrap();
+             let layers = layer_map_for_output(output);
+@@ -2411,7 +2503,13 @@
          let config_error_notification =
              ConfigErrorNotification::new(animation_clock.clone(), config.clone());
  
 -        let mut hotkey_overlay = HotkeyOverlay::new(config.clone(), mod_key);
-+        let mut hotkey_overlay = HotkeyOverlay::new(config.clone(), mod_key, animation_clock.clone());
++        let blur_mask = Rc::new(RefCell::new(BlurMask::new(animation_clock.clone())));
++        let mut hotkey_overlay = HotkeyOverlay::new(
++            config.clone(),
++            mod_key,
++            animation_clock.clone(),
++            blur_mask.clone(),
++        );
          if !config_.hotkey_overlay.skip_at_startup {
              hotkey_overlay.show();
          }
-@@ -2481,6 +2527,9 @@
+@@ -2481,6 +2579,9 @@
              )
              .unwrap();
  
@@ -1504,25 +1694,30 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          drop(config_);
          let mut niri = Self {
              config,
-@@ -2493,6 +2542,9 @@
+@@ -2493,6 +2594,12 @@
              socket_name,
              display_handle,
              is_session_instance,
 +            pending_theme_fade,
 +            pending_output_change: Vec::new(),
 +            login_fade_fallback: None,
++            theme_reveal_pending: false,
++            theme_reveal_seen: HashSet::new(),
++            is_greeter_session: env::var_os("SIGNAL_DE_GREETER").is_some(),
              start_time: Instant::now(),
              is_at_startup: true,
              clock: animation_clock,
-@@ -2598,6 +2650,7 @@
+@@ -2597,7 +2704,9 @@
+ 
              screenshot_ui,
              config_error_notification,
++            blur_mask,
              hotkey_overlay,
 +            overview_close_buttons: OverviewCloseButtons::new(),
              exit_confirm_dialog,
  
              window_mru_ui,
-@@ -2874,11 +2927,29 @@
+@@ -2874,11 +2983,38 @@
              lock_surface: None,
              lock_color_buffer: SolidColorBuffer::new(size, CLEAR_COLOR_LOCKED),
              screen_transition: None,
@@ -1548,11 +1743,20 @@ diff -ruN a/src/niri.rs b/src/niri.rs
 +                self.pending_theme_fade = None;
 +            }
 +        }
++        if self.theme_reveal_pending {
++            let size = output_size(&output);
++            let state = self.output_state.get_mut(&output).unwrap();
++            if state.theme_fade.is_none() {
++                state.theme_fade = Some(ThemeFade::new_black(size, self.clock.clone()));
++            }
++            self.theme_reveal_seen.remove(&output);
++            info!("SignalThemeFade: holding new output {} black until all outputs are ready", output.name());
++        }
 +
          // Must be last since it will call queue_redraw(output) which needs things to be filled-in.
          self.reposition_outputs(Some(&output));
      }
-@@ -3054,6 +3125,149 @@
+@@ -3054,6 +3190,149 @@
          Some((output, pos_within_output))
      }
  
@@ -1702,7 +1906,152 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      fn is_inside_hot_corner(&self, output: &Output, pos: Point<f64, Logical>) -> bool {
          let config = self.config.borrow();
          let hot_corners = output
-@@ -3627,6 +3841,24 @@
+@@ -3280,6 +3559,37 @@
+     /// locations to global space according to where they are rendered.
+     ///
+     /// This function does not take pointer or touch grabs into account.
++    /// Signal: fade the central full-screen blur/mask overlay in or out.
++    pub fn do_blur_mask(&mut self, visible: bool) {
++        let now = self.clock.now_unadjusted();
++        self.blur_mask
++            .borrow_mut()
++            .fade_to(if visible { 1.0 } else { 0.0 }, now);
++        self.queue_redraw_all();
++    }
++
++    pub fn blur_mask_blocks_input(&self) -> bool {
++        self.blur_mask.borrow().blocks_input()
++    }
++
++    /// Signal: while the blur mask is up, keyboard input must not reach a
++    /// focused window or layer beneath it. Overlay-layer surfaces sit above
++    /// the mask and stay interactive.
++    pub fn blur_mask_blocks_keyboard(&self) -> bool {
++        if !self.blur_mask_blocks_input() {
++            return false;
++        }
++        match &self.keyboard_focus {
++            KeyboardFocus::LayerShell { surface } => {
++                let above = self.mapped_layer_surfaces.iter().any(|(layer, _)| {
++                    layer.wl_surface() == surface && layer.layer() == Layer::Overlay
++                });
++                !above
++            }
++            _ => true,
++        }
++    }
++
+     pub fn contents_under(&self, pos: Point<f64, Logical>) -> PointContents {
+         let mut rv = PointContents::default();
+ 
+@@ -3295,6 +3605,12 @@
+         if self.exit_confirm_dialog.is_open() {
+             return rv;
+         } else if self.is_locked() {
++            // Signal: only the primary output's lock surface is interactive;
++            // the other monitors are black and must not take focus/clicks.
++            let primary = self.primary_output();
++            if primary.as_ref() != Some(output) {
++                return rv;
++            }
+             let Some(state) = self.output_state.get(output) else {
+                 return rv;
+             };
+@@ -3323,6 +3639,8 @@
+             return rv;
+         }
+ 
++        let mask_blocks = self.blur_mask_blocks_input();
++
+         let layers = layer_map_for_output(output);
+         let layer_surface_under = |layer, popup| {
+             layers
+@@ -3397,49 +3715,50 @@
+                 .map(mapped_hit_data)
+         };
+ 
+-        let mon = self.layout.monitor_for_output(output).unwrap();
+-
+         let mut under =
+             layer_popup_under(Layer::Overlay).or_else(|| layer_toplevel_under(Layer::Overlay));
+ 
+-        let is_overview_open = self.layout.is_overview_open();
++        if !mask_blocks {
++            let mon = self.layout.monitor_for_output(output).unwrap();
++            let is_overview_open = self.layout.is_overview_open();
+ 
+-        // When rendering above the top layer, we put the regular monitor elements first.
+-        // Otherwise, we will render all layer-shell pop-ups and the top layer on top.
+-        if mon.render_above_top_layer() {
+-            under = under
+-                .or_else(interactive_moved_window_under)
+-                .or_else(window_under)
+-                .or_else(|| layer_popup_under(Layer::Top))
+-                .or_else(|| layer_toplevel_under(Layer::Top))
+-                .or_else(|| layer_popup_under(Layer::Bottom))
+-                .or_else(|| layer_popup_under(Layer::Background))
+-                .or_else(|| layer_toplevel_under(Layer::Bottom))
+-                .or_else(|| layer_toplevel_under(Layer::Background));
+-        } else {
+-            if self.is_inside_hot_corner(output, pos_within_output) {
+-                rv.hot_corner = true;
+-                return rv;
+-            }
++            // When rendering above the top layer, we put the regular monitor elements first.
++            // Otherwise, we will render all layer-shell pop-ups and the top layer on top.
++            if mon.render_above_top_layer() {
++                under = under
++                    .or_else(interactive_moved_window_under)
++                    .or_else(window_under)
++                    .or_else(|| layer_popup_under(Layer::Top))
++                    .or_else(|| layer_toplevel_under(Layer::Top))
++                    .or_else(|| layer_popup_under(Layer::Bottom))
++                    .or_else(|| layer_popup_under(Layer::Background))
++                    .or_else(|| layer_toplevel_under(Layer::Bottom))
++                    .or_else(|| layer_toplevel_under(Layer::Background));
++            } else {
++                if self.is_inside_hot_corner(output, pos_within_output) {
++                    rv.hot_corner = true;
++                    return rv;
++                }
+ 
+-            under = under
+-                .or_else(|| layer_popup_under(Layer::Top))
+-                .or_else(|| layer_toplevel_under(Layer::Top));
++                under = under
++                    .or_else(|| layer_popup_under(Layer::Top))
++                    .or_else(|| layer_toplevel_under(Layer::Top));
+ 
+-            under = under.or_else(interactive_moved_window_under);
++                under = under.or_else(interactive_moved_window_under);
+ 
+-            if !is_overview_open {
+-                under = under
+-                    .or_else(|| layer_popup_under(Layer::Bottom))
+-                    .or_else(|| layer_popup_under(Layer::Background));
+-            }
++                if !is_overview_open {
++                    under = under
++                        .or_else(|| layer_popup_under(Layer::Bottom))
++                        .or_else(|| layer_popup_under(Layer::Background));
++                }
+ 
+-            under = under.or_else(window_under);
++                under = under.or_else(window_under);
+ 
+-            if !is_overview_open {
+-                under = under
+-                    .or_else(|| layer_toplevel_under(Layer::Bottom))
+-                    .or_else(|| layer_toplevel_under(Layer::Background));
++                if !is_overview_open {
++                    under = under
++                        .or_else(|| layer_toplevel_under(Layer::Bottom))
++                        .or_else(|| layer_toplevel_under(Layer::Background));
++                }
+             }
+         }
+ 
+@@ -3627,6 +3946,39 @@
              .find(|output| output_matches_name(output, target))
      }
  
@@ -1710,7 +2059,22 @@ diff -ruN a/src/niri.rs b/src/niri.rs
 +    /// first output in sorted order. Used to keep the lock surface on a single
 +    /// monitor while the rest stay black.
 +    pub fn primary_output(&self) -> Option<Output> {
-+        let mut target = self.sorted_outputs.first().cloned();
++        // Fallback order without explicit focus-at-startup: built-in panel
++        // first, then the first sorted output.
++        let mut target = self
++            .sorted_outputs
++            .iter()
++            .find(|o| {
++                o.user_data()
++                    .get::<OutputName>()
++                    .is_some_and(|n| {
++                        n.connector.starts_with("eDP")
++                            || n.connector.starts_with("LVDS")
++                            || n.connector.starts_with("DSI")
++                    })
++            })
++            .cloned()
++            .or_else(|| self.sorted_outputs.first().cloned());
 +        let configs = self.config.borrow();
 +        for config in &configs.outputs.0 {
 +            if !config.focus_at_startup {
@@ -1727,15 +2091,71 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      pub fn output_for_root(&self, root: &WlSurface) -> Option<&Output> {
          // Check the main layout.
          let win_out = self.layout.find_window_and_output(root);
-@@ -4057,6 +4289,7 @@
+@@ -3645,16 +3997,47 @@
+     }
+ 
+     pub fn lock_surface_focus(&self) -> Option<WlSurface> {
+-        let output_under_cursor = self.output_under_cursor();
+-        let output = output_under_cursor
+-            .as_ref()
+-            .or_else(|| self.layout.active_output())
+-            .or_else(|| self.global_space.outputs().next())?;
+-
+-        let state = self.output_state.get(output)?;
++        // Signal: the lock surface is only rendered on the primary output, so
++        // keyboard focus must always stay on that surface regardless of where
++        // the pointer is.
++        let output = self.primary_output()?;
++        let state = self.output_state.get(&output)?;
+         state.lock_surface.as_ref().map(|s| s.wl_surface()).cloned()
+     }
+ 
++    /// Signal: output the pointer must stay inside, if any (locked session ->
++    /// primary; greeter session -> active output, since only the login screen
++    /// renders there).
++    pub fn pointer_confine_output(&self) -> Option<Output> {
++        if self.is_locked() {
++            return self.primary_output();
++        }
++        if self.is_greeter_session {
++            return self
++                .layout
++                .active_output()
++                .cloned()
++                .or_else(|| self.primary_output());
++        }
++        None
++    }
++
++    /// Signal: clamp a pointer position into the confined output when one is
++    /// active (lock screen / greeter).
++    pub fn confine_pointer(&self, pos: Point<f64, Logical>) -> Point<f64, Logical> {
++        let Some(output) = self.pointer_confine_output() else {
++            return pos;
++        };
++        let Some(geom) = self.global_space.output_geometry(&output) else {
++            return pos;
++        };
++        let geom = geom.to_f64();
++        Point::from((
++            pos.x.clamp(geom.loc.x, geom.loc.x + geom.size.w - 1.),
++            pos.y.clamp(geom.loc.y, geom.loc.y + geom.size.h - 1.),
++        ))
++    }
++
+     /// Schedules an immediate redraw on all outputs if one is not already scheduled.
+     pub fn queue_redraw_all(&mut self) {
+         for state in self.output_state.values_mut() {
+@@ -4057,6 +4440,8 @@
          self.exit_confirm_dialog.advance_animations();
          self.screenshot_ui.advance_animations();
          self.window_mru_ui.advance_animations();
 +        self.hotkey_overlay.advance_animations();
++        self.blur_mask.borrow_mut().advance_animations();
  
          for state in self.output_state.values_mut() {
              if let Some(transition) = &mut state.screen_transition {
-@@ -4064,6 +4297,12 @@
+@@ -4064,6 +4449,12 @@
                      state.screen_transition = None;
                  }
              }
@@ -1748,7 +2168,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          }
      }
  
-@@ -4079,6 +4318,9 @@
+@@ -4079,6 +4470,9 @@
                  if let Some(transition) = &mut state.screen_transition {
                      transition.update_render_elements(scale, transform);
                  }
@@ -1758,7 +2178,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
  
                  let layer_map = layer_map_for_output(out);
                  for surface in layer_map.layers() {
-@@ -4146,6 +4388,21 @@
+@@ -4146,6 +4540,21 @@
          }
      }
  
@@ -1780,7 +2200,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      pub fn render_to_vec<R: NiriRenderer>(
          &self,
          ctx: RenderCtx<R>,
-@@ -4159,6 +4416,111 @@
+@@ -4159,6 +4568,111 @@
          elements
      }
  
@@ -1892,7 +2312,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      pub fn render<R: NiriRenderer>(
          &self,
          mut ctx: RenderCtx<R>,
-@@ -4213,6 +4575,16 @@
+@@ -4213,6 +4727,16 @@
              self.render_pointer(ctx.renderer, output, &mut |elem| push(elem.into()));
          }
  
@@ -1909,7 +2329,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          // Next, the screen transition texture.
          {
              if let Some(transition) = &state.screen_transition {
-@@ -4231,16 +4603,20 @@
+@@ -4231,16 +4755,20 @@
  
          // If the session is locked, draw the lock surface.
          if self.is_locked() {
@@ -1940,23 +2360,20 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              }
  
              // Draw the solid color background.
-@@ -4277,9 +4653,12 @@
+@@ -4277,9 +4805,9 @@
              return;
          }
  
 -        // Draw the hotkey overlay on top.
 -        if let Some(element) = self.hotkey_overlay.render(ctx.renderer, output) {
 -            push(element.into());
-+        // Draw the hotkey overlay on top (text first = topmost; glass blur under it).
++        // Draw the hotkey overlay on top (text first = topmost).
 +        if let Some(overlay) = self.hotkey_overlay.render(ctx.renderer, output) {
 +            push(overlay.text.into());
-+            if let Some(backdrop) = overlay.backdrop {
-+                push(backdrop.into());
-+            }
          }
  
          // Then, the Alt-Tab switcher.
-@@ -4297,6 +4676,15 @@
+@@ -4297,6 +4825,15 @@
          // Get layer-shell elements.
          let layer_map = layer_map_for_output(output);
  
@@ -1972,7 +2389,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          // We use macros instead of closures to avoid borrowing issues (renderer and push() go
          // into different functions).
          macro_rules! push_popups_from_layer {
-@@ -4308,6 +4696,7 @@
+@@ -4308,6 +4845,7 @@
                      $layer,
                      $xray_pos,
                      $backdrop,
@@ -1980,7 +2397,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
                      $push,
                  );
              }};
-@@ -4334,6 +4723,7 @@
+@@ -4334,6 +4872,7 @@
                      $layer,
                      $xray_pos,
                      $backdrop,
@@ -1988,7 +2405,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
                      $push,
                  );
              }};
-@@ -4352,6 +4742,38 @@
+@@ -4352,13 +4891,60 @@
              }};
          }
  
@@ -2027,7 +2444,17 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          // The overlay layer elements go next.
          push_popups_from_layer!(Layer::Overlay);
          push_normal_from_layer!(Layer::Overlay);
-@@ -4359,6 +4781,11 @@
+ 
++        // Signal: central blur/mask overlay sits above windows and regular
++        // layers, but below the overlay-layer surfaces that trigger it.
++        {
++            let config = self.config.borrow();
++            if let Some(mask) = self.blur_mask.borrow().render(output, &config) {
++                push(mask.scrim.into());
++                push(mask.blur.into());
++            }
++        }
++
          // When rendering above the top layer, we put the regular monitor elements first.
          // Otherwise, we will render all layer-shell pop-ups and the top layer on top.
          if mon.render_above_top_layer() {
@@ -2039,7 +2466,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              self.layout
                  .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
  
-@@ -4382,6 +4809,11 @@
+@@ -4382,6 +4968,11 @@
              push_popups_from_layer!(Layer::Top);
              push_normal_from_layer!(Layer::Top);
  
@@ -2051,7 +2478,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              self.layout
                  .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
  
-@@ -4427,6 +4859,7 @@
+@@ -4427,6 +5018,7 @@
  
          mon.render_workspace_shadows(ctx.renderer, &mut |elem| push(elem.into()));
  
@@ -2059,7 +2486,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          // Then the backdrop.
          push_popups_from_layer!(Layer::Background, true);
          push_normal_from_layer!(Layer::Background, true);
-@@ -4467,6 +4900,7 @@
+@@ -4467,6 +5059,7 @@
                  Layer::Background,
                  XrayPos::default(),
                  false,
@@ -2067,7 +2494,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
                  &mut |elem| elements.push(elem.into()),
              );
              // Avoid unused capacity remaining forever.
-@@ -4484,6 +4918,7 @@
+@@ -4484,6 +5077,7 @@
                  Layer::Background,
                  XrayPos::default(),
                  true,
@@ -2075,7 +2502,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
                  &mut |elem| elements.push(elem.into()),
              );
              // Avoid unused capacity remaining forever.
-@@ -4510,7 +4945,7 @@
+@@ -4510,7 +5104,7 @@
          let layer_map = layer_map_for_output(output);
          for for_backdrop in [false, true] {
              for (mapped, _geo) in
@@ -2084,7 +2511,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              {
                  if mapped.rules().block_out_from.is_some() {
                      return true;
-@@ -4525,6 +4960,7 @@
+@@ -4525,6 +5119,7 @@
          layer_map: &'a LayerMap,
          layer: Layer,
          for_backdrop: bool,
@@ -2092,7 +2519,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      ) -> impl Iterator<Item = (&'a MappedLayer, Rectangle<i32, Logical>)> {
          // LayerMap returns layers in reverse stacking order.
          layer_map.layers_on(layer).rev().filter_map(move |surface| {
-@@ -4534,6 +4970,13 @@
+@@ -4534,6 +5129,13 @@
                  return None;
              }
  
@@ -2106,7 +2533,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              let geo = layer_map.layer_geometry(surface)?;
              Some((mapped, geo))
          })
-@@ -4548,9 +4991,10 @@
+@@ -4548,12 +5150,15 @@
          layer: Layer,
          xray_pos: XrayPos,
          for_backdrop: bool,
@@ -2114,11 +2541,17 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
      ) {
 -        for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop) {
++        let mask_alpha = self.blur_mask.borrow().alpha();
 +        for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop, fade_filter) {
              let loc = geo.loc.to_f64();
              let xray_pos = xray_pos.offset(loc);
-             mapped.render_normal(ctx.r(), ns, loc, xray_pos, push);
-@@ -4566,9 +5010,10 @@
+-            mapped.render_normal(ctx.r(), ns, loc, xray_pos, push);
++            let extra_alpha = if mapped.fades_with_blur_mask() { mask_alpha } else { 1.0 };
++            mapped.render_normal(ctx.r(), ns, loc, xray_pos, extra_alpha, push);
+         }
+     }
+ 
+@@ -4566,12 +5171,15 @@
          layer: Layer,
          xray_pos: XrayPos,
          for_backdrop: bool,
@@ -2126,15 +2559,22 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
      ) {
 -        for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop) {
++        let mask_alpha = self.blur_mask.borrow().alpha();
 +        for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop, fade_filter) {
              let loc = geo.loc.to_f64();
              let xray_pos = xray_pos.offset(loc);
-             mapped.render_popups(ctx.r(), ns, loc, xray_pos, push);
-@@ -4601,7 +5046,16 @@
+-            mapped.render_popups(ctx.r(), ns, loc, xray_pos, push);
++            let extra_alpha = if mapped.fades_with_blur_mask() { mask_alpha } else { 1.0 };
++            mapped.render_popups(ctx.r(), ns, loc, xray_pos, extra_alpha, push);
+         }
+     }
+ 
+@@ -4601,7 +5209,17 @@
              state.unfinished_animations_remain |= self.exit_confirm_dialog.are_animations_ongoing();
              state.unfinished_animations_remain |= self.screenshot_ui.are_animations_ongoing();
              state.unfinished_animations_remain |= self.window_mru_ui.are_animations_ongoing();
 +            state.unfinished_animations_remain |= self.hotkey_overlay.are_animations_ongoing();
++            state.unfinished_animations_remain |= self.blur_mask.borrow().are_animations_ongoing();
              state.unfinished_animations_remain |= state.screen_transition.is_some();
 +            state.unfinished_animations_remain |= state
 +                .theme_fade
@@ -2147,7 +2587,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
  
              // Also keep redrawing if the current cursor is animated.
              state.unfinished_animations_remain |= self
-@@ -5954,6 +6408,14 @@
+@@ -5954,6 +6572,14 @@
          for output_state in self.output_state.values_mut() {
              output_state.lock_surface = None;
          }
@@ -2162,7 +2602,19 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          self.queue_redraw_all();
      }
  
-@@ -6182,6 +6644,23 @@
+@@ -6173,6 +6799,11 @@
+     }
+ 
+     pub fn handle_focus_follows_mouse(&mut self, new_focus: &PointContents) {
++        // Signal: the blur mask blocks input beneath it, so window focus under
++        // the pointer must not change while the mask is up.
++        if self.blur_mask_blocks_input() {
++            return;
++        }
+         let Some(ffm) = self.config.borrow().input.focus_follows_mouse else {
+             return;
+         };
+@@ -6182,6 +6813,23 @@
              return;
          }
  
@@ -2186,7 +2638,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          if self.window_mru_ui.is_open() {
              return;
          }
-@@ -6311,6 +6790,302 @@
+@@ -6311,6 +6959,339 @@
          // bit, and even if the delay was zero, we're drawing the same contents anyway.
      }
  
@@ -2199,6 +2651,8 @@ diff -ruN a/src/niri.rs b/src/niri.rs
 +            self.pending_theme_fade = Some(PendingThemeFade::FadeOut);
 +            return;
 +        }
++        self.theme_reveal_pending = false;
++        self.theme_reveal_seen.clear();
 +        let clock = self.clock.clone();
 +        for (output, state) in self.output_state.iter_mut() {
 +            let size = output_size(output);
@@ -2224,6 +2678,8 @@ diff -ruN a/src/niri.rs b/src/niri.rs
 +            self.pending_theme_fade = Some(PendingThemeFade::Hold);
 +            return;
 +        }
++        self.theme_reveal_pending = false;
++        self.theme_reveal_seen.clear();
 +        let clock = self.clock.clone();
 +        for (output, state) in self.output_state.iter_mut() {
 +            let size = output_size(output);
@@ -2238,6 +2694,8 @@ diff -ruN a/src/niri.rs b/src/niri.rs
 +    pub fn fade_out_for_hotplug(&mut self, change: OutputChange) {
 +        let _span = tracy_client::span!("Niri::fade_out_for_hotplug");
 +
++        self.theme_reveal_pending = false;
++        self.theme_reveal_seen.clear();
 +        let clock = self.clock.clone();
 +        for (output, state) in self.output_state.iter_mut() {
 +            let size = output_size(output);
@@ -2271,41 +2729,68 @@ diff -ruN a/src/niri.rs b/src/niri.rs
 +        self.queue_redraw_all();
 +    }
 +
-+    /// Signal: fade the live (newly themed) desktop back in.
++    /// Signal: fade the live (newly themed) desktop back in. Every output is
++    /// held black until each has presented a frame, then all outputs reveal
++    /// together from one shared start time.
 +    pub fn do_theme_fade_in(&mut self) {
 +        if self.output_state.is_empty() {
 +            self.pending_theme_fade = None;
++            self.theme_reveal_pending = false;
++            self.theme_reveal_seen.clear();
 +            return;
 +        }
 +        self.pending_theme_fade = None;
 +        info!("SignalThemeFade: fade-in requested on {} output(s)", self.output_state.len());
 +        let clock = self.clock.clone();
-+        let mut deferred = false;
 +        for (output, state) in self.output_state.iter_mut() {
++            let size = output_size(output);
++            state.theme_fade = Some(ThemeFade::new_black(size, clock.clone()));
++        }
++        self.theme_reveal_pending = true;
++        self.theme_reveal_seen.clear();
++        // Safety: if an output never presents a frame (e.g. it is off or
++        // headless), don't stay black forever.
++        self.schedule_login_fade_fallback();
++        self.queue_redraw_all();
++    }
++
++    fn start_global_theme_reveal(&mut self) {
++        if !self.theme_reveal_pending {
++            return;
++        }
++        self.theme_reveal_pending = false;
++        self.theme_reveal_seen.clear();
++        let now = self.clock.now_unadjusted();
++        let mut count = 0usize;
++        for state in self.output_state.values_mut() {
 +            if let Some(fade) = &mut state.theme_fade {
-+                fade.fade_in();
-+                if fade.is_waiting_for_present() {
-+                    deferred = true;
-+                }
-+            } else {
-+                // Fade the current desktop in from black (e.g. login/unlock
-+                // when no fade was held yet).
-+                let size = output_size(output);
-+                state.theme_fade = Some(ThemeFade::new_reveal(size, clock.clone()));
++                fade.start_reveal_at(now);
++                count += 1;
 +            }
 +        }
-+        if deferred {
-+            // Safety: if the output never presents a frame (e.g. it is off or
-+            // headless), don't stay black forever.
-+            self.schedule_login_fade_fallback();
++        if let Some(token) = self.login_fade_fallback.take() {
++            self.event_loop.remove(token);
 +        }
++        info!("SignalThemeFade: revealing {count} output(s) together");
 +        self.queue_redraw_all();
 +    }
 +
 +    /// Called from the backend once a frame has been presented on an output.
-+    /// Starts a deferred login fade-in now that the output is really scanning
-+    /// out (modeset complete, vblank observed).
++    /// For a coordinated fade-in, all outputs must present their black frame
++    /// before any of them starts revealing.
 +    pub fn on_output_presented(&mut self, output: &Output) {
++        if self.theme_reveal_pending {
++            self.theme_reveal_seen.insert(output.clone());
++            let all_ready = !self.output_state.is_empty()
++                && self
++                    .output_state
++                    .keys()
++                    .all(|o| self.theme_reveal_seen.contains(o));
++            if all_ready {
++                self.start_global_theme_reveal();
++            }
++            return;
++        }
 +        let Some(state) = self.output_state.get_mut(output) else {
 +            return;
 +        };
@@ -2341,6 +2826,10 @@ diff -ruN a/src/niri.rs b/src/niri.rs
 +
 +    /// Safety: start any deferred reveal immediately.
 +    pub fn force_theme_fade_in(&mut self) {
++        if self.theme_reveal_pending {
++            self.start_global_theme_reveal();
++            return;
++        }
 +        for state in self.output_state.values_mut() {
 +            if let Some(fade) = &mut state.theme_fade {
 +                fade.force_reveal();
@@ -2489,7 +2978,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      pub fn recompute_window_rules(&mut self) {
          let _span = tracy_client::span!("Niri::recompute_window_rules");
  
-@@ -6523,6 +7297,7 @@
+@@ -6523,6 +7504,7 @@
          ScreenshotUi = ScreenshotUiRenderElement,
          WindowMruUi = WindowMruUiRenderElement<R>,
          ExitConfirmDialog = ExitConfirmDialogRenderElement,
@@ -2499,7 +2988,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          RelocatedMemoryBuffer = RelocateRenderElement<MemoryRenderBufferRenderElement<R>>,
 diff -ruN a/src/render_helpers/framebuffer_effect.rs b/src/render_helpers/framebuffer_effect.rs
 --- a/src/render_helpers/framebuffer_effect.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/render_helpers/framebuffer_effect.rs	2027-01-01 06:07:45.243400989 -0800
++++ b/src/render_helpers/framebuffer_effect.rs	2027-01-01 12:36:21.368483823 -0800
 @@ -38,6 +38,7 @@
      blur_options: Option<BlurOptions>,
      noise: f32,
@@ -2547,10 +3036,194 @@ diff -ruN a/src/render_helpers/framebuffer_effect.rs b/src/render_helpers/frameb
              program.as_ref(),
              uniforms,
          )
+diff -ruN a/src/ui/blur_mask.rs b/src/ui/blur_mask.rs
+--- a/src/ui/blur_mask.rs	1969-12-31 16:00:00.000000000 -0800
++++ b/src/ui/blur_mask.rs	2027-01-01 13:26:09.805635773 -0800
+@@ -0,0 +1,180 @@
++//! Signal: central full-screen blur/mask overlay.
++//!
++//! One compositor-owned overlay that blurs the desktop and draws an
++//! appearance-matched scrim, fading in and out on the shared fade clock. The
++//! power menu, wallpaper selector and Super-hold shortcut helper all trigger
++//! this instead of drawing their own blur/scrim, so blur strength, scrim color
++//! and fade timing stay identical everywhere. While visible it also blocks
++//! input from reaching windows and layers beneath it (see `contents_under`).
++
++use std::cell::RefCell;
++use std::collections::HashMap;
++use std::time::Duration;
++
++use niri_config::{Color, Config};
++use smithay::backend::renderer::element::Kind;
++use smithay::output::{Output, WeakOutput};
++use smithay::utils::{Logical, Rectangle, Size};
++
++use crate::animation::Clock;
++use crate::render_helpers::background_effect::RenderParams;
++use crate::render_helpers::blur::BlurOptions;
++use crate::render_helpers::framebuffer_effect::{FramebufferEffect, FramebufferEffectElement};
++use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
++use crate::ui::fade::{ease, FADE_DURATION};
++
++/// Scrim opacity shared by the blur mask overlay (appearance-matched: white
++/// in light themes, black in dark themes).
++const SCRIM_ALPHA: f32 = 0.75;
++
++pub struct BlurMask {
++    from: f32,
++    to: f32,
++    started: Duration,
++    clock: Clock,
++    backdrops: RefCell<HashMap<WeakOutput, MaskBackdrop>>,
++}
++
++struct MaskBackdrop {
++    effect: FramebufferEffect,
++    last_alpha: f32,
++    scrim: SolidColorBuffer,
++}
++
++pub struct RenderedBlurMask {
++    pub scrim: SolidColorRenderElement,
++    pub blur: FramebufferEffectElement,
++}
++
++impl BlurMask {
++    pub fn new(clock: Clock) -> Self {
++        Self {
++            from: 0.0,
++            to: 0.0,
++            started: Duration::ZERO,
++            clock,
++            backdrops: RefCell::new(HashMap::new()),
++        }
++    }
++
++    /// Fade the mask in (`to = 1.0`) or out (`to = 0.0`), starting from its
++    /// current alpha so interrupted fades stay continuous.
++    pub fn fade_to(&mut self, to: f32, now: Duration) {
++        let to = to.clamp(0., 1.);
++        let from = self.alpha_at(now);
++        if (from - to).abs() < 0.0001 {
++            self.from = to;
++            self.to = to;
++            return;
++        }
++        self.from = from;
++        self.to = to;
++        self.started = now;
++    }
++
++    pub fn alpha_at(&self, now: Duration) -> f32 {
++        if self.from == self.to {
++            return self.to;
++        }
++        if now >= self.started + FADE_DURATION {
++            return self.to;
++        }
++        if now <= self.started {
++            return self.from;
++        }
++        let t = (now.saturating_sub(self.started).as_secs_f32()
++            / FADE_DURATION.as_secs_f32())
++        .clamp(0., 1.);
++        self.from + (self.to - self.from) * ease(t)
++    }
++
++    pub fn alpha(&self) -> f32 {
++        self.alpha_at(self.clock.now_unadjusted())
++    }
++
++    fn animating_at(&self, now: Duration) -> bool {
++        (self.from - self.to).abs() > 0.0001 && now < self.started + FADE_DURATION
++    }
++
++    pub fn are_animations_ongoing(&self) -> bool {
++        self.animating_at(self.clock.now_unadjusted())
++    }
++
++    /// Whether the mask currently blocks input to everything beneath it.
++    /// Keeps blocking through the fade-out so a click during dismissal does
++    /// not fall through to the window underneath.
++    pub fn blocks_input(&self) -> bool {
++        self.to > 0.0 || self.alpha() > 0.001
++    }
++
++    pub fn advance_animations(&mut self) {
++        let now = self.clock.now_unadjusted();
++        if self.to <= 0.0 && self.alpha_at(now) <= 0.001 {
++            let mut backdrops = self.backdrops.borrow_mut();
++            if !backdrops.is_empty() {
++                backdrops.clear();
++            }
++        }
++    }
++
++    /// Render the blur + scrim pair for an output, or `None` when fully faded
++    /// out. The scrim element should be drawn above the blur element.
++    pub fn render(&self, output: &Output, config: &Config) -> Option<RenderedBlurMask> {
++        let alpha = self.alpha();
++        if alpha <= 0.001 {
++            return None;
++        }
++
++        let size = crate::utils::output_size(output);
++        let logical = (size.w, size.h);
++        let scale = output.current_scale().fractional_scale();
++
++        let bg = config.layout.background_color;
++        let luma = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b;
++        let v = if luma > 0.5 { 1.0 } else { 0.0 };
++        let scrim_color = Color::new_unpremul(v, v, v, SCRIM_ALPHA);
++
++        let mut backdrops = self.backdrops.borrow_mut();
++        backdrops.retain(|output, _| output.is_alive());
++        let state = backdrops
++            .entry(output.downgrade())
++            .or_insert_with(|| MaskBackdrop {
++                effect: FramebufferEffect::new(),
++                last_alpha: -1.0,
++                scrim: SolidColorBuffer::new(Size::from(logical), scrim_color),
++            });
++        state.scrim.update(Size::from(logical), scrim_color);
++        if (state.last_alpha - alpha).abs() > 0.0001 {
++            state.last_alpha = alpha;
++            state.effect.damage();
++        }
++
++        let geometry: Rectangle<f64, Logical> = Rectangle::from_size(Size::from(logical));
++        let params = RenderParams {
++            geometry,
++            subregion: None,
++            clip: None,
++            scale,
++        };
++        let blur = !config.blur.off;
++        let blur_options = blur.then_some(BlurOptions::from(config.blur));
++        let noise = if blur { config.blur.noise as f32 } else { 0. };
++        let saturation = if blur {
++            config.blur.saturation as f32
++        } else {
++            1.
++        };
++        let blur = state
++            .effect
++            .render(None, params, blur_options, noise, saturation)
++            .with_alpha(alpha);
++        let scrim = SolidColorRenderElement::from_buffer(
++            &state.scrim,
++            (0., 0.),
++            alpha,
++            Kind::Unspecified,
++        );
++
++        Some(RenderedBlurMask { scrim, blur })
++    }
++}
 diff -ruN a/src/ui/fade.rs b/src/ui/fade.rs
 --- a/src/ui/fade.rs	1969-12-31 16:00:00.000000000 -0800
-+++ b/src/ui/fade.rs	2027-01-01 06:07:45.243400989 -0800
-@@ -0,0 +1,144 @@
++++ b/src/ui/fade.rs	2027-01-01 13:56:14.750829209 -0800
+@@ -0,0 +1,150 @@
 +//! Shared timing and easing for Signal's compositor fades (theme/wallpaper
 +//! transitions, lock screen, login/unlock and screen transitions).
 +use std::time::Duration;
@@ -2678,10 +3351,16 @@ diff -ruN a/src/ui/fade.rs b/src/ui/fade.rs
 +
 +    /// Begin the reveal fade-in (no-op if already revealing/done).
 +    pub fn start_reveal(&mut self) -> bool {
++        self.start_reveal_at(self.clock.now_unadjusted())
++    }
++
++    /// Begin the reveal fade-in at a caller-chosen clock time so multiple
++    /// outputs can start revealing together.
++    pub fn start_reveal_at(&mut self, now: Duration) -> bool {
 +        if self.reveal_at.is_some() {
 +            return false;
 +        }
-+        self.reveal_at = Some(self.clock.now_unadjusted());
++        self.reveal_at = Some(now);
 +        self.reveal_requested = false;
 +        true
 +    }
@@ -2697,8 +3376,8 @@ diff -ruN a/src/ui/fade.rs b/src/ui/fade.rs
 +}
 diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
 --- a/src/ui/hotkey_overlay.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/ui/hotkey_overlay.rs	2027-01-01 06:07:45.247401033 -0800
-@@ -1,56 +1,204 @@
++++ b/src/ui/hotkey_overlay.rs	2027-01-01 13:32:29.990700768 -0800
+@@ -1,56 +1,208 @@
  use std::cell::RefCell;
 -use std::cmp::max;
 +use std::cmp::{max, min};
@@ -2719,16 +3398,13 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
 +use smithay::input::keyboard::Keysym;
  use smithay::output::{Output, WeakOutput};
  use smithay::reexports::gbm::Format as Fourcc;
--use smithay::utils::{Scale, Transform};
-+use smithay::utils::{Logical, Rectangle, Scale, Size, Transform};
+ use smithay::utils::{Scale, Transform};
  
 +use crate::animation::Clock;
-+use crate::render_helpers::background_effect::RenderParams;
-+use crate::render_helpers::blur::BlurOptions;
-+use crate::render_helpers::framebuffer_effect::{FramebufferEffect, FramebufferEffectElement};
  use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
  use crate::render_helpers::renderer::NiriRenderer;
  use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
++use crate::ui::blur_mask::BlurMask;
  use crate::utils::{output_size, to_physical_precise_round};
  
 -const PADDING: i32 = 8;
@@ -2784,21 +3460,15 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
      mod_key: ModKey,
 +    clock: Clock,
      buffers: RefCell<HashMap<WeakOutput, RenderedOverlay>>,
-+    backdrops: RefCell<HashMap<WeakOutput, HelperBackdrop>>,
++    blur_mask: Rc<RefCell<BlurMask>>,
  }
  
  pub struct RenderedOverlay {
      buffer: Option<TextureBuffer<GlesTexture>>,
  }
  
-+struct HelperBackdrop {
-+    effect: FramebufferEffect,
-+    last_alpha: f32,
-+}
-+
 +pub struct RenderedHotkeyOverlay {
 +    pub text: PrimaryGpuTextureRenderElement,
-+    pub backdrop: Option<FramebufferEffectElement>,
 +}
 +
 +fn push_mod_order(order: &mut Vec<&'static str>, bits: Modifiers) {
@@ -2817,7 +3487,7 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
 +    }
 +}
 +
-+fn is_modifier_keysym(keysym: Keysym) -> bool {
++pub(crate) fn is_modifier_keysym(keysym: Keysym) -> bool {
 +    matches!(
 +        keysym,
 +        Keysym::Shift_L
@@ -2837,7 +3507,12 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
 +
  impl HotkeyOverlay {
 -    pub fn new(config: Rc<RefCell<Config>>, mod_key: ModKey) -> Self {
-+    pub fn new(config: Rc<RefCell<Config>>, mod_key: ModKey, clock: Clock) -> Self {
++    pub fn new(
++        config: Rc<RefCell<Config>>,
++        mod_key: ModKey,
++        clock: Clock,
++        blur_mask: Rc<RefCell<BlurMask>>,
++    ) -> Self {
          Self {
              is_open: false,
 +            helper_open: false,
@@ -2855,10 +3530,10 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
              mod_key,
 +            clock,
              buffers: RefCell::new(HashMap::new()),
-+            backdrops: RefCell::new(HashMap::new()),
-         }
-     }
- 
++            blur_mask,
++        }
++    }
++
 +    fn helper_fade_duration(&self) -> Duration {
 +        Duration::from_secs_f64((HELPER_FADE_MS.max(0.0) / 1000.0).min(60.0))
 +    }
@@ -2894,9 +3569,14 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
 +        self.helper_fade_from = from;
 +        self.helper_fade_to = to;
 +        self.helper_fade_started = now;
++        self.blur_mask.borrow_mut().fade_to(to as f32, now);
 +    }
 +
 +    fn clear_helper_visual(&mut self) {
++        let now = self.clock.now_unadjusted();
++        let had_visual =
++            self.helper_open || self.helper_fade_to > 0.0 || self.helper_fade_from > 0.0;
++        self.helper_open = false;
 +        self.helper_fade_from = 0.0;
 +        self.helper_fade_to = 0.0;
 +        self.helper_fade_started = Duration::ZERO;
@@ -2905,9 +3585,11 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
 +        self.helper_words.clear();
 +        self.helper_completed = None;
 +        self.buffers.borrow_mut().clear();
-+        self.backdrops.borrow_mut().clear();
-+    }
-+
++        if had_visual {
++            self.blur_mask.borrow_mut().fade_to(0.0, now);
+         }
+     }
+ 
      pub fn show(&mut self) -> bool {
          if !self.is_open {
              self.is_open = true;
@@ -2915,7 +3597,7 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
              true
          } else {
              false
-@@ -60,6 +208,7 @@
+@@ -60,6 +212,7 @@
      pub fn hide(&mut self) -> bool {
          if self.is_open {
              self.is_open = false;
@@ -2923,7 +3605,7 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
              true
          } else {
              false
-@@ -72,38 +221,322 @@
+@@ -72,38 +225,321 @@
  
      pub fn on_hotkey_config_updated(&mut self, mod_key: ModKey) {
          self.mod_key = mod_key;
@@ -2989,7 +3671,6 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
 +                self.helper_words.clear();
 +                self.helper_completed = None;
 +                self.buffers.borrow_mut().clear();
-+                self.backdrops.borrow_mut().clear();
 +                changed = true;
 +            } else if !pressed && self.super_held {
 +                self.super_held = false;
@@ -3252,7 +3933,7 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
          });
          let buffer = rendered.buffer.as_ref()?;
  
-@@ -113,16 +546,58 @@
+@@ -113,16 +549,22 @@
          location.x = f64::max(0., location.x);
          location.y = f64::max(0., location.y);
  
@@ -3271,49 +3952,13 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
              Kind::Unspecified,
          );
 +        let text = PrimaryGpuTextureRenderElement(elem);
-+
-+        let backdrop = if self.is_open {
-+            None
-+        } else {
-+            let mut backdrops = self.backdrops.borrow_mut();
-+            backdrops.retain(|output, _| output.is_alive());
-+            let state = backdrops
-+                .entry(output.downgrade())
-+                .or_insert_with(|| HelperBackdrop {
-+                    effect: FramebufferEffect::new(),
-+                    last_alpha: -1.0,
-+                });
-+            let alpha = helper_alpha.clamp(0., 1.) as f32;
-+            if (state.last_alpha - alpha).abs() > 0.0001 {
-+                state.last_alpha = alpha;
-+                state.effect.damage();
-+            }
-+            let geometry: Rectangle<f64, Logical> =
-+                Rectangle::from_size(Size::from((logical_w, logical_h)));
-+            let params = RenderParams {
-+                geometry,
-+                subregion: None,
-+                clip: None,
-+                scale,
-+            };
-+            let blur_options = BlurOptions {
-+                passes: 2,
-+                offset: 2.0,
-+            };
-+            Some(
-+                state
-+                    .effect
-+                    .render(None, params, Some(blur_options), 0.0, 1.0)
-+                    .with_alpha(alpha),
-+            )
-+        };
  
 -        Some(PrimaryGpuTextureRenderElement(elem))
-+        Some(RenderedHotkeyOverlay { text, backdrop })
++        Some(RenderedHotkeyOverlay { text })
      }
  
      pub fn a11y_text(&self) -> String {
-@@ -303,193 +778,979 @@
+@@ -303,193 +745,971 @@
      actions
  }
  
@@ -3814,9 +4459,7 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
 +    }
 +    out
 +}
- 
--    layout.set_attributes(Some(&attrs));
--    let key_sizes = strings
++
 +fn modifier_label(extra: Modifiers) -> String {
 +    let mut parts = Vec::new();
 +    if extra.contains(Modifiers::CTRL) {
@@ -3850,7 +4493,9 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
 +    }
 +    rank
 +}
-+
+ 
+-    layout.set_attributes(Some(&attrs));
+-    let key_sizes = strings
 +fn modifier_summary(extra: Modifiers) -> &'static str {
 +    if extra == Modifiers::SHIFT {
 +        "Move windows & workspaces"
@@ -4234,18 +4879,10 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
 +    let offset_x = ((out_w - content_w) / 2).max(0);
 +    let offset_y = ((out_h - content_h) / 2).max(0);
 +
-+    // Full-output dim scrim behind the text so the helper stays readable over
-+    // windows and wallpaper.
-+    let bg = config.layout.background_color;
-+    let bg_luma = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b;
-+    let light_bg = bg_luma > 0.5;
-+    let helper_scrim = Color {
-+        r: if light_bg { 1.0 } else { 0.0 },
-+        g: if light_bg { 1.0 } else { 0.0 },
-+        b: if light_bg { 1.0 } else { 0.0 },
-+        a: 0.75,
-+    };
-+    let (surface, cr) = prepare_output_surface(&style, out_w, out_h, helper_scrim)?;
++    // The blur/scrim live in Niri's central blur-mask overlay; this surface
++    // only holds the helper's own text and panel pixels.
++    let transparent = Color::new_unpremul(0., 0., 0., 0.);
++    let (surface, cr) = prepare_output_surface(&style, out_w, out_h, transparent)?;
 +
 +    // Chord words: large bold words, newest key grows from small to large.
 +    let mut x = offset_x;
@@ -4433,7 +5070,7 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
      }
  }
  
-@@ -545,7 +1806,12 @@
+@@ -545,7 +1765,12 @@
          name.push_str("Mod3 + ");
      }
  
@@ -4447,7 +5084,7 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
          Trigger::Keysym(keysym) => prettify_keysym_name(screen_reader, &keysym_get_name(keysym)),
          Trigger::MouseLeft => String::from("Mouse Left"),
          Trigger::MouseRight => String::from("Mouse Right"),
-@@ -561,9 +1827,7 @@
+@@ -561,9 +1786,7 @@
          Trigger::TouchpadScrollLeft => String::from("Touchpad Scroll Left"),
          Trigger::TouchpadScrollRight => String::from("Touchpad Scroll Right"),
      };
@@ -4460,7 +5097,7 @@ diff -ruN a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
  fn prettify_keysym_name(screen_reader: bool, name: &str) -> String {
 diff -ruN a/src/ui/lock_fade.rs b/src/ui/lock_fade.rs
 --- a/src/ui/lock_fade.rs	1969-12-31 16:00:00.000000000 -0800
-+++ b/src/ui/lock_fade.rs	2027-01-01 06:07:45.247401033 -0800
++++ b/src/ui/lock_fade.rs	2027-01-01 12:36:21.368483823 -0800
 @@ -0,0 +1,121 @@
 +use std::path::{Path, PathBuf};
 +use std::time::Duration;
@@ -4585,8 +5222,9 @@ diff -ruN a/src/ui/lock_fade.rs b/src/ui/lock_fade.rs
 +}
 diff -ruN a/src/ui/mod.rs b/src/ui/mod.rs
 --- a/src/ui/mod.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/ui/mod.rs	2027-01-01 06:07:45.247401033 -0800
-@@ -1,6 +1,10 @@
++++ b/src/ui/mod.rs	2027-01-01 13:26:13.917652806 -0800
+@@ -1,6 +1,11 @@
++pub mod blur_mask;
  pub mod config_error_notification;
  pub mod exit_confirm_dialog;
 +pub mod fade;
@@ -4599,7 +5237,7 @@ diff -ruN a/src/ui/mod.rs b/src/ui/mod.rs
 +pub mod theme_fade;
 diff -ruN a/src/ui/overview_close.rs b/src/ui/overview_close.rs
 --- a/src/ui/overview_close.rs	1969-12-31 16:00:00.000000000 -0800
-+++ b/src/ui/overview_close.rs	2027-01-01 06:07:45.247401033 -0800
++++ b/src/ui/overview_close.rs	2027-01-01 12:36:21.368483823 -0800
 @@ -0,0 +1,221 @@
 +use std::cell::RefCell;
 +use std::collections::HashMap;
@@ -4824,7 +5462,7 @@ diff -ruN a/src/ui/overview_close.rs b/src/ui/overview_close.rs
 +}
 diff -ruN a/src/ui/screen_transition.rs b/src/ui/screen_transition.rs
 --- a/src/ui/screen_transition.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/ui/screen_transition.rs	2027-01-01 06:07:45.247401033 -0800
++++ b/src/ui/screen_transition.rs	2027-01-01 12:36:21.368483823 -0800
 @@ -8,9 +8,10 @@
  use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
  use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
@@ -4848,8 +5486,8 @@ diff -ruN a/src/ui/screen_transition.rs b/src/ui/screen_transition.rs
          };
 diff -ruN a/src/ui/theme_fade.rs b/src/ui/theme_fade.rs
 --- a/src/ui/theme_fade.rs	1969-12-31 16:00:00.000000000 -0800
-+++ b/src/ui/theme_fade.rs	2027-01-01 06:07:45.247401033 -0800
-@@ -0,0 +1,100 @@
++++ b/src/ui/theme_fade.rs	2027-01-01 13:56:14.750829209 -0800
+@@ -0,0 +1,107 @@
 +use std::time::Duration;
 +
 +use smithay::backend::renderer::element::Kind;
@@ -4919,6 +5557,13 @@ diff -ruN a/src/ui/theme_fade.rs b/src/ui/theme_fade.rs
 +            return true;
 +        }
 +        self.timing.start_reveal()
++    }
++
++    /// Start the reveal immediately at a caller-chosen clock time (used to
++    /// fade every output in together once all are ready).
++    pub fn start_reveal_at(&mut self, now: std::time::Duration) {
++        self.wait_for_present = false;
++        self.timing.start_reveal_at(now);
 +    }
 +
 +    /// Called when a frame was presented on this output. Starts a deferred

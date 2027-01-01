@@ -374,6 +374,12 @@ function M.load()
   end
   t.is_dark = t.appearance ~= "light"
   validate_colors(t, M.conf_path())
+  -- Generated themes and manual accents must keep accent-button text readable
+  -- even if the stored accent_fg is stale or was chosen for another accent.
+  local Auto = require("signal.autotheme")
+  if Auto.contrast(t.accent_fg, t.accent) < 4.5 then
+    t.accent_fg = Auto.accent_foreground(t.accent, t.appearance)
+  end
   return t
 end
 
@@ -648,7 +654,15 @@ end
 
 local function write_if_changed(path, content)
   if U.read(path) == content then return false end
-  U.mkdir(path:match("^(.*)/[^/]+$"))
+  local dir = path:match("^(.*)/[^/]+$")
+  if dir then U.mkdir(dir) end
+  -- Write atomically via a sibling temp + rename so file-watchers (Manuscript,
+  -- Flectar, terminals) never read a truncated/partial generated config.
+  local tmp = path .. ".tmp." .. tostring(os.time()) .. "." ..
+    tostring(math.random(100000, 999999))
+  local ok = U.write(tmp, content)
+  if ok and os.rename(tmp, path) then return true end
+  if U.exists(tmp) then os.remove(tmp) end
   assert(U.write(path, content))
   return true
 end
@@ -786,7 +800,8 @@ layout {
 }
 
 // Match the shortcut helper glass: 2-pass offset 2.0, no noise or saturation
-// shift. Used by background-effect surfaces (for example the wallpaper selector).
+// shift. Used by Niri's central blur-mask overlay (power menu, wallpaper
+// selector and Super-hold shortcut helper).
 blur {
     passes 2
     offset 2.0
@@ -1539,18 +1554,11 @@ function M.set(key, value)
   M.set_many({ [key] = value })
 end
 
-local function accent_foreground(accent_hex, appearance)
-  local Auto = require("signal.autotheme")
-  local dark_fg, light_fg = "#141210", "#f5f0e8"
-  if appearance == "light" then
-    dark_fg = "#1a1714"
-    light_fg = "#faf7f4"
-  end
-  if Auto.contrast(accent_hex, dark_fg) >= Auto.contrast(accent_hex, light_fg) then
-    return dark_fg
-  end
-  return light_fg
+function M.accent_foreground(accent_hex, appearance)
+  return require("signal.autotheme").accent_foreground(accent_hex, appearance)
 end
+
+local accent_foreground = M.accent_foreground
 
 function M.apply(spec, defer_render)
   spec = spec or ""

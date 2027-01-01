@@ -48,21 +48,13 @@ function M.run(opts)
   UIKit.init_app("signal-de-wallpapers", "Wallpapers")
 
   local t = T.load()
-  -- Backdrop surface (blurred desktop + 75% scrim) in its own layer surface
-  -- below the cards, without keep-above-fade: the compositor's theme fade
-  -- covers it together with windows/Waybar, so the whole backdrop fades on
-  -- one clock. The cards surface stays above the fade.
-  local backdrop_surface = UIKit.create_surface({
-    title = "Wallpapers backdrop",
-    namespace = "signal-de-wallpapers-backdrop",
-    keyboard = false,
-    can_focus = false,
-    events = {},
-  })
-  local backdrop_area = backdrop_surface.area
+  -- The cards surface stays above the theme fade and above Niri's central
+  -- blur-mask overlay (triggered on open/close, uniform with the power menu
+  -- and shortcut helper).
   local surface = UIKit.create_surface({
     title = "Wallpapers",
     namespace = "signal-de-wallpapers",
+    monitor = UIKit.primary_monitor(),
   })
   local win, area, screen = surface.win, surface.area, surface.screen
   local SW, SH = surface.SW, surface.SH
@@ -317,37 +309,6 @@ function M.run(opts)
   local preview_niri_held = false
   local loading_tick_id = nil
   local anim_tick_id = nil
-  -- Scrim: 75% appearance-matched colour over the compositor-blurred desktop
-  -- (see the layer-rule for signal-de-wallpapers-backdrop). Drawn on the
-  -- backdrop surface and kept static: the Niri theme fade covers that surface
-  -- along with the desktop, so the fade is single-clock and smooth. The
-  -- light/dark base follows the actual current theme (not the early preview
-  -- palette).
-  local SCRIM_MAX = 0.75
-  local function theme_is_light(theme)
-    local r, g, b = hex_rgb((theme or {}).bg or "#000000")
-    return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 0.5
-  end
-  local scrim_light = theme_is_light(t)
-
-  local function draw_scrim(cr, W, H)
-    local c = scrim_light and 1.0 or 0.0
-    cr:set_source_rgba(c, c, c, SCRIM_MAX)
-    cr:rectangle(0, 0, W, H)
-    cr:fill()
-  end
-  backdrop_area.on_draw = function(_, cr)
-    local alloc = backdrop_area:get_allocation()
-    local W, H = alloc.width, alloc.height
-    if W <= 0 or H <= 0 then return true end
-    cr:save()
-    cr:set_operator(cairo.Operator.CLEAR)
-    cr:paint()
-    cr:restore()
-    cr:set_operator(cairo.Operator.OVER)
-    draw_scrim(cr, W, H)
-    return true
-  end
 
   local function clear_preview_timers()
     if preview_debounce_id then
@@ -383,7 +344,13 @@ function M.run(opts)
       end
       preview_niri_held = false
     end
-    Gtk.main_quit()
+    Fade.blur_mask_out()
+    -- Keep the cards surface mapped while Niri fades the blur mask (and the
+    -- cards above it) out; then exit.
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, Fade.OVERLAY_FADE_MS + 60, function()
+      Gtk.main_quit()
+      return false
+    end)
   end
 
   local function finish(action)
@@ -412,8 +379,6 @@ function M.run(opts)
       end
       t.bg = nt.bg or t.bg
       wp_bg = t.bg or wp_bg
-      scrim_light = theme_is_light(nt)
-      backdrop_area:queue_draw()
       area:queue_draw()
     end
   end
@@ -1238,10 +1203,20 @@ function M.run(opts)
     return true
   end
 
-  area.on_draw = draw
+  area.on_draw = function(w, cr)
+    local alloc = w:get_allocation()
+    if alloc.width <= 0 or alloc.height <= 0 then return true end
+    cr:save()
+    cr:set_operator(cairo.Operator.CLEAR)
+    cr:paint()
+    cr:restore()
+    cr:set_operator(cairo.Operator.OVER)
+    return draw(w, cr)
+  end
 
   local last_card_click = nil
   local function handle_click(x, y)
+    if closing then return true end
     if picker_open then return true end
     if plus_hit then
       local dx, dy = x - plus_hit.x, y - plus_hit.y
@@ -1290,6 +1265,7 @@ function M.run(opts)
   end
 
   local function handle_key(event)
+    if closing then return true end
     local k = event.keyval
     local n = #wallpapers
     if picker_open then return false end
@@ -1380,15 +1356,7 @@ function M.run(opts)
   end
   win.on_key_press_event = function(_, event) return handle_key(event) end
 
-  UIKit.present(backdrop_surface, {
-    realize = false,
-    focus = false,
-    exclude_top = false,
-    is_closing = function() return closing end,
-    on_idle = function()
-      backdrop_area:queue_draw()
-    end,
-  })
+  Fade.blur_mask_in()
   UIKit.present(surface, {
     realize = false,
     exclude_top = false,
@@ -1404,10 +1372,6 @@ function M.run(opts)
     win:hide()
     win:destroy()
     win = nil
-  end
-  if backdrop_surface.win then
-    backdrop_surface.win:hide()
-    backdrop_surface.win:destroy()
   end
   -- Make sure the layer surface is actually gone before the CLI starts the
   -- restore fade/render in the same process.

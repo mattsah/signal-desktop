@@ -7,33 +7,15 @@ layer-rule {
     place-within-backdrop true
 }
 
-// Wallpaper selector glass backdrop: blur the real desktop (windows included,
-// matching the shortcut helper's framebuffer blur) behind its backdrop surface;
-// that surface paints the 75% appearance-matched scrim and fades with the
-// compositor theme fade.
-layer-rule {
-    match namespace="^signal-de-wallpapers-backdrop$"
-    background-effect {
-        blur true
-        xray false
-    }
-}
-
 // Wallpaper selector cards stay above the theme fade.
 layer-rule {
     match namespace="^signal-de-wallpapers$"
     keep-above-fade true
 }
 
-// Power menu glass backdrop: blur the desktop behind its backdrop surface,
-// which paints the scrim (same as the wallpaper selector).
-layer-rule {
-    match namespace="^signal-de-power-backdrop$"
-    background-effect {
-        blur true
-        xray false
-    }
-}
+// Full-screen blur/mask overlays (power menu, wallpaper selector, Super-hold
+// helper) are drawn centrally by Niri's blur-mask overlay; apps only trigger
+// it, so no per-surface blur rules are needed here.
 
 // Signal Settings is a centered fixed-size floating window.
 window-rule {

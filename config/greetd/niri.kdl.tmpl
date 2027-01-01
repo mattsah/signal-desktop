@@ -2,9 +2,30 @@
 // Minimal Niri session used only to host the ReGreet login screen.
 layout {
     background-color "{{bg}}"
+    gaps 0
+    focus-ring {
+        off
+    }
+    border {
+        off
+    }
+    shadow {
+        off
+    }
 }
 
 prefer-no-csd
+
+window-rule {
+    match app-id=r#"^apps\.regreet$"#
+    open-fullscreen true
+    focus-ring {
+        off
+    }
+    border {
+        off
+    }
+}
 
 {{greeter_outputs_kdl}}
 

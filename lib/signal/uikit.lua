@@ -225,6 +225,26 @@ function M.add_css(screen, css)
   return provider
 end
 
+-- Resolve the primary output's GdkMonitor (matching Niri's configured primary
+-- by monitor model, falling back to the first monitor).
+function M.primary_monitor()
+  local display = Gdk.Display.get_default()
+  if not display then return nil end
+  local ok_n, n = pcall(function() return display:get_n_monitors() end)
+  if not ok_n or type(n) ~= "number" or n <= 0 then return nil end
+  local ok_disp, Display = pcall(require, "signal.display")
+  local primary = (ok_disp and Display) and Display.primary_output() or nil
+  local model = primary and primary.model
+  if model and model ~= "" then
+    for i = 0, n - 1 do
+      local mon = display:get_monitor(i)
+      local ok_m, got = pcall(function() return mon:get_model() end)
+      if ok_m and got == model then return mon end
+    end
+  end
+  return display:get_monitor(0)
+end
+
 -- Create a transparent full-screen layer-shell window with a drawing area.
 -- opts: title, namespace, layer, keyboard, css, screen, attach, can_focus,
 --       events (list of EventMask base names such as "BUTTON_RELEASE").
@@ -273,17 +293,28 @@ function M.create_surface(opts)
 
   local SW = math.max(640, screen:get_width())
   local SH = math.max(480, screen:get_height())
+  local used_monitor_geo = false
+  if opts.monitor then
+    local ok_g, geo = pcall(function() return opts.monitor:get_geometry() end)
+    if ok_g and geo and (geo.width or 0) > 0 and (geo.height or 0) > 0 then
+      SW = math.max(640, geo.width)
+      SH = math.max(480, geo.height)
+      used_monitor_geo = true
+    end
+  end
   -- Size right-anchored dropdowns against Signal's primary output (the Waybar
   -- host) rather than GDK's primary monitor or the virtual screen, so the panel
   -- lands at the upper-right of the monitor the bar is on.
-  local ok_disp, Display = pcall(require, "signal.display")
-  if ok_disp and Display then
-    local primary = Display.primary_output()
-    if primary then
-      local lw, lh = Display.logical_size(primary)
-      if lw and lh then
-        SW = math.max(640, math.floor(lw + 0.5))
-        SH = math.max(480, math.floor(lh + 0.5))
+  if not used_monitor_geo then
+    local ok_disp, Display = pcall(require, "signal.display")
+    if ok_disp and Display then
+      local primary = Display.primary_output()
+      if primary then
+        local lw, lh = Display.logical_size(primary)
+        if lw and lh then
+          SW = math.max(640, math.floor(lw + 0.5))
+          SH = math.max(480, math.floor(lh + 0.5))
+        end
       end
     end
   end

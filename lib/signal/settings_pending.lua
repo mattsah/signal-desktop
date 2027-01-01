@@ -7,6 +7,8 @@
 -- has no GTK/lgi dependencies so it can be tested directly.
 local M = {}
 
+local Changes = require("signal.settings_changes")
+
 local function skip_waybar_for(opts)
   return opts.skip_waybar == true
 end
@@ -30,6 +32,11 @@ function M.merge(pending, opts)
   local skip_mako = skip_mako_for(opts)
   local skip_waybar_fade = skip_waybar_fade_for(opts)
   local fade = opts.fade ~= false
+  local rebuild = opts.rebuild == true
+  -- A specialized renderer (lock-only or clock-only) is valid only while every
+  -- queued change uses the same one; mixing with a full-theme change falls back
+  -- to the full theme renderer.
+  local render_mode = opts.render_mode or "full"
   if not pending then
     return {
       restart_wallpaper = restart,
@@ -37,6 +44,8 @@ function M.merge(pending, opts)
       skip_waybar_fade = skip_waybar_fade,
       skip_mako = skip_mako,
       fade = fade,
+      rebuild = rebuild,
+      render_mode = render_mode,
     }
   end
   pending.restart_wallpaper = pending.restart_wallpaper or restart
@@ -44,6 +53,10 @@ function M.merge(pending, opts)
   pending.skip_waybar_fade = pending.skip_waybar_fade and skip_waybar_fade
   pending.skip_mako = pending.skip_mako and skip_mako
   pending.fade = pending.fade or fade
+  pending.rebuild = pending.rebuild or rebuild
+  if (pending.render_mode or "full") ~= render_mode then
+    pending.render_mode = "full"
+  end
   return pending
 end
 
@@ -52,10 +65,11 @@ function M.has_pending(pending)
 end
 
 -- Classify a setting change against the committed (original) raw values.
--- Returns "original" when the setting's current value matches its original,
--- "changed" when it differs, and "untracked" when the setting isn't backed by
--- a theme.conf raw key (or has no original value to compare against).
--- Untracked settings always count as a pending change.
+-- Returns "original" when the setting's current value matches its original
+-- (including numeric formatting equivalents), "changed" when it differs, and
+-- "untracked" when the setting isn't backed by a theme.conf raw key (or has no
+-- original value to compare against). Untracked settings always count as a
+-- pending change.
 --
 -- All display settings (position, scale, mode, primary, arrangement, …) live in
 -- the single display_outputs JSON key, so they diff together as one value.
@@ -69,7 +83,9 @@ function M.diff_state(setting, current_raw, original_raw)
     raw_key = setting
   end
   if original_raw[raw_key] == nil then return "untracked" end
-  if current_raw[raw_key] == original_raw[raw_key] then return "original" end
+  if Changes.same_value(current_raw[raw_key], original_raw[raw_key]) then
+    return "original"
+  end
   return "changed"
 end
 

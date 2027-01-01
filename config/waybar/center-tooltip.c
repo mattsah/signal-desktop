@@ -87,12 +87,10 @@ void gdk_window_move_to_rect(GdkWindow *window, const GdkRectangle *rect,
     }
     if (!monitor && display) monitor = gdk_display_get_primary_monitor(display);
 
-    int sx = 0, sy = 0, sw = 0, sh = 0;
+    int sw = 0, sh = 0;
     if (monitor) {
       GdkRectangle geom;
       gdk_monitor_get_geometry(monitor, &geom);
-      sx = geom.x;
-      sy = geom.y;
       sw = geom.width;
       sh = geom.height;
     } else {
@@ -101,13 +99,15 @@ void gdk_window_move_to_rect(GdkWindow *window, const GdkRectangle *rect,
       sh = gdk_screen_get_height(screen);
     }
 
-    int px = 0, py = 0;
-    if (parent_window) gdk_window_get_origin(parent_window, &px, &py);
-
+    // The anchor rect is in the transient parent surface's local coordinate
+    // space (Waybar spans the top of its monitor), so use monitor dimensions
+    // directly instead of global monitor origin minus parent origin: on a
+    // Wayland layer surface get_origin(parent) can be (0,0) even when the
+    // monitor is offset, which pushed the tooltip to the screen edge.
     int margin = tooltip_margin();
     GdkRectangle bottom = {
-        sx + sw / 2 - px,
-        sy + sh - margin - py,
+        sw / 2,
+        sh - margin,
         1,
         1,
     };
