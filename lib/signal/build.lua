@@ -226,6 +226,8 @@ end
 M.REGREET_TARGET = S.CACHE .. "/regreet-target"
 M.REGREET_PATCH = S.ROOT .. "/patches/regreet-0.5.0-signal-login.patch"
 M.REGREET_PATCH_MARKER = "signal-regreet-clean-login-v8"
+M.REGREET_GEOMETRY_PATCH = S.ROOT .. "/patches/regreet-0.5.0-signal-geometry.patch"
+M.REGREET_GEOMETRY_MARKER = "signal-regreet-dynamic-geometry-v1"
 
 function M.regreet_current()
   local bin = D.REGREET_BIN
@@ -233,22 +235,37 @@ function M.regreet_current()
   local ok, _, out = U.run(U.shell_quote(bin) .. " --version 2>/dev/null", { log = "/dev/null" })
   if not ok then return false end
   if not (out or ""):find(D.REGREET_VERSION, 1, true) then return false end
-  local patched = U.run("grep -aq " .. U.shell_quote(M.REGREET_PATCH_MARKER) ..
-    " " .. U.shell_quote(bin) .. " 2>/dev/null", { log = "/dev/null" })
-  return patched
+  for _, marker in ipairs({ M.REGREET_PATCH_MARKER, M.REGREET_GEOMETRY_MARKER }) do
+    if not U.run("grep -aq " .. U.shell_quote(marker) ..
+        " " .. U.shell_quote(bin) .. " 2>/dev/null", { log = "/dev/null" }) then
+      return false
+    end
+  end
+  return true
+end
+
+local function apply_patch_file(src, patch, label, log)
+  if not U.exists(patch) then
+    return false, "missing " .. label .. " patch: " .. patch
+  end
+  local applied = U.run("patch -d " .. U.shell_quote(src) .. " -p1 --reverse --dry-run --batch -f < " ..
+                        U.shell_quote(patch), { log = "/dev/null" })
+  if applied then return true end
+  log("applying " .. label .. " patch")
+  local ok, _, out = U.run("patch -d " .. U.shell_quote(src) .. " -p1 --batch --forward < " ..
+                           U.shell_quote(patch), { log = "/dev/null" })
+  if not ok then return false, label .. " patch failed: " .. U.truncate(out, 300) end
+  return true
 end
 
 local function apply_regreet_patch(src, log)
-  if not U.exists(M.REGREET_PATCH) then
-    return false, "missing ReGreet patch: " .. M.REGREET_PATCH
+  for _, p in ipairs({
+    { M.REGREET_PATCH, "ReGreet clean login layout" },
+    { M.REGREET_GEOMETRY_PATCH, "ReGreet dynamic geometry" },
+  }) do
+    local ok, err = apply_patch_file(src, p[1], p[2], log)
+    if not ok then return false, err end
   end
-  local applied = U.run("patch -d " .. U.shell_quote(src) .. " -p1 --reverse --dry-run --batch -f < " ..
-                        U.shell_quote(M.REGREET_PATCH), { log = "/dev/null" })
-  if applied then return true end
-  log("applying ReGreet clean login layout patch")
-  local ok, _, out = U.run("patch -d " .. U.shell_quote(src) .. " -p1 --batch --forward < " ..
-                           U.shell_quote(M.REGREET_PATCH), { log = "/dev/null" })
-  if not ok then return false, "ReGreet patch failed: " .. U.truncate(out, 300) end
   return true
 end
 
@@ -323,6 +340,109 @@ function M.ensure_regreet(log, opts)
   end
   local ok, err = M.build_regreet(log, opts)
   if ok then record_regreet() end
+  return ok, err
+end
+
+M.GTKLOCK_TARGET = S.CACHE .. "/gtklock-target"
+M.GTKLOCK_PATCH = S.ROOT .. "/patches/gtklock-4.0.0-signal-geometry.patch"
+M.GTKLOCK_PATCH_MARKER = "signal-gtklock-dynamic-geometry-v1"
+
+function M.gtklock_current()
+  local bin = D.GTKLOCK_BIN
+  if not U.exists(bin) then return false end
+  return U.run("grep -aq " .. U.shell_quote(M.GTKLOCK_PATCH_MARKER) ..
+    " " .. U.shell_quote(bin) .. " 2>/dev/null", { log = "/dev/null" })
+end
+
+local function apply_gtklock_patch(src, log)
+  if not U.exists(M.GTKLOCK_PATCH) then
+    return false, "missing gtklock patch: " .. M.GTKLOCK_PATCH
+  end
+  local applied = U.run("patch -d " .. U.shell_quote(src) .. " -p1 --reverse --dry-run --batch -f < " ..
+                        U.shell_quote(M.GTKLOCK_PATCH), { log = "/dev/null" })
+  if applied then return true end
+  log("applying gtklock dynamic-geometry patch")
+  local ok, _, out = U.run("patch -d " .. U.shell_quote(src) .. " -p1 --batch --forward < " ..
+                           U.shell_quote(M.GTKLOCK_PATCH), { log = "/dev/null" })
+  if not ok then return false, "gtklock patch failed: " .. U.truncate(out, 300) end
+  return true
+end
+
+-- Build pinned gtklock (C GTK3 ext-session-lock locker) and install it. The
+-- apt package's /etc/pam.d/gtklock is reused (gtklock uses a fixed PAM service).
+function M.build_gtklock(log, opts)
+  opts = opts or {}
+  local e = D.upstream.gtklock
+  local archive = S.DEPS .. "/" .. e.archive
+  local src = S.DEPS .. "/" .. e.srcdir
+
+  if not U.exists(src .. "/meson.build") then
+    log("extracting " .. e.name .. " " .. e.version)
+    local ok, err = extract_tar(archive, S.DEPS, false)
+    if not ok then return false, err end
+    if not U.exists(src .. "/meson.build") then
+      return false, "expected " .. src .. "/meson.build after extraction"
+    end
+  end
+
+  local okp, errp = apply_gtklock_patch(src, log)
+  if not okp then
+    log("resetting cached gtklock source for updated patch")
+    U.rm(src)
+    local okx, errx = extract_tar(archive, S.DEPS, false)
+    if not okx then return false, errx end
+    okp, errp = apply_gtklock_patch(src, log)
+    if not okp then return false, errp end
+  end
+
+  log("meson setup + ninja (gtklock)")
+  local build_log = opts.log_file or (S.LOGS .. "/gtklock-build.log")
+  local build_dir = M.GTKLOCK_TARGET
+  U.rm(build_dir)
+  local ok1, _, out1 = U.run("meson setup " .. U.shell_quote(build_dir) ..
+    " -Dman-pages=disabled --prefix=/usr " .. U.shell_quote(src),
+    { log = build_log })
+  if not ok1 then
+    return false, "gtklock meson setup failed (see " .. build_log .. "): " .. U.truncate(out1, 300)
+  end
+  local ok2, _, out2 = U.run("ninja -C " .. U.shell_quote(build_dir),
+    { log = build_log, append = true })
+  if not ok2 then
+    return false, "gtklock ninja failed (see " .. build_log .. "): " .. U.truncate(out2, 300)
+  end
+
+  log("installing " .. D.GTKLOCK_BIN)
+  local built = build_dir .. "/gtklock"
+  local ok3, _, out3 = U.run(Sudo.prefix() .. "install -m 0755 " .. U.shell_quote(built) ..
+                             " " .. U.shell_quote(D.GTKLOCK_BIN), { log = "/dev/null" })
+  if not ok3 then return false, "gtklock install failed: " .. U.truncate(out3, 300) end
+  return true
+end
+
+local function record_gtklock()
+  record_installed("gtklock", {
+    kind = "source",
+    name = "gtklock",
+    version = D.GTKLOCK_VERSION,
+    files = { D.GTKLOCK_BIN },
+    dirs = { M.GTKLOCK_TARGET },
+  })
+end
+
+function M.ensure_gtklock(log, opts)
+  opts = opts or {}
+  if opts.dry_run then
+    log(M.gtklock_current() and ("  ✓ gtklock " .. D.GTKLOCK_VERSION .. " already installed") or
+        ("  → would build gtklock " .. D.GTKLOCK_VERSION .. " -> " .. D.GTKLOCK_BIN))
+    return true
+  end
+  if M.gtklock_current() and not opts.rebuild then
+    log("gtklock " .. D.GTKLOCK_VERSION .. " already installed")
+    record_gtklock()
+    return true
+  end
+  local ok, err = M.build_gtklock(log, opts)
+  if ok then record_gtklock() end
   return ok, err
 end
 

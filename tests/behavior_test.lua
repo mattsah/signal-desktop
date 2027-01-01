@@ -838,6 +838,71 @@ tests["login and lock palette follows the effective lock wallpaper"] = function(
   if not ok_call then error(err, 0) end
 end
 
+tests["gtklock is source-built with a dynamic-geometry patch"] = function()
+  local D = require("signal.deps")
+  H.ok(D.upstream.gtklock ~= nil, "gtklock has an upstream recipe")
+  H.contains(D.upstream.gtklock.url, "jovanlanik/gtklock", "gtklock upstream URL")
+  local listed = false
+  for _, u in ipairs(D.upstream_list()) do
+    if u == D.upstream.gtklock then listed = true end
+  end
+  H.ok(listed, "gtklock is downloaded with the other upstream sources")
+  local patch = assert(U.read(S.ROOT .. "/patches/gtklock-4.0.0-signal-geometry.patch"))
+  H.contains(patch, "signal-gtklock-dynamic-geometry-v1", "patch embeds the geometry marker")
+  H.contains(patch, "window_apply_geometry", "patch adds the runtime geometry helper")
+  local lock = assert(U.read(S.ROOT .. "/lib/signal/lock.lua"))
+  H.contains(lock, "GTKLOCK_BIN", "lock prefers the source-built gtklock")
+  -- ReGreet (greeter) gets the matching runtime geometry patch too.
+  local rpatch = assert(U.read(S.ROOT .. "/patches/regreet-0.5.0-signal-geometry.patch"))
+  H.contains(rpatch, "signal-regreet-dynamic-geometry-v1", "regreet geometry marker present")
+  H.contains(rpatch, "geo.height() / 2", "regreet disc is 50% of the output height")
+  H.contains(rpatch, "signal-de-greeter-apply", "regreet hooks user/monitor changes into the resolver")
+end
+
+tests["greeter default bundle renders from the fixed complementary palette"] = function()
+  local G = require("signal.greeter_default")
+  local out = temp_home() .. "/greetd-default"
+  H.ok(G.render(out, function() end), "render succeeds")
+  local css = assert(U.read(out .. "/regreet.css"))
+  H.contains(css, "#cf7794", "default bundle uses the complementary accent")
+  H.contains(css, "#121214", "default bundle uses the complementary bg")
+  local toml = assert(U.read(out .. "/regreet.toml"))
+  H.contains(toml, "/usr/share/signal-de/greetd-default/wallpaper.jpg", "default wallpaper path")
+  H.ok(U.exists(out .. "/wallpaper.jpg"), "wallpaper copied into the bundle")
+  H.ok(U.exists(out .. "/regreet.css"), "css rendered")
+end
+
+tests["greeter resolver picks the user staging or the default bundle"] = function()
+  local G = require("signal.greeter")
+  H.eq(G.home_for_from("matt:x:1000:1000:M:/home/matt:/bin/bash\n", "matt"),
+    "/home/matt", "home parsed from passwd")
+  H.eq(G.home_for_from("matt:x:1000:1000:M:/home/matt:/bin/bash\n", "alice"),
+    nil, "missing user has no home")
+  H.eq(G.theme_dir_for("/nonexistent-home"), "/usr/share/signal-de/greetd-default",
+    "no staging collapses to the default bundle")
+  local tmp = temp_home()
+  U.mkdir(tmp .. "/.signal-de-login-bg/greetd")
+  assert(U.write(tmp .. "/.signal-de-login-bg/greetd/regreet.css", "x"))
+  H.eq(G.staging_dir_for(tmp), tmp .. "/.signal-de-login-bg/greetd",
+    "staging found when greeter files exist")
+  H.eq(G.theme_dir_for(tmp), tmp .. "/.signal-de-login-bg/greetd",
+    "staging wins over the default")
+  cleanup(tmp)
+end
+
+tests["greeter resolver renders display blocks for stored prefs"] = function()
+  local D = require("signal.display")
+  local saved = D.outputs
+  D.outputs = function() return { { name = "eDP-1", key = "eDP-1" } } end
+  local G = require("signal.greeter")
+  local blocks = G.render_display_blocks(
+    '{"eDP-1":{"eDP-1":{"primary":"on","scale":"1.25"}}}', "auto")
+  H.contains(blocks, "focus-at-startup", "primary resolved from stored prefs")
+  H.contains(blocks, "scale 1.25", "scale resolved from stored prefs")
+  H.not_contains(blocks, "position", "greeter blocks omit position")
+  D.outputs = saved
+end
+
 tests["login disc is a CSS scrim over the scaled wallpaper"] = function()
   local LoginBg = assert(U.read(S.ROOT .. "/lib/signal/login_bg.lua"))
   local regreet_css = assert(U.read(S.ROOT .. "/config/greetd/regreet.css.tmpl"))

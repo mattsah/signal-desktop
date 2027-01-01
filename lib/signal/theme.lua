@@ -1319,6 +1319,11 @@ function M.render_display_outputs(raw)
   local path = S.CONFIG_HOME .. "/niri/outputs.kdl"
   write_if_changed(path, content)
   write_if_changed(Display.SIGNATURE_FILE, Display.output_signature())
+  -- World-readable per-profile display prefs for the login greeter, resolved
+  -- at login time against the live monitor set (scale/primary/position).
+  U.mkdir(S.GREETD_DIR)
+  os.execute("chmod 775 " .. U.shell_quote(S.GREETD_DIR) .. " 2>/dev/null")
+  write_if_changed(S.GREETD_DIR .. "/display.json", tostring(raw.display_outputs or "{}"))
   return content
 end
 

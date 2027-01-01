@@ -39,14 +39,16 @@ function M.prepare(raw, log, opts)
   return nil
 end
 
--- Prefer the system gtklock package; fall back to the user-local extracted
--- Debian package under ~/.cache/signal-de/gtklock so locking works before a
--- privileged install (the fallback needs its bundled libgtk-session-lock).
+-- Prefer the source-built, geometry-patched locker (gtklock-sde); fall back to
+-- the system gtklock package, then the user-local extracted Debian package under
+-- ~/.cache/signal-de/gtklock (which needs its bundled libgtk-session-lock).
 function M.resolve_bin()
   local envbin = os.getenv("SIGNAL_GTKLOCK_BIN")
   if envbin and envbin ~= "" and U.exists(envbin) then
     return envbin, nil
   end
+  local built = require("signal.deps").GTKLOCK_BIN
+  if U.exists(built) then return built, nil end
   local sysbin = U.which("gtklock")
   if sysbin then return sysbin, nil end
   local root = S.CACHE .. "/gtklock"

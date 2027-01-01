@@ -263,6 +263,8 @@ function M.install(log, opts)
   end
   local ok_state, err_state = update_regreet_state()
   if not ok_state then return false, err_state end
+  local ok_def, err_def = require("signal.greeter_default").install(log, {})
+  if not ok_def then return false, err_def end
   log("login screen: ReGreet (greetd)")
   return true
 end

@@ -1,0 +1,57 @@
+diff -ruN a/src/window.c b/src/window.c
+--- a/src/window.c	2027-01-01 09:04:10.893862129 -0800
++++ b/src/window.c	2027-01-01 09:08:34.404115565 -0800
+@@ -286,6 +286,44 @@
+ 
+ #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+ 
++// Signal: derive the login surface geometry from the monitor at runtime so the
++// disc is 50% of the output height and the clock/date/form scale with it,
++// keeping login and lock pixel-identical at any resolution. Overrides the
++// static geometry baked into the generated style.css / layout.ui.
++static void window_apply_geometry(struct Window *w, GdkMonitor *monitor, GtkBuilder *builder) {
++	GdkRectangle geo;
++	gdk_monitor_get_geometry(monitor, &geo);
++	// gdk_monitor_get_geometry returns application (logical) pixels, so 50% of
++	// the output height is directly geo.height / 2.
++	gint disc = geo.height / 2;
++
++	GtkWidget *disc_widget = GTK_WIDGET(gtk_builder_get_object(builder, "glass-disc"));
++	if (disc_widget != NULL) gtk_widget_set_size_request(disc_widget, disc, disc);
++
++	gchar *css = g_strdup_printf(
++		"/* signal-gtklock-dynamic-geometry-v1 */ "
++		".glass-disc { border-radius: 50%%; } "
++		"window #clock-label { font-size: %dpx; } "
++		"window #date-label { font-size: %dpx; } "
++		".user-name { font-size: %dpx; } "
++		"entry.login-entry { font-size: %dpx; min-height: %dpx; } "
++		".password-entry { font-size: %dpx; } "
++		"button.login-button { font-size: %dpx; min-height: %dpx; } "
++		".lock-error, .lock-warning { font-size: %dpx; }",
++		(gint)(disc * 0.12 + 0.5), (gint)(disc * 0.0336 + 0.5),
++		(gint)(disc * 0.043 + 0.5), (gint)(disc * 0.035 + 0.5),
++		(gint)(disc * 0.047 + 0.5), (gint)(disc * 0.025 + 0.5),
++		(gint)(disc * 0.027 + 0.5), (gint)(disc * 0.037 + 0.5),
++		(gint)(disc * 0.022 + 0.5));
++
++	GtkCssProvider *provider = gtk_css_provider_new();
++	gtk_css_provider_load_from_data(provider, css, -1, NULL);
++	gtk_style_context_add_provider_for_screen(gtk_widget_get_screen(w->window),
++		GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
++	g_object_unref(provider);
++	g_free(css);
++}
++
+ struct Window *create_window(GdkMonitor *monitor) {
+ 	struct Window *w = g_malloc0(sizeof(struct Window) + gtklock->modules->len * sizeof(void *));
+ 	if(!w) report_error_and_exit("Failed allocation");
+@@ -365,6 +403,8 @@
+ 	w->date_label = GTK_WIDGET(gtk_builder_get_object(builder, "date-label"));
+ 	window_update_date(w);
+ 
++	window_apply_geometry(w, monitor, builder);
++
+ 	if(gtklock->hidden) window_idle_hide(w);
+ 	module_on_window_create(gtklock, w);
+ 	gtk_widget_show_all(w->window);

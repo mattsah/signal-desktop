@@ -10,6 +10,8 @@ M.NIRI_BIN = "/usr/local/bin/niri-sde"
 M.ALACRITTY_BIN = "/usr/local/bin/alacritty-sde"
 M.REGREET_VERSION = os.getenv("SIGNAL_REGREET_VERSION") or "0.5.0"
 M.REGREET_BIN = "/usr/local/bin/regreet-sde"
+M.GTKLOCK_VERSION = os.getenv("SIGNAL_GTKLOCK_VERSION") or "4.0.0"
+M.GTKLOCK_BIN = "/usr/local/bin/gtklock-sde"
 M.XWAYLAND_SATELLITE_VERSION = os.getenv("SIGNAL_XWAYLAND_SATELLITE_VERSION") or "v0.8.3"
 
 -- Minimal toolchain and base utilities needed to download, verify and extract
@@ -162,6 +164,17 @@ M.upstream = {
       and "7e26799dffdede183fc62d12aedbda5fea92d7d9802a180755d8a1d1fd93f2f7" or nil,
     kind = "upstream",
   },
+  gtklock = {
+    name = "gtklock",
+    version = M.GTKLOCK_VERSION,
+    url = "https://github.com/jovanlanik/gtklock/archive/refs/tags/v" .. M.GTKLOCK_VERSION .. ".tar.gz",
+    archive = "gtklock-" .. M.GTKLOCK_VERSION .. ".tar.gz",
+    srcdir = "gtklock-" .. M.GTKLOCK_VERSION,
+    purpose = "Signal lock screen (GTK3/ext-session-lock, source-patched geometry)",
+    sha = M.GTKLOCK_VERSION == "4.0.0"
+      and "db20bf27bd5dd01901ea1753c89c170777dd7cf8fca19130cf90f5f4e3fb9633" or nil,
+    kind = "upstream",
+  },
   source_sans = {
     name = "Source Sans Pro",
     version = "2.045R-ro/1.095R-it",
@@ -200,7 +213,8 @@ end
 function M.upstream_list()
   return {
     M.upstream.niri, M.upstream.alacritty, M.upstream.xwayland_satellite,
-    M.upstream.regreet, M.upstream.source_sans, M.upstream.source_code_pro_nerd,
+    M.upstream.regreet, M.upstream.gtklock, M.upstream.source_sans,
+    M.upstream.source_code_pro_nerd,
   }
 end
 

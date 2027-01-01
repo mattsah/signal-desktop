@@ -25,7 +25,7 @@ M.COMMANDS = {
   "signal-de-icon-themes", "signal-de-waybar-window",
   "signal-de-waybar-bluetooth", "signal-de-waybar-battery",
   "signal-de-open-url", "signal-de-test", "signal-de-update",
-  "signal-de-display-watch",
+  "signal-de-display-watch", "signal-de-greeter-apply",
 }
 
 local function session_desktop()

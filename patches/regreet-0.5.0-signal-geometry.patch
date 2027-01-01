@@ -1,0 +1,94 @@
+diff -ruN rb/src/gui/component.rs rc/src/gui/component.rs
+--- rb/src/gui/component.rs	2027-01-01 09:14:02.743729247 -0800
++++ rc/src/gui/component.rs	2027-01-01 09:27:18.090842318 -0800
+@@ -83,6 +83,50 @@
+     }
+ }
+ 
++// Signal: derive the login surface geometry from the monitor at runtime so the
++// disc is 50% of the output height and the clock/date/form scale with it,
++// keeping login and lock pixel-identical at any resolution. Overrides the
++// static geometry baked into the generated regreet.css.
++fn apply_dynamic_geometry(monitor: &gtk::gdk::Monitor) {
++    let geo = monitor.geometry();
++    let disc = geo.height() / 2;
++
++    let css = format!(
++        "/* signal-regreet-dynamic-geometry-v1 */ \
++         .login-center {{ min-width: {disc}px; min-height: {disc}px; border-radius: {}px; }} \
++         .clock-time {{ font-size: {}px; }} \
++         .clock-date {{ font-size: {}px; }} \
++         .user-name {{ font-size: {}px; }} \
++         .login-entry {{ font-size: {}px; }} \
++         .password-entry {{ font-size: {}px; }} \
++         .login-button {{ font-size: {}px; }}",
++        disc / 2,
++        (disc as f64 * 0.12).round() as i32,
++        (disc as f64 * 0.0336).round() as i32,
++        (disc as f64 * 0.043).round() as i32,
++        (disc as f64 * 0.035).round() as i32,
++        (disc as f64 * 0.025).round() as i32,
++        (disc as f64 * 0.027).round() as i32,
++    );
++
++    let provider = gtk::CssProvider::new();
++    let _ = provider.load_from_data(&css);
++    gtk::style_context_add_provider_for_display(
++        &monitor.display(),
++        &provider,
++        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
++    );
++}
++
++// Signal: re-resolve the selected user's login display when the user or output
++// set changes, so the greeter follows their primary and theme. signal-de-greeter-apply
++// runs inside the greetd compositor and reloads the Niri config for that user.
++fn apply_greeter_user(username: &str) {
++    let _ = std::process::Command::new("signal-de-greeter-apply")
++        .arg(username)
++        .spawn();
++}
++
+ /// Populate the user and session combo boxes with entries.
+ fn setup_users_sessions(model: &Greeter, widgets: &GreeterWidgets) {
+     // The user that is shown during initial login
+@@ -346,6 +390,9 @@
+                 widgets.window.fullscreen_on_monitor(monitor);
+                 // For some reason, the GTK settings are reset when changing monitors, so re-apply them.
+                 setup_settings(self, &widgets.window);
++                if let Some(username) = model.get_current_username() {
++                    apply_greeter_user(&username);
++                }
+             }
+         }
+     }
+@@ -388,6 +435,7 @@
+             // The window needs to be manually fullscreened, since the monitor is `None` at widget
+             // init.
+             root.fullscreen_on_monitor(monitor);
++            apply_dynamic_geometry(monitor);
+         } else {
+             // Couldn't choose a monitor, so let the compositor choose it for us.
+             root.fullscreen();
+@@ -459,6 +507,9 @@
+             Self::Input::UserChanged(info) => {
+                 self.sess_info = Some(info);
+                 self.user_change_handler();
++                if let Some(username) = self.get_current_username() {
++                    apply_greeter_user(&username);
++                }
+             }
+             Self::Input::ToggleManualUser => self
+                 .updates
+diff -ruN rb/src/gui/model.rs rc/src/gui/model.rs
+--- rb/src/gui/model.rs	2027-01-01 09:14:02.743729247 -0800
++++ rc/src/gui/model.rs	2027-01-01 09:27:51.419204073 -0800
+@@ -480,7 +480,7 @@
+     }
+ 
+     /// Get the currently selected username.
+-    fn get_current_username(&self) -> Option<String> {
++    pub(super) fn get_current_username(&self) -> Option<String> {
+         let info = self.sess_info.as_ref().expect("No session info set yet");
+         if self.updates.manual_user_mode {
+             debug!(

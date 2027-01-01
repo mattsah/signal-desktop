@@ -199,9 +199,12 @@ local STEP_DEFS = {
         if not okx then io.stderr:write(errx .. "\n"); os.exit(1) end
         local oka, erra = Build.ensure_alacritty(print, { %s })
         if not oka then io.stderr:write(erra .. "\n"); os.exit(1) end
+        local okg, errg = Build.ensure_gtklock(print, { %s })
+        if not okg then io.stderr:write(errg .. "\n"); os.exit(1) end
         print("components ready")
       ]], tostring(DRY), tostring(REBUILD), U.shell_quote(log_file),
-          opts_fields(log_file), opts_fields(log_file), opts_fields(log_file)))
+          opts_fields(log_file), opts_fields(log_file), opts_fields(log_file),
+          opts_fields(log_file)))
     end,
   },
   {
