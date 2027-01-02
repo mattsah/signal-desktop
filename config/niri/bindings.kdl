@@ -123,10 +123,11 @@ binds {
     Mod+Alt+Shift+Up hotkey-overlay-title="Move column to monitor up" { move-column-to-monitor-up; }
     Mod+Alt+Shift+Down hotkey-overlay-title="Move column to monitor down" { move-column-to-monitor-down; }
 
-    // Screenshot keys: Print = full screen, Ctrl+Print = focused window,
-    // Alt+Print = pick area (grim + slurp, copies to clipboard).
-    Print { screenshot-screen; }
-    Ctrl+Print { screenshot-window; }
+    // Screenshot keys: Print = focused screen, Ctrl+Print = focused window,
+    // Alt+Print = pick area. All save, copy to clipboard, and post a
+    // clickable notification that opens the image preview.
+    Print hotkey-overlay-title="Screenshot screen" repeat=false { spawn "signal-de-screenshot" "--screen"; }
+    Ctrl+Print hotkey-overlay-title="Screenshot window" repeat=false { spawn "signal-de-screenshot" "--window"; }
     Alt+Print hotkey-overlay-title="Screenshot area" { spawn "signal-de-screenshot"; }
 
     Mod+Escape hotkey-overlay-title="Close window" repeat=false { close-window; }

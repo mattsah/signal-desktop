@@ -693,9 +693,12 @@ Runtime locations (never in the source tree):
   file/image picker), `signal-de-settings`, `signal-de-icon-themes`, idle
   lock/display/suspend (`signal-de-idle`, `signal-de-screen`,
   `signal-de-suspend`, `signal-de-logout --dry-run`), display config via
-  `display.lua`, login/lock via ReGreet/gtklock. Area screenshots copy to the
-  clipboard and post a clickable notification whose default `Open` action opens
-  the saved image with the configured image-viewer role (falling back to
+  `display.lua`, login/lock via ReGreet/gtklock. All screenshot keys route
+  through `signal-de-screenshot` (`Print` screen via grim, `Ctrl+Print` window
+  via Niri's screenshot-window action with the transient Niri notification
+  replaced, `Alt+Print` area via grim + slurp); each saves, copies to the
+  clipboard, and posts a clickable notification whose default `Open` action
+  opens the saved image with the configured image-viewer role (falling back to
   `xdg-open`/`gio`). Dropdown CLIs prefetch backend
   snapshots (nmcli, bluetoothctl, pactl/playerctl, cached calendar data) before
   loading the lua-lgi/GTK GUI so queries overlap GTK import and the first frame

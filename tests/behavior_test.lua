@@ -4403,11 +4403,29 @@ tests["screenshot notifications open the saved image when clicked"] = function()
   H.contains(cmd, "--open", "click handler calls the screenshot opener")
   H.contains(cmd, "/repo/bin/signal-de-screenshot", "click handler uses the helper path")
   H.contains(cmd, "'/tmp/Signal shot.png'", "paths with spaces are shell-quoted")
+  local screen_cmd = Shot.screen_command("/tmp/Signal shot.png", "DP-1", {
+    grim = "/usr/bin/grim",
+  })
+  H.contains(screen_cmd, "-o 'DP-1'", "screen capture targets the focused output")
+  H.contains(screen_cmd, "-c", "screen capture includes the pointer like Niri")
+  local window_cmd = Shot.window_command("/tmp/Signal shot.png", {
+    niri = "/usr/bin/niri-sde",
+  })
+  H.contains(window_cmd, "screenshot-window", "window capture uses Niri's window screenshot action")
+  H.contains(window_cmd, "--path '/tmp/Signal shot.png'", "window capture writes the exact saved path")
   local src = assert(U.read(S.ROOT .. "/lib/cli/screenshot.lua"))
   H.contains(src, 'Apps.get("images")', "opening uses the configured image viewer role")
   H.contains(src, "Apps.launch_entry(id, { path })", "opens the screenshot in the image viewer")
   H.contains(src, "U.spawn_detached", "notification wait runs detached")
   H.contains(src, "M.notify_command(file", "screenshot uses the clickable notification command")
+  H.contains(src, "dismiss_new_niri_notification", "window captures replace Niri's non-actionable notification")
+  local bindings = assert(U.read(S.ROOT .. "/config/niri/bindings.kdl"))
+  H.contains(bindings, 'spawn "signal-de-screenshot" "--screen"',
+    "Print uses the clickable screen screenshot path")
+  H.contains(bindings, 'spawn "signal-de-screenshot" "--window"',
+    "Ctrl+Print uses the clickable window screenshot path")
+  H.contains(bindings, 'Alt+Print hotkey-overlay-title="Screenshot area" { spawn "signal-de-screenshot"; }',
+    "Alt+Print keeps the clickable area screenshot path")
   local notif = assert(U.read(S.ROOT .. "/lib/cli/init.lua"))
   H.contains(notif, "function M.notify", "generic notify helper remains available")
 
