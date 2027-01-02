@@ -111,12 +111,15 @@ local MENU_XML = [[
 local POLL_MS = 1500
 local RELOAD_POLLS = 40
 local PID_FILE = S.CACHE .. "/ui/background-tray.pid"
+local SEEN_FILE = S.CACHE .. "/ui/background-tray-seen"
 local ICON_THEME_PATH = S.HOME .. "/.local/share/icons"
 local PIXMAP_SIZE = 16
 local PIXMAP_CACHE = {}
 local MENU_REVISION = 1
 
 local ITEMS = {}
+local SEEN_WINDOWS = {}
+local SEEN_SNAPSHOT = nil
 local BUS = nil
 local BUS_ADDRESS = nil
 local IFACE = nil
@@ -127,6 +130,36 @@ local SCANS = 0
 
 local function log(line)
   io.stderr:write("signal-de-background-tray: " .. tostring(line) .. "\n")
+end
+
+local function own_pid()
+  local stat = U.read("/proc/self/stat") or ""
+  return tonumber(stat:match("^(%d+)")) or 0
+end
+
+local function load_seen()
+  local text = U.read(SEEN_FILE) or ""
+  for key in text:gmatch("[^\r\n]+") do
+    if key:match("^%d+:%d+$") then SEEN_WINDOWS[key] = true end
+  end
+  local keys = {}
+  for key in pairs(SEEN_WINDOWS) do keys[#keys + 1] = key end
+  table.sort(keys)
+  SEEN_SNAPSHOT = table.concat(keys, "\n")
+end
+
+local function save_seen()
+  local keys = {}
+  for key in pairs(SEEN_WINDOWS) do keys[#keys + 1] = key end
+  table.sort(keys)
+  local snapshot = table.concat(keys, "\n")
+  if snapshot == SEEN_SNAPSHOT then return end
+  SEEN_SNAPSHOT = snapshot
+  U.mkdir(S.CACHE .. "/ui")
+  local tmp = SEEN_FILE .. ".tmp." .. tostring(own_pid())
+  if U.write(tmp, snapshot .. (snapshot ~= "" and "\n" or "")) then
+    if not os.rename(tmp, SEEN_FILE) then os.remove(tmp) end
+  end
 end
 
 local function current_appearance()
@@ -227,11 +260,6 @@ local function close_app(app)
     return false
   end)
   return true
-end
-
-local function own_pid()
-  local stat = U.read("/proc/self/stat") or ""
-  return tonumber(stat:match("^(%d+)")) or 0
 end
 
 local function existing_daemon()
@@ -590,8 +618,12 @@ local function refresh()
   SCANS = SCANS + 1
   if not DESKTOP then return end
 
-  local ok_list, apps = pcall(function() return BA.list({ entries = DESKTOP }) end)
-  if not ok_list or type(apps) ~= "table" then return end
+  local ok_list, scan = pcall(function()
+    return BA.list({ entries = DESKTOP, with_windowed = true })
+  end)
+  if not ok_list or type(scan) ~= "table" or type(scan.background) ~= "table" then
+    return
+  end
   local appearance = current_appearance()
 
   local own = {}
@@ -610,8 +642,30 @@ local function refresh()
       if checked and res then register_with_watcher(item.conn) end
     end
   end
+  -- Track process instances that have had a real window; freshly launched
+  -- processes stay hidden until their first window appears. Once that process
+  -- has no windows left but is still running, show its tray item.
+  local live_keys = {}
+  for _, app in ipairs(scan.windowed) do
+    for _, pid in ipairs(app.pids or {}) do
+      local key = BA.process_key(pid)
+      if key then live_keys[key] = true end
+    end
+    BA.mark_windowed(SEEN_WINDOWS, app.pids)
+  end
+  for _, app in ipairs(scan.background) do
+    for _, pid in ipairs(app.pids or {}) do
+      local key = BA.process_key(pid)
+      if key then live_keys[key] = true end
+    end
+  end
+  for key in pairs(SEEN_WINDOWS) do
+    if not live_keys[key] then SEEN_WINDOWS[key] = nil end
+  end
+  save_seen()
   local sni_ids, sni_pids = existing_sni_info(own)
-  apps = BA.filter_existing_sni(apps, sni_ids, sni_pids)
+  local apps = BA.filter_existing_sni(scan.background, sni_ids, sni_pids)
+  apps = BA.filter_closed_windows(apps, SEEN_WINDOWS)
 
   local desired = {}
   for _, app in ipairs(apps) do desired[app.id] = app end
@@ -676,6 +730,7 @@ function M.main(args)
   local menu_node = Gio.DBusNodeInfo.new_for_xml(MENU_XML)
   MENU_IFACE = menu_node.interfaces[1]
   U.mkdir(S.CACHE .. "/ui")
+  load_seen()
   U.write(PID_FILE, tostring(own_pid()) .. "\n")
   LOOP = GLib.MainLoop.new(nil, false)
   local function stop_signal()

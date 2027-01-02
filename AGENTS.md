@@ -65,7 +65,7 @@ lib/installer/      installer UI and orchestration
 lib/<app>/          feature UIs (settings, overview, media, wifi, ...)
 bin/                executable commands (signal-de, sde, signal-de-theme, ...)
 patches/            pinned patches for source-built components
-assets/             bundled icon theme archive and previews
+assets/             bundled icon theme archive
 ```
 
 Runtime locations (never in the source tree):
@@ -304,11 +304,14 @@ Runtime locations (never in the source tree):
   tracks user GUI processes with no open Niri window, skips apps that already
   expose StatusNotifierItems, and registers temporary `org.kde.StatusNotifierItem`
   objects on their own session-bus connections so Waybar's native tray shows
-  their fixed dark/light tray pixmaps (refreshed on appearance change); clicking
-  activates/relaunches the desktop entry, and right-click opens a
-  `com.canonical.dbusmenu` menu whose Quit action terminates the app's full
-  process tree (SIGTERM, then SIGKILL if still alive). It uses the session bus
-  and does not host GTK.
+  their fixed dark/light tray pixmaps (refreshed on appearance change). The
+  bridge tracks process instances that have had an open window, so a freshly
+  launched app never flashes a tray icon before its first window appears and
+  only reappears after its last window closes while that process is still
+  running. Clicking activates/relaunches the desktop entry, and right-click
+  opens a `com.canonical.dbusmenu` menu whose Quit action terminates the app's
+  full process tree (SIGTERM, then SIGKILL if still alive). It uses the session
+  bus and does not host GTK.
   The custom battery module is hidden via `--available` when no battery exists
   (desktops); on laptops it shows the percentage like volume, uses the
   lightning-bolt icon while charging, and puts the charge/remaining estimate in
@@ -879,9 +882,8 @@ component-specific notes:
   line widths ≤100, spacing conventions, question order, and selected-app
   dependency propagation.
 - Icon theme changes: bump the icon-theme version, restyle/rebuild the base
-  themes, repackage the bundle, regenerate the preview contact sheets
-  (`bin/signal-de-icon-themes --previews`), and verify stroke-based icons are
-  not thinner than filled icons after sharpening.
+  themes, repackage the bundle, and verify stroke-based icons are not thinner
+  than filled icons after sharpening.
 - Patched source changes: verify patches apply cleanly to the pristine pinned
   target, reverse-dry-run against the patched source, and pass the relevant
   build/tests plus any feature-specific invariants.

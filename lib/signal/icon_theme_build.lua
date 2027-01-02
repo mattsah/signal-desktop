@@ -7,7 +7,7 @@ local U = require("signal.util")
 
 local M = {}
 
-M.VERSION = "41"
+M.VERSION = "42"
 M.NAMES = {
   dark = "Signal-Candy-Dark",
   light = "Signal-Candy-Light",
@@ -22,7 +22,7 @@ M.TRAY_COLORS = {
   dark = "#e8e4e3",
   light = "#161210",
 }
-M.TRAY_STROKE = 3.0
+M.TRAY_STROKE_SCALE = 1.15
 
 function M.version()
   return M.VERSION
@@ -1170,9 +1170,75 @@ function M.normalize_stroke_widths(text, target)
   return text
 end
 
--- Convert a generated Signal SVG to a fixed single-color, heavier-stroke tray
--- icon. Dark mode uses the light glyph and light mode the dark glyph; these are
--- generated once into source assets and never recolored per wallpaper palette.
+local function tag_paint(tag, prop)
+  local value = tag:match(prop .. '%s*=%s*"([^"]*)"') or
+    tag:match(prop .. "%s*=%s*'([^']*)'")
+  if value then return U.trim(value) end
+  local style = tag:match('style%s*=%s*"([^"]*)"') or
+    tag:match("style%s*=%s*'([^']*)'")
+  if not style then return nil end
+  value = style:match("[;%s]" .. prop .. "%s*:%s*([^;]+)") or
+    style:match("^%s*" .. prop .. "%s*:%s*([^;]+)")
+  return value and U.trim(value) or nil
+end
+
+local function is_paint(value)
+  return value and value ~= "" and value ~= "none" and
+    value ~= "transparent" and value ~= "inherit"
+end
+
+-- Adaptive weight tuning adds a same-color stroke to many filled shapes to
+-- compensate for its erosion filter. The tray renderer removes that filter (so
+-- 16px icons do not lose alpha), so drop those added strokes and let filled
+-- glyphs keep their designed shape weight.
+local function strip_filled_strokes(text)
+  local shapes = {
+    path = true, rect = true, circle = true, ellipse = true,
+    line = true, polyline = true, polygon = true,
+  }
+  return (text:gsub("<(%a+)([^>]*)>", function(name, attrs)
+    if not shapes[name:lower()] then return "<" .. name .. attrs .. ">" end
+    if not is_paint(tag_paint(attrs, "fill")) or
+       not is_paint(tag_paint(attrs, "stroke")) then
+      return "<" .. name .. attrs .. ">"
+    end
+    attrs = attrs:gsub('%s+stroke%s*=%s*"[^"]*"', "")
+    attrs = attrs:gsub("%s+stroke%s*=%s*'[^']*'", "")
+    attrs = attrs:gsub('%s+stroke%-width%s*=%s*"[^"]*"', "")
+    attrs = attrs:gsub("%s+stroke%-width%s*=%s*'[^']*'", "")
+    attrs = attrs:gsub('(style%s*=%s*")([^"]*)(")', function(pre, style, post)
+      style = style:gsub("(^|;)%s*stroke%s*:[^;]*", "%1")
+      style = style:gsub("(^|;)%s*stroke%-width%s*:[^;]*", "%1")
+      return pre .. style .. post
+    end)
+    attrs = attrs:gsub("(style%s*=%s*')([^']*)(')", function(pre, style, post)
+      style = style:gsub("(^|;)%s*stroke%s*:[^;]*", "%1")
+      style = style:gsub("(^|;)%s*stroke%-width%s*:[^;]*", "%1")
+      return pre .. style .. post
+    end)
+    return "<" .. name .. attrs .. ">"
+  end))
+end
+
+local function scale_stroke_widths(text, factor)
+  text = text:gsub('(stroke%-width%s*=%s*")([%d%.]+)(%a*)(")',
+    function(pre, n, unit, post)
+      return pre .. format_scaled(n, factor, 0.001, 100000) .. unit .. post
+    end)
+  text = text:gsub("(stroke%-width%s*=%s*')([%d%.]+)(%a*)(')",
+    function(pre, n, unit, post)
+      return pre .. format_scaled(n, factor, 0.001, 100000) .. unit .. post
+    end)
+  text = text:gsub("(stroke%-width%s*:%s*)([%d%.]+)(%a*)",
+    function(pre, n, unit)
+      return pre .. format_scaled(n, factor, 0.001, 100000) .. unit
+    end)
+  return text
+end
+
+-- Convert a generated Signal SVG to a fixed single-color tray icon. Dark mode
+-- uses the light glyph and light mode the dark glyph; these are generated once
+-- into source assets and never recolored per wallpaper palette.
 function M.tray_svg(text, mode)
   if type(text) ~= "string" or text == "" then return text end
   mode = mode == "light" and "light" or "dark"
@@ -1215,7 +1281,8 @@ function M.tray_svg(text, mode)
   text = text:gsub("(stop%-color%s*=%s*')([^']*)(')", function(a, _, b)
     return a .. color .. b
   end)
-  text = M.normalize_stroke_widths(text, M.TRAY_STROKE)
+  text = strip_filled_strokes(text)
+  text = scale_stroke_widths(text, M.TRAY_STROKE_SCALE)
   return text
 end
 
@@ -1711,9 +1778,10 @@ function M.restyle_installed(log, opts)
           log("would restyle " .. M.NAMES[mode] .. " -> " .. M.VERSION)
         else
           local marker_n = tonumber(marker)
-          -- Version 41 adds the fixed tray themes; the base SVG artwork is
-          -- unchanged from version 40. Older versions still need restyling.
-          local tray_only = marker_n == 40
+          -- Versions 41+ add/update the fixed tray themes; the base SVG
+          -- artwork is unchanged from version 40. Older versions still need
+          -- restyling.
+          local tray_only = marker_n == 40 or marker_n == 41
           if not tray_only then
             if not marker_n or marker_n < 27 then
               local p = io.popen("find " .. U.shell_quote(dest) ..
@@ -1932,14 +2000,6 @@ function M.package(log, opts)
   local sha = sha256_of(archive)
   if sha then
     U.write(archive .. ".sha256", sha .. "  " .. M.bundle_name() .. "\n")
-  end
-  if opts.copy_preview then
-    local preview = opts.copy_preview
-    if U.exists(preview) then
-      local dest = archive:match("^(.*)/[^/]+$") .. "/preview-all-icons.png"
-      U.run("cp -f " .. U.shell_quote(preview) .. " " .. U.shell_quote(dest),
-        { log = "/dev/null" })
-    end
   end
   log("packaged Signal icon theme (" .. M.version() .. ") → " .. archive)
   return true

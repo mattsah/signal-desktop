@@ -2848,7 +2848,10 @@ tests["tray icon variants are fixed single-color assets with fallbacks"] = funct
   H.not_contains(dark, "signal-edge", "tray dark drops the thinning filter")
   H.not_contains(dark, "white", "named colors are flattened too")
   H.contains(dark, 'style="fill:#e8e4e3;stroke:none"', "tray dark keeps none")
-  H.contains(dark, 'stroke-width="3"', "tray strokes are heavier at 48px")
+  H.not_contains(dark, 'fill="#e8e4e3" stroke="#e8e4e3"',
+    "filled glyphs drop the adaptive expansion stroke")
+  H.contains(dark, 'fill="none" stroke="#e8e4e3" stroke-width="1.38"',
+    "outline strokes stay slightly heavier than the base weight")
   H.contains(light, "#161210", "light tray variant uses the dark glyph color")
   H.not_contains(light, "#e8e4e3", "light tray variant has no light glyph color")
 
@@ -4501,6 +4504,35 @@ tests["background tray detects windowless apps and skips existing tray icons"] =
     "escalation command force-closes the app")
   H.ok(BA.process_start(tonumber((U.read("/proc/self/stat") or ""):match("^(%d+)"))),
     "process start token detects live PIDs")
+  local scan = BA.scan_apps(entries, processes, windows)
+  local windowed_ids = {}
+  for _, app in ipairs(scan.windowed) do windowed_ids[#windowed_ids + 1] = app.id end
+  table.sort(windowed_ids)
+  H.eq(table.concat(windowed_ids, ","),
+    "librewolf.desktop,org.gnome.TextEditor.desktop",
+    "window scan exposes currently windowed apps separately")
+  local keys = {
+    [301] = "301:1", [302] = "302:1", [303] = "303:1",
+    [304] = "304:1", [305] = "305:1",
+  }
+  local fresh_apps = {
+    { id = "starting.desktop", pids = { 301 } },
+    { id = "closed.desktop", pids = { 302 } },
+    { id = "mixed.desktop", pids = { 304, 305 } },
+  }
+  H.eq(#BA.filter_closed_windows(fresh_apps, {}, keys), 0,
+    "freshly launched windowless apps stay hidden before their first window")
+  local seen = {}
+  BA.mark_windowed(seen, { 301, 302, 305 }, keys)
+  local closed = BA.filter_closed_windows(fresh_apps, seen, keys)
+  local closed_ids = {}
+  for _, app in ipairs(closed) do closed_ids[#closed_ids + 1] = app.id end
+  H.eq(table.concat(closed_ids, ","), "starting.desktop,closed.desktop,mixed.desktop",
+    "apps with a previously seen window appear after closing it")
+  H.eq(#BA.filter_closed_windows({
+    { id = "relaunched.desktop", pids = { 301 } },
+  }, seen, { [301] = "301:99" }), 0,
+    "a relaunched process instance stays hidden until it opens a window")
 
   local daemon = assert(U.read(S.ROOT .. "/lib/cli/background_tray.lua"))
   H.contains(daemon, "org.kde.StatusNotifierItem", "bridge exposes SNI items")
@@ -4523,6 +4555,12 @@ tests["background tray detects windowless apps and skips existing tray icons"] =
   H.contains(daemon, "TrayIcons.resolve", "bridge resolves fixed tray icon variants")
   H.contains(daemon, "IconPixmap", "bridge supplies fixed tray pixmaps")
   H.contains(daemon, '"NewIcon"', "appearance changes refresh the tray icon")
+  H.contains(daemon, "BA.mark_windowed(SEEN_WINDOWS, app.pids)",
+    "bridge tracks process instances that have had a real window")
+  H.contains(daemon, "BA.filter_closed_windows(apps, SEEN_WINDOWS)",
+    "bridge only shows apps after their window closes while still running")
+  H.contains(daemon, "background-tray-seen",
+    "bridge persists windowed process state across restarts")
   local autostart = assert(U.read(S.ROOT .. "/config/niri/autostart.kdl"))
   H.contains(autostart, "signal-de-background-tray",
     "background tray bridge starts with the session")

@@ -5,14 +5,10 @@ local C = require("cli.init")
 
 local M = {}
 
-local S = require("signal")
-local U = require("signal.util")
-
 local function usage()
   print("Usage: signal-de-icon-themes --list")
   print("       signal-de-icon-themes --install signal|all")
   print("       signal-de-icon-themes --package")
-  print("       signal-de-icon-themes --previews")
 end
 
 function M.main(args)
@@ -20,14 +16,12 @@ function M.main(args)
   local install = nil
   local list = false
   local package = false
-  local previews = false
   local i = 1
   while i <= #args do
     local a = args[i]
     if a == "--help" or a == "-h" then usage(); return end
     if a == "--list" then list = true
     elseif a == "--package" then package = true
-    elseif a == "--previews" then previews = true
     elseif a == "--install" then
       install = args[i + 1]
       i = i + 1
@@ -43,18 +37,6 @@ function M.main(args)
       io.stderr:write("signal-de-icon-themes: " .. tostring(err) .. "\n")
       os.exit(1)
     end
-    return
-  end
-  if previews then
-    local cmd = "env SIGNAL_ROOT=" .. U.shell_quote(S.ROOT) ..
-      " lua5.3 " .. U.shell_quote(S.ROOT .. "/lib/signal/icon_previews.lua")
-    local ok, code, out = U.run(cmd, { log = "/dev/null" })
-    if not ok then
-      io.stderr:write("signal-de-icon-themes: preview generation failed: " ..
-        tostring(out or code) .. "\n")
-      os.exit(1)
-    end
-    io.write(out or "")
     return
   end
   if list or not install then

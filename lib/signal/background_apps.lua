@@ -184,7 +184,33 @@ local function app_keys(app)
   return keys
 end
 
-function M.background_apps(entries, processes, windows)
+local function app_record(e, pids)
+  return {
+    id = e.id,
+    name = e.name,
+    icon = e.icon or "",
+    exec = e.exec or "",
+    path = e.path or "",
+    categories = e.categories or {},
+    generic = e.generic or "",
+    comment = e.comment or "",
+    keywords = e.keywords or "",
+    pids = pids,
+  }
+end
+
+local function sort_apps(list)
+  table.sort(list, function(a, b)
+    local an, bn = a.name:lower(), b.name:lower()
+    if an ~= bn then return an < bn end
+    return a.id < b.id
+  end)
+  return list
+end
+
+-- Return both currently windowed apps and windowless apps in one scan so the
+-- tray bridge can track which process instances have actually had a window.
+function M.scan_apps(entries, processes, windows)
   local by_bin = M.desktop_index(entries)
   local marked, open_keys = M.window_tree(processes, windows)
   local matched, order = {}, {}
@@ -200,7 +226,7 @@ function M.background_apps(entries, processes, windows)
       rec.pids[#rec.pids + 1] = p.pid
     end
   end
-  local out = {}
+  local background, windowed = {}, {}
   for _, id in ipairs(order) do
     local rec = matched[id]
     local e = rec.entry
@@ -213,27 +239,21 @@ function M.background_apps(entries, processes, windows)
         if marked[pid] then has_window = true; break end
       end
     end
-    if not has_window then
-      out[#out + 1] = {
-        id = e.id,
-        name = e.name,
-        icon = e.icon or "",
-        exec = e.exec or "",
-        path = e.path or "",
-        categories = e.categories or {},
-        generic = e.generic or "",
-        comment = e.comment or "",
-        keywords = e.keywords or "",
-        pids = rec.pids,
-      }
+    local app = app_record(e, rec.pids)
+    if has_window then
+      windowed[#windowed + 1] = app
+    else
+      background[#background + 1] = app
     end
   end
-  table.sort(out, function(a, b)
-    local an, bn = a.name:lower(), b.name:lower()
-    if an ~= bn then return an < bn end
-    return a.id < b.id
-  end)
-  return out
+  return {
+    background = sort_apps(background),
+    windowed = sort_apps(windowed),
+  }
+end
+
+function M.background_apps(entries, processes, windows)
+  return M.scan_apps(entries, processes, windows).background
 end
 
 -- Existing tray apps (e.g. Telegram) already expose StatusNotifierItems;
@@ -350,6 +370,45 @@ function M.process_start(pid)
   return fields[20]
 end
 
+-- Identity for one process instance, stable across window open/close but
+-- different for a relaunch (even if the PID is reused).
+function M.process_key(pid)
+  local start = M.process_start(pid)
+  if not start then return nil end
+  return tostring(pid) .. ":" .. tostring(start)
+end
+
+function M.mark_windowed(seen, pids, keys)
+  seen = seen or {}
+  local changed = false
+  for _, pid in ipairs(pids or {}) do
+    local key = keys and keys[tonumber(pid)] or M.process_key(pid)
+    if key and not seen[key] then
+      seen[key] = true
+      changed = true
+    end
+  end
+  return changed
+end
+
+-- Only expose windowless apps whose current process instance has previously
+-- had an open window. Freshly launched apps stay hidden until their first
+-- window exists, then appear once that window is closed while still running.
+function M.filter_closed_windows(apps, seen, keys)
+  seen = seen or {}
+  local out = {}
+  for _, app in ipairs(apps or {}) do
+    for _, pid in ipairs(app.pids or {}) do
+      local key = keys and keys[tonumber(pid)] or M.process_key(pid)
+      if key and seen[key] then
+        out[#out + 1] = app
+        break
+      end
+    end
+  end
+  return out
+end
+
 function M.list(opts)
   opts = opts or {}
   local entries = opts.entries
@@ -366,7 +425,9 @@ function M.list(opts)
     Win.invalidate()
     windows = Win.list()
   end
-  return M.background_apps(entries, processes, windows)
+  local scan = M.scan_apps(entries, processes, windows)
+  if opts.with_windowed then return scan end
+  return scan.background
 end
 
 return M
