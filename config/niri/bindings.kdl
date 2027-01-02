@@ -18,6 +18,7 @@ binds {
     Mod+P hotkey-overlay-title="Signal Settings" { spawn "signal-de-menu" "settings"; }
     Mod+E hotkey-overlay-title="Power" { spawn "signal-de-power"; }
     Mod+W hotkey-overlay-title="Wallpapers" repeat=false { spawn "signal-de-wallpapers"; }
+    Mod+Space hotkey-overlay-title="Launcher" repeat=false { spawn "signal-de-overview"; }
     Mod+F hotkey-overlay-title="Window search" repeat=false { spawn "signal-de-overview" "--scope" "windows"; }
     Mod+L hotkey-overlay-title="Lock screen" { spawn-sh "if command -v signal-de-lock >/dev/null 2>&1; then exec signal-de-lock; elif [ -x \"$HOME/.local/bin/signal-de-lock\" ]; then exec \"$HOME/.local/bin/signal-de-lock\"; else exec \"$HOME/.local/bin/signal-de-lock\"; fi"; }
 

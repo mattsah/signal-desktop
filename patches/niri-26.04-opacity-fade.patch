@@ -1503,8 +1503,8 @@ diff -ruN a/src/layout/workspace.rs b/src/layout/workspace.rs
  
  /// Resolved width or height in logical pixels.
 diff -ruN a/src/niri.rs b/src/niri.rs
---- a/src/niri.rs	2026-04-25 04:19:21.000000000 -0700
-+++ b/src/niri.rs	2027-01-01 14:10:26.086967296 -0800
+--- a/src/niri.rs	2027-01-01 17:44:42.725836534 -0800
++++ b/src/niri.rs	2027-01-01 17:44:42.733836636 -0800
 @@ -153,6 +153,7 @@
  use crate::protocols::virtual_pointer::VirtualPointerManagerState;
  use crate::render_helpers::blur::BlurOptions;
@@ -2312,7 +2312,19 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      pub fn render<R: NiriRenderer>(
          &self,
          mut ctx: RenderCtx<R>,
-@@ -4213,6 +4727,16 @@
+@@ -4208,11 +4722,28 @@
+             push
+         };
+ 
++        // Signal: the Super-hold shortcut helper is always the highest
++        // compositor UI, above the pointer, fades, locks, screenshot UI,
++        // windows and every layer-shell surface including Waybar dropdowns.
++        if let Some(overlay) = self.hotkey_overlay.render(ctx.renderer, output) {
++            push(overlay.text.into());
++        }
++
+         // The pointer goes on the top.
+         if include_pointer && self.pointer_visibility.is_visible() {
              self.render_pointer(ctx.renderer, output, &mut |elem| push(elem.into()));
          }
  
@@ -2329,7 +2341,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          // Next, the screen transition texture.
          {
              if let Some(transition) = &state.screen_transition {
-@@ -4231,16 +4755,20 @@
+@@ -4231,16 +4762,20 @@
  
          // If the session is locked, draw the lock surface.
          if self.is_locked() {
@@ -2360,20 +2372,19 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              }
  
              // Draw the solid color background.
-@@ -4277,9 +4805,9 @@
+@@ -4277,11 +4812,6 @@
              return;
          }
  
 -        // Draw the hotkey overlay on top.
 -        if let Some(element) = self.hotkey_overlay.render(ctx.renderer, output) {
 -            push(element.into());
-+        // Draw the hotkey overlay on top (text first = topmost).
-+        if let Some(overlay) = self.hotkey_overlay.render(ctx.renderer, output) {
-+            push(overlay.text.into());
-         }
- 
+-        }
+-
          // Then, the Alt-Tab switcher.
-@@ -4297,6 +4825,15 @@
+         self.window_mru_ui
+             .render_output(self, output, ctx.r(), &mut |elem| push(elem.into()));
+@@ -4297,6 +4827,15 @@
          // Get layer-shell elements.
          let layer_map = layer_map_for_output(output);
  
@@ -2389,7 +2400,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          // We use macros instead of closures to avoid borrowing issues (renderer and push() go
          // into different functions).
          macro_rules! push_popups_from_layer {
-@@ -4308,6 +4845,7 @@
+@@ -4308,6 +4847,7 @@
                      $layer,
                      $xray_pos,
                      $backdrop,
@@ -2397,7 +2408,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
                      $push,
                  );
              }};
-@@ -4334,6 +4872,7 @@
+@@ -4334,6 +4874,7 @@
                      $layer,
                      $xray_pos,
                      $backdrop,
@@ -2405,7 +2416,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
                      $push,
                  );
              }};
-@@ -4352,13 +4891,60 @@
+@@ -4352,13 +4893,60 @@
              }};
          }
  
@@ -2466,7 +2477,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              self.layout
                  .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
  
-@@ -4382,6 +4968,11 @@
+@@ -4382,6 +4970,11 @@
              push_popups_from_layer!(Layer::Top);
              push_normal_from_layer!(Layer::Top);
  
@@ -2478,7 +2489,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              self.layout
                  .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
  
-@@ -4427,6 +5018,7 @@
+@@ -4427,6 +5020,7 @@
  
          mon.render_workspace_shadows(ctx.renderer, &mut |elem| push(elem.into()));
  
@@ -2486,7 +2497,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          // Then the backdrop.
          push_popups_from_layer!(Layer::Background, true);
          push_normal_from_layer!(Layer::Background, true);
-@@ -4467,6 +5059,7 @@
+@@ -4467,6 +5061,7 @@
                  Layer::Background,
                  XrayPos::default(),
                  false,
@@ -2494,7 +2505,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
                  &mut |elem| elements.push(elem.into()),
              );
              // Avoid unused capacity remaining forever.
-@@ -4484,6 +5077,7 @@
+@@ -4484,6 +5079,7 @@
                  Layer::Background,
                  XrayPos::default(),
                  true,
@@ -2502,7 +2513,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
                  &mut |elem| elements.push(elem.into()),
              );
              // Avoid unused capacity remaining forever.
-@@ -4510,7 +5104,7 @@
+@@ -4510,7 +5106,7 @@
          let layer_map = layer_map_for_output(output);
          for for_backdrop in [false, true] {
              for (mapped, _geo) in
@@ -2511,7 +2522,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              {
                  if mapped.rules().block_out_from.is_some() {
                      return true;
-@@ -4525,6 +5119,7 @@
+@@ -4525,6 +5121,7 @@
          layer_map: &'a LayerMap,
          layer: Layer,
          for_backdrop: bool,
@@ -2519,7 +2530,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      ) -> impl Iterator<Item = (&'a MappedLayer, Rectangle<i32, Logical>)> {
          // LayerMap returns layers in reverse stacking order.
          layer_map.layers_on(layer).rev().filter_map(move |surface| {
-@@ -4534,6 +5129,13 @@
+@@ -4534,6 +5131,13 @@
                  return None;
              }
  
@@ -2533,7 +2544,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
              let geo = layer_map.layer_geometry(surface)?;
              Some((mapped, geo))
          })
-@@ -4548,12 +5150,15 @@
+@@ -4548,12 +5152,15 @@
          layer: Layer,
          xray_pos: XrayPos,
          for_backdrop: bool,
@@ -2551,7 +2562,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          }
      }
  
-@@ -4566,12 +5171,15 @@
+@@ -4566,12 +5173,15 @@
          layer: Layer,
          xray_pos: XrayPos,
          for_backdrop: bool,
@@ -2569,7 +2580,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          }
      }
  
-@@ -4601,7 +5209,17 @@
+@@ -4601,7 +5211,17 @@
              state.unfinished_animations_remain |= self.exit_confirm_dialog.are_animations_ongoing();
              state.unfinished_animations_remain |= self.screenshot_ui.are_animations_ongoing();
              state.unfinished_animations_remain |= self.window_mru_ui.are_animations_ongoing();
@@ -2587,7 +2598,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
  
              // Also keep redrawing if the current cursor is animated.
              state.unfinished_animations_remain |= self
-@@ -5954,6 +6572,14 @@
+@@ -5954,6 +6574,14 @@
          for output_state in self.output_state.values_mut() {
              output_state.lock_surface = None;
          }
@@ -2602,7 +2613,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          self.queue_redraw_all();
      }
  
-@@ -6173,6 +6799,11 @@
+@@ -6173,6 +6801,11 @@
      }
  
      pub fn handle_focus_follows_mouse(&mut self, new_focus: &PointContents) {
@@ -2614,7 +2625,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          let Some(ffm) = self.config.borrow().input.focus_follows_mouse else {
              return;
          };
-@@ -6182,6 +6813,23 @@
+@@ -6182,6 +6815,23 @@
              return;
          }
  
@@ -2638,7 +2649,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
          if self.window_mru_ui.is_open() {
              return;
          }
-@@ -6311,6 +6959,339 @@
+@@ -6311,6 +6961,339 @@
          // bit, and even if the delay was zero, we're drawing the same contents anyway.
      }
  
@@ -2978,7 +2989,7 @@ diff -ruN a/src/niri.rs b/src/niri.rs
      pub fn recompute_window_rules(&mut self) {
          let _span = tracy_client::span!("Niri::recompute_window_rules");
  
-@@ -6523,6 +7504,7 @@
+@@ -6523,6 +7506,7 @@
          ScreenshotUi = ScreenshotUiRenderElement,
          WindowMruUi = WindowMruUiRenderElement<R>,
          ExitConfirmDialog = ExitConfirmDialogRenderElement,

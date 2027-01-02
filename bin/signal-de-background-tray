@@ -1,0 +1,18 @@
+#!/usr/bin/env lua5.3
+-- Signal Desktop — background running-app StatusNotifierItem bridge.
+local root = os.getenv("SIGNAL_ROOT")
+if not root then
+  local p = io.popen("readlink -f " .. "'" .. tostring(arg[0]):gsub("'", "'\\''") .. "'")
+  local abs = p and p:read("*l")
+  if p then p:close() end
+  root = (abs or ""):match("^(.*)/bin/[^/]+$") or "."
+end
+package.path = root .. "/lib/?.lua;" .. root .. "/lib/?/init.lua;" .. package.path
+require("signal.gtk_launcher").run({
+  root = root,
+  cmd = "signal-de-background-tray",
+  cli = "background_tray",
+  label = "Background tray",
+  log = "background-tray.log",
+  args = arg,
+})

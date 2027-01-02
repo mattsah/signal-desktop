@@ -6,7 +6,7 @@ local U = require("signal.util")
 
 local M = {}
 
-M.CACHE = S.CACHE .. "/file-index.v1"
+M.CACHE = S.CACHE .. "/file-index.v2"
 M.PARTIAL = M.CACHE .. ".part"
 M.STAMP = M.CACHE .. ".stamp"
 M.PID = S.CACHE .. "/file-index.pid"
@@ -33,7 +33,7 @@ local function pid_alive(pid)
 end
 
 function M.is_noisy_path(path, require_home)
-  if not path or path == "" then return true end
+  if not path or path == "" or path == S.HOME then return true end
   local home_prefix = S.HOME .. "/"
   if require_home and path:sub(1, #home_prefix) ~= home_prefix then return true end
   local rel = path
@@ -64,7 +64,8 @@ local function fd_command()
   local fd = M.fd_binary()
   if not fd then return nil end
   return table.concat({
-    U.shell_quote(fd), "--type", "f", "--color", "never", "--print0",
+    U.shell_quote(fd), "--type", "f", "--type", "d",
+    "--color", "never", "--print0",
     "--no-ignore", "--exclude", ".git", "--exclude", "node_modules",
     "--exclude", "__pycache__", "--exclude", "target",
     ".", U.shell_quote(S.HOME), "2>/dev/null",
@@ -72,10 +73,10 @@ local function fd_command()
 end
 
 local function find_command()
-  return "find " .. U.shell_quote(S.HOME) ..
+  return "find " .. U.shell_quote(S.HOME) .. " -mindepth 1" ..
     " \\( -name " .. U.shell_quote(".*") ..
     " -o -name node_modules -o -name __pycache__ -o -name target \\) -prune" ..
-    " -o -type f -print0 2>/dev/null"
+    " -o \\( -type f -o -type d \\) -print0 2>/dev/null"
 end
 
 local function stream_paths(cmd, on_path)
@@ -92,7 +93,7 @@ local function stream_paths(cmd, on_path)
     while true do
       local z = data:find("\0", pos, true)
       if not z then break end
-      local path = data:sub(pos, z - 1)
+      local path = data:sub(pos, z - 1):gsub("/+$", "")
       pos = z + 1
       if path ~= "" and not path:find("[\r\n]") and not seen[path] and
          not M.is_noisy_path(path, true) then
@@ -181,9 +182,13 @@ function M.refresh()
     release_lock()
     return false, rename_err or "could not update file index"
   end
+  for _, suffix in ipairs({ "", ".part", ".stamp" }) do
+    local old = S.CACHE .. "/file-index.v1" .. suffix
+    if U.exists(old) then os.remove(old) end
+  end
 
   local stamp_tmp = M.STAMP .. ".tmp." .. tostring(own_pid())
-  local stamp = "v1\n" .. tostring(os.time()) .. "\n" .. tostring(accepted) .. "\n"
+  local stamp = "v2\n" .. tostring(os.time()) .. "\n" .. tostring(accepted) .. "\n"
   if U.write(stamp_tmp, stamp) then
     os.rename(stamp_tmp, M.STAMP)
   else
@@ -196,8 +201,8 @@ end
 function M.stamp_info()
   local text = U.read(M.STAMP)
   if not text then return nil, math.huge end
-  local epoch = tonumber(text:match("^v1\n(%d+)"))
-  local count = tonumber(text:match("^v1\n%d+\n(%d+)"))
+  local epoch = tonumber(text:match("^v2\n(%d+)"))
+  local count = tonumber(text:match("^v2\n%d+\n(%d+)"))
   if not epoch then return nil, math.huge end
   return count or 0, math.max(0, os.time() - epoch)
 end

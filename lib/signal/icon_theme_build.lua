@@ -7,11 +7,22 @@ local U = require("signal.util")
 
 local M = {}
 
-M.VERSION = "40"
+M.VERSION = "41"
 M.NAMES = {
   dark = "Signal-Candy-Dark",
   light = "Signal-Candy-Light",
 }
+-- Fixed monochrome tray themes: light glyphs on dark mode, dark glyphs on
+-- light mode. They are generated once per bundle, never per wallpaper palette.
+M.TRAY_NAMES = {
+  dark = "Signal-Tray-Dark",
+  light = "Signal-Tray-Light",
+}
+M.TRAY_COLORS = {
+  dark = "#e8e4e3",
+  light = "#161210",
+}
+M.TRAY_STROKE = 3.0
 
 function M.version()
   return M.VERSION
@@ -1159,6 +1170,122 @@ function M.normalize_stroke_widths(text, target)
   return text
 end
 
+-- Convert a generated Signal SVG to a fixed single-color, heavier-stroke tray
+-- icon. Dark mode uses the light glyph and light mode the dark glyph; these are
+-- generated once into source assets and never recolored per wallpaper palette.
+function M.tray_svg(text, mode)
+  if type(text) ~= "string" or text == "" then return text end
+  mode = mode == "light" and "light" or "dark"
+  local color = M.TRAY_COLORS[mode]
+  text = M.remove_edge_filter(text)
+  text = text:gsub('%s+filter%s*=%s*"url%(#signal%-edge%)"', "")
+  text = text:gsub("#(%x%x%x%x%x%x)", function() return color end)
+  text = text:gsub("#(%x%x%x)(%f[^%x])", function(_, suffix)
+    return color .. suffix
+  end)
+  text = text:gsub("rgb%(%s*%d+%s*,%s*%d+%s*,%s*%d+%s*%)", color)
+  local function paint_value(v)
+    v = tostring(v or ""):match("^%s*(.-)%s*$")
+    if v == "" or v == "none" or v == "transparent" or v == "inherit" then
+      return v
+    end
+    return color
+  end
+  text = text:gsub('(fill%s*=%s*")([^"]*)(")', function(a, v, b)
+    return a .. paint_value(v) .. b
+  end)
+  text = text:gsub("(fill%s*=%s*')([^']*)(')", function(a, v, b)
+    return a .. paint_value(v) .. b
+  end)
+  text = text:gsub('(stroke%s*=%s*")([^"]*)(")', function(a, v, b)
+    return a .. paint_value(v) .. b
+  end)
+  text = text:gsub("(stroke%s*=%s*')([^']*)(')", function(a, v, b)
+    return a .. paint_value(v) .. b
+  end)
+  text = text:gsub("(fill%s*:%s*)([^;\"']+)", function(a, v)
+    return a .. paint_value(v)
+  end)
+  text = text:gsub("(stroke%s*:%s*)([^;\"']+)", function(a, v)
+    return a .. paint_value(v)
+  end)
+  text = text:gsub('(stop%-color%s*=%s*")([^"]*)(")', function(a, _, b)
+    return a .. color .. b
+  end)
+  text = text:gsub("(stop%-color%s*=%s*')([^']*)(')", function(a, _, b)
+    return a .. color .. b
+  end)
+  text = M.normalize_stroke_widths(text, M.TRAY_STROKE)
+  return text
+end
+
+-- Build Signal-Tray-Dark/Light from the installed base themes. Run once when
+-- building/packaging the bundled icon theme; never during wallpaper switching.
+function M.build_tray_variants(log, opts)
+  opts = opts or {}
+  log = log or function() end
+  local dry_run = opts.dry_run == true
+  local root = S.HOME .. "/.local/share/icons"
+  local version = M.version()
+  for _, mode in ipairs({ "dark", "light" }) do
+    local src = root .. "/" .. M.NAMES[mode]
+    local dest = root .. "/" .. M.TRAY_NAMES[mode]
+    if dry_run then
+      log("would build " .. M.TRAY_NAMES[mode] .. " from " .. M.NAMES[mode])
+    else
+      if not U.exists(src .. "/index.theme") then
+        return false, "missing base icon theme for " .. M.TRAY_NAMES[mode]
+      end
+      local marker = U.trim(U.read(dest .. "/.signal-version") or "")
+      if marker ~= version or not U.exists(dest .. "/index.theme") then
+        U.rm(dest)
+        local ok, _, out = U.run("cp -a " .. U.shell_quote(src) .. " " ..
+          U.shell_quote(dest), { log = "/dev/null" })
+        if not ok then
+          return false, "could not copy " .. M.NAMES[mode] .. " for tray theme: " ..
+            U.truncate(out or "", 200)
+        end
+        local p = io.popen("find " .. U.shell_quote(dest) ..
+          " -type f -name '*.svg' -print0 2>/dev/null")
+        local count = 0
+        if p then
+          local data = p:read("*a") or ""
+          p:close()
+          local pos = 1
+          while pos <= #data do
+            local z = data:find("\0", pos, true)
+            local path
+            if z then path = data:sub(pos, z - 1); pos = z + 1
+            else path = data:sub(pos); pos = #data + 1 end
+            if path ~= "" then
+              local text = U.read(path)
+              if text then
+                U.write(path, M.tray_svg(text, mode))
+                count = count + 1
+              end
+            end
+          end
+        end
+        U.rm(dest .. "/.github")
+        local index = U.read(dest .. "/index.theme") or ""
+        index = index:gsub("Name=[^\n]*", "Name=" .. M.TRAY_NAMES[mode], 1)
+        index = index:gsub("Comment=[^\n]*",
+          "Fixed single-color tray icons for Signal (" .. mode .. " appearance)", 1)
+        index = index:gsub("FollowsColorScheme=true", "FollowsColorScheme=false", 1)
+        U.write(dest .. "/index.theme", index)
+        os.remove(dest .. "/icon-theme.cache")
+        U.write(dest .. "/.signal-version", version .. "\n")
+        U.run("gtk-update-icon-cache -q " .. U.shell_quote(dest) ..
+          " >/dev/null 2>&1 || true", { log = "/dev/null" })
+        log(string.format("built %s (%d SVGs)", M.TRAY_NAMES[mode], count))
+      else
+        log(M.TRAY_NAMES[mode] .. ": already built (" .. version .. ")")
+      end
+    end
+  end
+  return true
+end
+
 function M.sharpen_svg(text)
   if type(text) ~= "string" then return text end
   text = M.normalize_stroke_widths(text, 2.1)
@@ -1584,69 +1711,81 @@ function M.restyle_installed(log, opts)
           log("would restyle " .. M.NAMES[mode] .. " -> " .. M.VERSION)
         else
           local marker_n = tonumber(marker)
-          if not marker_n or marker_n < 27 then
-            local p = io.popen("find " .. U.shell_quote(dest) ..
-              " -type f -name '*.svg' -print0 2>/dev/null")
-            if p then
-              local data = p:read("*a") or ""
-              p:close()
-              local pos = 1
-              while pos <= #data do
-                local z = data:find("\0", pos, true)
-                local path
-                if z then path = data:sub(pos, z - 1); pos = z + 1
-                else path = data:sub(pos); pos = #data + 1 end
-                if path ~= "" then
-                  local text = U.read(path)
-                  if text then
-                    local stroke = has_visible_stroke(text)
-                    local next_text
-                    if marker == "21" then
-                      next_text = stroke and M.normalize_stroke_widths(text, 2.1)
-                        or M.add_edge_filter(text)
-                    elseif marker == "22" then
-                      if stroke then
-                        next_text = M.normalize_stroke_widths(
-                          M.remove_edge_filter(text), 2.1)
-                      else
-                        next_text = text:gsub(
-                          '(<filter id="signal%-edge".-radius=")[%d%.]+(")',
-                          "%10.24%2")
-                      end
-                    elseif marker == "23" or marker == "24" or
-                           marker == "25" or marker == "26" then
-                      if stroke then
-                        next_text = M.normalize_stroke_widths(text, 2.1)
-                      else
-                        next_text = text:gsub(
-                          '(<filter id="signal%-edge".-radius=")[%d%.]+(")',
-                          "%10.24%2")
-                        if not next_text:find('id="signal-edge"', 1, true) then
-                          next_text = M.add_edge_filter(next_text)
+          -- Version 41 adds the fixed tray themes; the base SVG artwork is
+          -- unchanged from version 40. Older versions still need restyling.
+          local tray_only = marker_n == 40
+          if not tray_only then
+            if not marker_n or marker_n < 27 then
+              local p = io.popen("find " .. U.shell_quote(dest) ..
+                " -type f -name '*.svg' -print0 2>/dev/null")
+              if p then
+                local data = p:read("*a") or ""
+                p:close()
+                local pos = 1
+                while pos <= #data do
+                  local z = data:find("\0", pos, true)
+                  local path
+                  if z then path = data:sub(pos, z - 1); pos = z + 1
+                  else path = data:sub(pos); pos = #data + 1 end
+                  if path ~= "" then
+                    local text = U.read(path)
+                    if text then
+                      local stroke = has_visible_stroke(text)
+                      local next_text
+                      if marker == "21" then
+                        next_text = stroke and M.normalize_stroke_widths(text, 2.1)
+                          or M.add_edge_filter(text)
+                      elseif marker == "22" then
+                        if stroke then
+                          next_text = M.normalize_stroke_widths(
+                            M.remove_edge_filter(text), 2.1)
+                        else
+                          next_text = text:gsub(
+                            '(<filter id="signal%-edge".-radius=")[%d%.]+(")',
+                            "%10.24%2")
                         end
+                      elseif marker == "23" or marker == "24" or
+                             marker == "25" or marker == "26" then
+                        if stroke then
+                          next_text = M.normalize_stroke_widths(text, 2.1)
+                        else
+                          next_text = text:gsub(
+                            '(<filter id="signal%-edge".-radius=")[%d%.]+(")',
+                            "%10.24%2")
+                          if not next_text:find('id="signal-edge"', 1, true) then
+                            next_text = M.add_edge_filter(next_text)
+                          end
+                        end
+                      else
+                        next_text = M.sharpen_svg(text)
                       end
-                    else
-                      next_text = M.sharpen_svg(text)
+                      U.write(path, next_text)
+                      changed = changed + 1
                     end
-                    U.write(path, next_text)
-                    changed = changed + 1
                   end
                 end
               end
             end
+            custom_folders(dest, mode, function() end)
+            custom_file_icons(dest, mode, function() end)
+            adjust_icon_weights(dest, log)
           end
-          custom_folders(dest, mode, function() end)
-          custom_file_icons(dest, mode, function() end)
-          adjust_icon_weights(dest, log)
           U.write(dest .. "/.signal-version", M.VERSION .. "\n")
-          U.run("gtk-update-icon-cache -q " .. U.shell_quote(dest) ..
-            " >/dev/null 2>&1 || true", { log = "/dev/null" })
+          if not tray_only then
+            U.run("gtk-update-icon-cache -q " .. U.shell_quote(dest) ..
+              " >/dev/null 2>&1 || true", { log = "/dev/null" })
+          end
           log("restyled " .. M.NAMES[mode] .. " -> " .. M.VERSION)
         end
       end
     end
   end
   if changed > 0 then log("sharpened " .. changed .. " SVGs") end
+  if U.exists(S.HOME .. "/.local/share/icons/" .. M.NAMES.dark .. "/index.theme") and
+     U.exists(S.HOME .. "/.local/share/icons/" .. M.NAMES.light .. "/index.theme") then
+    local ok_tray, tray_err = M.build_tray_variants(log, opts)
+    if not ok_tray then return false, tray_err end
+  end
   return true
 end
 
@@ -1658,6 +1797,8 @@ function M.build(log, opts)
   local ok, err = build_variant("dark", src, log, dry_run)
   if not ok then return false, err end
   ok, err = build_variant("light", src, log, dry_run)
+  if not ok then return false, err end
+  ok, err = M.build_tray_variants(log, opts)
   if not ok then return false, err end
   return true
 end
@@ -1681,10 +1822,14 @@ function M.install_bundle(log, opts)
   if not U.exists(archive) then return nil end
   local version = M.version()
   local base = S.HOME .. "/.local/share/icons"
+  local required = {
+    M.NAMES.dark, M.NAMES.light, M.TRAY_NAMES.dark, M.TRAY_NAMES.light,
+  }
   local current = true
-  for _, mode in ipairs({ "dark", "light" }) do
-    local dest = base .. "/" .. M.NAMES[mode]
-    if U.trim(U.read(dest .. "/.signal-version") or "") ~= version then
+  for _, name in ipairs(required) do
+    local dest = base .. "/" .. name
+    if U.trim(U.read(dest .. "/.signal-version") or "") ~= version or
+       not U.exists(dest .. "/index.theme") then
       current = false
     end
   end
@@ -1715,8 +1860,7 @@ function M.install_bundle(log, opts)
     return false, "could not extract bundled Signal icon theme: " ..
       U.truncate(out or "", 200)
   end
-  for _, mode in ipairs({ "dark", "light" }) do
-    local name = M.NAMES[mode]
+  for _, name in ipairs(required) do
     local src = tmp .. "/" .. name
     local dest = base .. "/" .. name
     if not U.exists(src .. "/index.theme") then
@@ -1733,8 +1877,8 @@ function M.install_bundle(log, opts)
     end
   end
   U.rm(tmp)
-  for _, mode in ipairs({ "dark", "light" }) do
-    local dest = base .. "/" .. M.NAMES[mode]
+  for _, name in ipairs(required) do
+    local dest = base .. "/" .. name
     U.run("gtk-update-icon-cache -q " .. U.shell_quote(dest) ..
       " >/dev/null 2>&1 || true", { log = "/dev/null" })
   end
@@ -1742,21 +1886,31 @@ function M.install_bundle(log, opts)
   return true
 end
 
--- Package the built Signal dark/light icon theme into assets/icon-themes/.
+-- Package the built Signal base and tray icon themes into assets/icon-themes/.
 function M.package(log, opts)
   opts = opts or {}
   log = log or function() end
   local dry_run = opts.dry_run == true
-  local ok, err = M.build(log, opts)
+  local base = S.HOME .. "/.local/share/icons"
+  local required = {
+    M.NAMES.dark, M.NAMES.light, M.TRAY_NAMES.dark, M.TRAY_NAMES.light,
+  }
+  local have_base = U.exists(base .. "/" .. M.NAMES.dark .. "/index.theme") and
+    U.exists(base .. "/" .. M.NAMES.light .. "/index.theme")
+  local ok, err
+  if have_base then
+    ok, err = M.restyle_installed(log, opts)
+  else
+    ok, err = M.build(log, opts)
+  end
   if not ok then return false, err end
   local archive = opts.out or M.bundle_path()
   if dry_run then
     log("would package " .. M.version() .. " → " .. archive)
     return true
   end
-  local base = S.HOME .. "/.local/share/icons"
-  for _, mode in ipairs({ "dark", "light" }) do
-    local dest = base .. "/" .. M.NAMES[mode]
+  for _, name in ipairs(required) do
+    local dest = base .. "/" .. name
     if not U.exists(dest .. "/index.theme") then
       return false, "cannot package: missing " .. dest .. "/index.theme"
     end
@@ -1764,10 +1918,11 @@ function M.package(log, opts)
   U.mkdir(archive:match("^(.*)/[^/]+$"))
   local tmp = archive .. ".tmp." .. tostring(os.time()) .. "." ..
     tostring(math.random(100000))
+  local tar_dirs = {}
+  for _, name in ipairs(required) do tar_dirs[#tar_dirs + 1] = U.shell_quote(name) end
   local cmd = "tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 " ..
     "--numeric-owner --exclude='icon-theme.cache' -czf " .. U.shell_quote(tmp) ..
-    " -C " .. U.shell_quote(base) .. " " ..
-    U.shell_quote(M.NAMES.dark) .. " " .. U.shell_quote(M.NAMES.light)
+    " -C " .. U.shell_quote(base) .. " " .. table.concat(tar_dirs, " ")
   local ok2, _, out = U.run(cmd, { log = "/dev/null" })
   if not ok2 then
     os.remove(tmp)

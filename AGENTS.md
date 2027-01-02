@@ -300,7 +300,15 @@ Runtime locations (never in the source tree):
   padding/margins; it opens `signal-de-quick`. The `custom/window` search module
   always shows a clickable Material search glyph (switching to a pointer glyph
   before the focused title/app id when present); it emits Pango markup with
-  `escape=false` and truncates long labels in the script.
+  `escape=false` and truncates long labels in the script. `signal-de-background-tray`
+  tracks user GUI processes with no open Niri window, skips apps that already
+  expose StatusNotifierItems, and registers temporary `org.kde.StatusNotifierItem`
+  objects on their own session-bus connections so Waybar's native tray shows
+  their fixed dark/light tray pixmaps (refreshed on appearance change); clicking
+  activates/relaunches the desktop entry, and right-click opens a
+  `com.canonical.dbusmenu` menu whose Quit action terminates the app's full
+  process tree (SIGTERM, then SIGKILL if still alive). It uses the session bus
+  and does not host GTK.
   The custom battery module is hidden via `--available` when no battery exists
   (desktops); on laptops it shows the percentage like volume, uses the
   lightning-bolt icon while charging, and puts the charge/remaining estimate in
@@ -322,8 +330,15 @@ Runtime locations (never in the source tree):
   built (install/update/startup prewarm). Dynamic palette icon caches store only
   recoloured icons; aliases are layered onto the installed theme and its marker
   includes the alias signature, so app changes refresh aliases without
-  regenerating recoloured SVGs. Bump both icon-theme versions and repackage the
-  bundle when changing the base set.
+  regenerating recoloured SVGs. Fixed monochrome tray themes
+  (`Signal-Tray-Dark` with light glyphs on dark appearance and
+  `Signal-Tray-Light` with dark glyphs on light appearance) are generated once
+  from every base icon as heavier-stroke single-color SVGs and packaged with
+  the base bundle; they are never recolored per wallpaper palette.
+  `tray_icons.lua` resolves background-app tray icons against the active
+  appearance with semantic-alias and generic executable fallbacks. Bump the
+  icon-theme version and repackage the bundle when changing the base set or
+  tray variants.
 - **App defaults:** `app_defaults.lua` is Signal's per-app config adapter
   pattern: seed missing first-run typography/palette/layout values without
   touching existing user files. When adding, replacing, or upgrading an app,
@@ -449,7 +464,10 @@ Runtime locations (never in the source tree):
   `signal-de-power` / `signal-de-wallpapers` namespaces multiply their alpha by
   the mask's own clock so panels and mask fade together; their mask-in action
   is deferred until the panel's first frame is painted/committed so the fade
-  always begins with content ready. While visible the mask blocks
+  always begins with content ready. The Super-hold helper is pushed before the
+  pointer and every other compositor element so it stays above Waybar
+  dropdowns, layer-shell overlays, fades, lock surfaces and the screenshot UI
+  at all times. While visible the mask blocks
   pointer/keyboard focus to windows and layers beneath it. Theme
   fade-ins hold every output black until all outputs have presented a frame,
   then reveal together from one timestamp. Locked sessions always focus the
@@ -522,7 +540,8 @@ Runtime locations (never in the source tree):
   interactive OpenCode TUI (skip
   `opencode serve --service`, `opencode-pty`, and `run` children), waits
   briefly for Alacritty to reload before `SIGUSR2`, and holds the fade settle.
-- **Keyboard/focus:** `Super`+letter launches; `Super` arrows/pages/numbers
+- **Keyboard/focus:** `Super`+letter launches; `Super+Space` opens the launcher
+  directly, `Super+F` opens window search, and `Super` arrows/pages/numbers
   focus windows and switch workspaces on the current monitor; `Super+Shift`
   moves windows/columns/workspaces on that monitor; `Super+Ctrl` resizes and
   lays out windows; `Super+Alt` focuses monitors; `Super+Alt+Shift` moves
@@ -671,7 +690,10 @@ Runtime locations (never in the source tree):
   file/image picker), `signal-de-settings`, `signal-de-icon-themes`, idle
   lock/display/suspend (`signal-de-idle`, `signal-de-screen`,
   `signal-de-suspend`, `signal-de-logout --dry-run`), display config via
-  `display.lua`, login/lock via ReGreet/gtklock. Dropdown CLIs prefetch backend
+  `display.lua`, login/lock via ReGreet/gtklock. Area screenshots copy to the
+  clipboard and post a clickable notification whose default `Open` action opens
+  the saved image with the configured image-viewer role (falling back to
+  `xdg-open`/`gio`). Dropdown CLIs prefetch backend
   snapshots (nmcli, bluetoothctl, pactl/playerctl, cached calendar data) before
   loading the lua-lgi/GTK GUI so queries overlap GTK import and the first frame
   is populated; keep the `UIKit.after_present` loading fallback for direct/no-
@@ -696,6 +718,11 @@ Runtime locations (never in the source tree):
   alias for one device and `N Devices` with a per-device battery tooltip for
   multiple devices. Match `pactl` cards to sinks via `object.id`/`device.id`,
   never card `index`, or card fallbacks duplicate the real outputs.
+- **Launcher scopes:** `signal-de-overview` accepts `--scope all|windows|files|actions|apps`;
+  each scope shows a placeholder matching only what it searches (for example
+  `Search windows…`). Window search contains only open windows and never mixes
+  in window actions; when a scope has only one search section the section
+  header is omitted. File search indexes both files and folders.
 - **Application defaults:** `apps.lua` discovers `.desktop` entries, maps roles
   (`terminal`, `browser`, `files`, `editor`, `markdown`, `mail`, `calendar`,
   `contacts`, `images`, `video`, `music`), reads/writes `mimeapps.list` and

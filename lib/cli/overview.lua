@@ -431,6 +431,7 @@ local function files_group(scope)
   local recent_cache, recent_map = nil, nil
 
   local function make_item(path, is_recent)
+    path = tostring(path or ""):gsub("/+$", "")
     local rel = path
     if rel:sub(1, #S.HOME + 1) == S.HOME .. "/" then
       rel = "~/" .. rel:sub(#S.HOME + 2)
@@ -502,6 +503,17 @@ local function files_group(scope)
   }
 end
 
+local PLACEHOLDERS = {
+  windows = "Search windows…",
+  files = "Search files…",
+  actions = "Search actions…",
+  apps = "Search apps…",
+}
+
+function M.placeholder(scope)
+  return PLACEHOLDERS[scope] or "Search apps, windows, files…"
+end
+
 function M.build_groups(scope)
   -- The apps module already validates its on-disk entries cache when loaded;
   -- clearing the in-process cache on every open forced an avoidable rescan.
@@ -516,7 +528,9 @@ function M.build_groups(scope)
     files_group(scope),
   }
   if scope == "windows" then
-    return { groups[4], groups[5] }
+    -- Window search is only a single window section; window actions stay in
+    -- the full launcher instead of mixing into focused-window results.
+    return { groups[4] }
   elseif scope == "files" then
     return { groups[6] }
   elseif scope == "actions" then
@@ -601,6 +615,7 @@ local function run_overlay(initial_query, scope, query_file)
   local ok, action = pcall(gui.run, {
     query = initial_query or "",
     query_file = query_file,
+    placeholder = M.placeholder(scope),
     groups = groups,
   })
   local owned = UI.release("overview")

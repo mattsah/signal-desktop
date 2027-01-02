@@ -1,8 +1,9 @@
--- Bundled Signal icon theme. Signal-Candy-Dark and Signal-Candy-Light are
--- shipped as a checksummed archive under assets/icon-themes/ and installed
--- user-locally into ~/.local/share/icons. No external icon-theme downloads are
--- required; Settings still offers the icon theme selector for Signal (and any
--- exact theme name the user puts in theme.conf).
+-- Bundled Signal icon theme. Signal-Candy-Dark/Light and the fixed monochrome
+-- Signal-Tray-Dark/Light variants are shipped as a checksummed archive under
+-- assets/icon-themes/ and installed user-locally into ~/.local/share/icons.
+-- No external icon-theme downloads are required; Settings still offers the
+-- icon theme selector for Signal (and any exact theme name the user puts in
+-- theme.conf).
 local S = require("signal")
 local U = require("signal.util")
 local Build = require("signal.icon_theme_build")
@@ -26,7 +27,8 @@ end
 function M.available(value)
   local key = tostring(value or ""):lower()
   if key == "signal" or key == "signal-candy" then
-    return theme_installed(Build.NAMES.dark) and theme_installed(Build.NAMES.light)
+    return theme_installed(Build.NAMES.dark) and theme_installed(Build.NAMES.light) and
+      theme_installed(Build.TRAY_NAMES.dark) and theme_installed(Build.TRAY_NAMES.light)
   end
   return theme_installed(tostring(value or ""))
 end
@@ -40,6 +42,7 @@ function M.options()
   local seen = {
     signal = true, ["signal-candy"] = true, hicolor = true, locolor = true,
     ["Signal-Candy-Dark"] = true, ["Signal-Candy-Light"] = true,
+    ["Signal-Tray-Dark"] = true, ["Signal-Tray-Light"] = true,
     ["Signal-Dynamic-Dark"] = true, ["Signal-Dynamic-Light"] = true,
   }
   local function scan(base)
@@ -106,6 +109,8 @@ function M.install_all(log, opts)
         dirs = {
           base .. "/Signal-Candy-Dark",
           base .. "/Signal-Candy-Light",
+          base .. "/Signal-Tray-Dark",
+          base .. "/Signal-Tray-Light",
           base .. "/Signal-Dynamic-Dark",
           base .. "/Signal-Dynamic-Light",
         },

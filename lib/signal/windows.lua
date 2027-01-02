@@ -24,6 +24,7 @@ local function windows_list()
         if type(w) == "table" and w.id then
           list[#list + 1] = {
             id = w.id,
+            pid = tonumber(w.pid),
             app_id = w.app_id or "",
             title = w.title or "",
             is_floating = w.is_floating == true,

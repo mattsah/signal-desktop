@@ -210,6 +210,7 @@ function M.remove_configs(log, opts)
       { log = "/dev/null" })
   end
   for _, name in ipairs({ "Signal-Candy-Dark", "Signal-Candy-Light",
+                           "Signal-Tray-Dark", "Signal-Tray-Light",
                            "Signal-Dynamic-Dark", "Signal-Dynamic-Light" }) do
     remove_user(S.DATA_HOME .. "/icons/" .. name, dry_run, log, true)
   end

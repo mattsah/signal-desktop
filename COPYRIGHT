@@ -17,14 +17,15 @@ the source tree, generated theme, or installed package.
 - License: GNU General Public License v3.0 (GPL-3.0)
 - Used as the base for:
   - `Signal-Candy-Dark` and `Signal-Candy-Light`
+  - fixed monochrome tray variants `Signal-Tray-Dark` / `Signal-Tray-Light`
   - dynamically recoloured `Signal-Dynamic-Dark` / `Signal-Dynamic-Light`
   - `assets/icon-themes/signal-icon-theme-*.tar.gz`
 - Modifications by Signal Desktop: palette grading and gradient flattening,
   three-tone normalization, thinner strokes / flat caps / miter joins, squarer
-  geometry and custom folders, added semantic app-icon aliases, and dynamic
-  palette recolouring.
-- The GPL-3.0 license text is included in the generated theme bundle as
-  `Signal-Candy-Dark/LICENSE` and `Signal-Candy-Light/LICENSE`.
+  geometry and custom folders, added semantic app-icon aliases, fixed
+  single-color heavier-stroke tray variants, and dynamic palette recolouring.
+- The GPL-3.0 license text is included in the generated theme bundle in each
+  base and tray theme directory as `LICENSE`.
 
 ### Icon theme preview sheets
 

@@ -91,6 +91,7 @@ function M.run(opts)
   opts = opts or {}
   local groups = opts.groups or {}
   local loading = opts.load_groups ~= nil
+  local placeholder_text = opts.placeholder or "Search apps, windows, files…"
   local query_file = opts.query_file
   local initial_query = opts.query or ""
   local file_synced_text = nil
@@ -213,6 +214,16 @@ function M.run(opts)
   end
 
   local function load_file_icon(path, px)
+    local ok_dir, is_dir = pcall(function()
+      local info = Gio.File.new_for_path(path):query_info(
+        "standard::type", Gio.FileQueryInfoFlags.NONE, nil)
+      return tostring(info:get_file_type()) == "DIRECTORY"
+    end)
+    if ok_dir and is_dir then
+      return load_named_icon("folder", px) or
+        load_named_icon("folder-symbolic", px) or
+        load_named_icon("text-x-generic", px)
+    end
     local ok_ct, ct = pcall(Gio.content_type_guess, path, nil)
     if ok_ct and ct and ct ~= "" then
       local ok_i, gicon = pcall(Gio.content_type_get_icon, ct)
@@ -470,7 +481,7 @@ window, entry {
     local icon_layout, icon_w, icon_h = Icons.size(cr, "\u{e8b6}", desc_search_icon)
     local query = entry:get_text() or ""
     local placeholder = (query == "")
-    local shown_text = placeholder and "Search apps, windows, files…" or query
+    local shown_text = placeholder and placeholder_text or query
     local query_max_w = math.max(40, panel_w - 2 * search_pad_x - icon_w - icon_gap)
     local q_layout, _, q_h = layout_text(cr, shown_text, desc_main, query_max_w,
       placeholder and Pango.EllipsizeMode.END or Pango.EllipsizeMode.START)
@@ -508,14 +519,17 @@ window, entry {
     do
       local y = results_pad_y
       local row_index = 0
+      local show_headers = #groups > 1
       for _, g in ipairs(filtered) do
-        local count_text = tostring(g.total) ..
-          (g.total > g.limit and (" / " .. tostring(g.limit)) or "")
-        elements[#elements + 1] = {
-          kind = "header", y = y, h = header_h_sample,
-          title_text = g.title, count_text = count_text,
-        }
-        y = y + header_h_sample + gap
+        if show_headers then
+          local count_text = tostring(g.total) ..
+            (g.total > g.limit and (" / " .. tostring(g.limit)) or "")
+          elements[#elements + 1] = {
+            kind = "header", y = y, h = header_h_sample,
+            title_text = g.title, count_text = count_text,
+          }
+          y = y + header_h_sample + gap
+        end
         for _, item in ipairs(g.items) do
           row_index = row_index + 1
           local has_sub = item.subtitle and item.subtitle ~= ""

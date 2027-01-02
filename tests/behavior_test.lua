@@ -438,6 +438,7 @@ tests["launcher file search reads a persistent cache refreshed in the background
   local tmp = temp_home()
   local ok_call, err = pcall(function()
     U.mkdir(tmp .. "/Signal")
+    U.mkdir(tmp .. "/Signal/Projects")
     U.mkdir(tmp .. "/.cache/signal-de")
     U.mkdir(tmp .. "/node_modules")
     assert(U.write(tmp .. "/Signal/README.md", "# Signal README\n"))
@@ -445,6 +446,7 @@ tests["launcher file search reads a persistent cache refreshed in the background
     assert(U.write(tmp .. "/node_modules/README.md", "noise\n"))
     local fixture = tmp .. "/fixture.nul"
     assert(U.write(fixture, tmp .. "/Signal/README.md\0" ..
+      tmp .. "/Signal/Projects/\0" ..
       tmp .. "/.cache/signal-de/README.md\0" ..
       tmp .. "/node_modules/README.md\0"))
     local fd_log = tmp .. "/fd.log"
@@ -453,7 +455,7 @@ tests["launcher file search reads a persistent cache refreshed in the background
       "local log = os.getenv('SIGNAL_FD_LOG')",
       "if log and log ~= '' then",
       "  local f = assert(io.open(log, 'a'))",
-      "  f:write('scan\\n'); f:close()",
+      "  f:write('args ' .. table.concat(arg, ' ') .. '\\n'); f:close()",
       "end",
       "local f = assert(io.open(os.getenv('SIGNAL_FD_FIXTURE'), 'rb'))",
       "io.write(f:read('*a')); f:close()",
@@ -463,19 +465,22 @@ tests["launcher file search reads a persistent cache refreshed in the background
       local U = require("signal.util")
       local ok, count = FI.refresh()
       print("REFRESH", tostring(ok), tostring(count))
+      local fd_log = U.read(os.getenv("SIGNAL_FD_LOG")) or ""
+      print("FD_TYPES", tostring(fd_log:find("--type f --type d", 1, true) ~= nil))
       os.remove(os.getenv("SIGNAL_FD_LOG"))
       local O = require("cli.overview")
       local group = O.build_groups("files")[1]
-      local items = group.fetch("Signal README")
-      local found, hidden = false, false
+      local items = group.fetch("Signal")
+      local found, found_dir, hidden = false, false, false
       for _, item in ipairs(items) do
         local path = item.action and item.action.path or ""
         if path:find("/Signal/README.md", 1, true) then found = true end
+        if path == os.getenv("HOME") .. "/Signal/Projects" then found_dir = true end
         if path:find("/.cache/", 1, true) or path:find("/node_modules/", 1, true) then
           hidden = true
         end
       end
-      print("FOUND", tostring(found), "HIDDEN", tostring(hidden))
+      print("FOUND", tostring(found), "DIR", tostring(found_dir), "HIDDEN", tostring(hidden))
       local spawned = {}
       U.spawn_detached = function(cmd) spawned[#spawned + 1] = cmd end
       local fresh = FI.ensure_async()
@@ -497,11 +502,16 @@ tests["launcher file search reads a persistent cache refreshed in the background
     if not ok then
       error("launcher file search test failed:\n" .. tostring(out), 0)
     end
-    H.contains(out, "REFRESH\ttrue\t1", "visible index built")
-    H.contains(out, "FOUND\ttrue\tHIDDEN\tfalse", "visible README.md found, hidden excluded")
+    H.contains(out, "REFRESH\ttrue\t2", "visible file and folder index built")
+    H.contains(out, "FD_TYPES\ttrue", "fd indexes both files and directories")
+    H.contains(out, "FOUND\ttrue\tDIR\ttrue\tHIDDEN\tfalse",
+      "visible README.md and folder found, hidden excluded")
     H.contains(out, "ASYNC\tfalse\tfalse\ttrue\t1\ttrue",
       "background refresh skips fresh/locked caches and spawns when stale")
     H.ok(not U.exists(fd_log), "fetch reads persistent cache without scanning")
+    local source = assert(U.read(S.ROOT .. "/lib/signal/file_index.lua"))
+    H.contains(source, "-type f -o -type d",
+      "find fallback indexes both files and directories")
   end)
   cleanup(tmp)
   if not ok_call then error(err, 0) end
@@ -574,6 +584,53 @@ tests["launcher debounces only file search and keeps overlay handoffs alive"] = 
     "/patches/niri-26.04-opacity-fade.patch"))
   H.contains(patch, "+        should_spawn = (stale || !had_file)",
     "Niri does not spawn duplicate launchers while the query file exists")
+end
+
+tests["launcher scopes use focused placeholders and hide single-section headers"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local code = [[
+      local O = require("cli.overview")
+      local ok_groups, windows = pcall(O.build_groups, "windows")
+      if not ok_groups then print("GROUP_ERROR", windows); os.exit(1) end
+      local ids = {}
+      for _, group in ipairs(windows) do ids[#ids + 1] = group.id end
+      print("WINDOWS", #windows, table.concat(ids, ","), windows[1] and windows[1].title or "")
+      local ok_all, all = pcall(O.build_groups, "all")
+      if not ok_all then print("ALL_ERROR", all); os.exit(1) end
+      print("ALL_COUNT", #all)
+      print("PLACEHOLDERS", O.placeholder("windows"), O.placeholder("files"),
+        O.placeholder("actions"), O.placeholder("apps"), O.placeholder())
+    ]]
+    local ok, _, out = run_isolated(tmp, "timeout 20 lua5.4 -e " ..
+      U.shell_quote(code), { "LUA_PATH=" .. lua_path() }, 25)
+    if not ok then
+      error("launcher scope test failed:\n" .. tostring(out), 0)
+    end
+    H.contains(out, "WINDOWS\t1\twindows\tWindows",
+      "window search contains only the windows section")
+    H.contains(out, "ALL_COUNT\t6", "full launcher keeps all search sections")
+    H.contains(out, "PLACEHOLDERS\tSearch windows…\tSearch files…\tSearch actions…\tSearch apps…\tSearch apps, windows, files…",
+      "each launcher scope describes only what it searches")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+
+  local gui = assert(U.read(S.ROOT .. "/lib/overview/gui.lua"))
+  H.contains(gui, "local show_headers = #groups > 1",
+    "single-section scopes omit the section heading")
+  H.contains(gui, "if show_headers then", "group header rendering is conditional")
+  H.contains(gui, "local placeholder_text = opts.placeholder",
+    "launcher uses the scope-specific placeholder")
+  local overview = assert(U.read(S.ROOT .. "/lib/cli/overview.lua"))
+  H.contains(overview, "return { groups[4] }",
+    "window scope leaves out window actions")
+  local bindings = assert(U.read(S.ROOT .. "/config/niri/bindings.kdl"))
+  H.contains(bindings,
+    'Mod+Space hotkey-overlay-title="Launcher" repeat=false { spawn "signal-de-overview"; }',
+    "Super+Space opens the launcher directly")
+  H.not_contains(bindings, 'Mod+Space hotkey-overlay-title="Window search"',
+    "Super+Space is not the window-search scope")
 end
 
 tests["notification decisions handle calendar, battery and filesystem thresholds"] = function()
@@ -2768,6 +2825,136 @@ tests["launcher cache builds icon aliases separately from theme icon generation"
   if not ok_call then error(err, 0) end
 end
 
+tests["tray icon variants are fixed single-color assets with fallbacks"] = function()
+  local Build = require("signal.icon_theme_build")
+  local sample = table.concat({
+    '<?xml version="1.0"?>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">',
+    '<defs><filter id="signal-edge" x="-8%" y="-8%" width="116%" height="116%">',
+    '<feMorphology operator="erode" radius="0.24"/></filter></defs>',
+    '<g filter="url(#signal-edge)">',
+    '<path d="M4 4H44V44H4Z" fill="#112233" stroke="#445566" stroke-width="1.2"/>',
+    '<rect x="10" y="10" width="8" height="8" style="fill:rgb(10,20,30);stroke:none"/>',
+    '<path d="M20 20H28" fill="none" stroke="white" stroke-width="1.2"/>',
+    '</g></svg>',
+  }, "\n")
+  local dark = Build.tray_svg(sample, "dark")
+  local light = Build.tray_svg(sample, "light")
+  H.eq(Build.TRAY_COLORS.dark, "#e8e4e3", "dark tray glyph is light")
+  H.eq(Build.TRAY_COLORS.light, "#161210", "light tray glyph is dark")
+  H.not_contains(dark, "#112233", "tray dark flattens source fill colors")
+  H.not_contains(dark, "#445566", "tray dark flattens source stroke colors")
+  H.not_contains(dark, "rgb(", "tray dark flattens rgb colors")
+  H.not_contains(dark, "signal-edge", "tray dark drops the thinning filter")
+  H.not_contains(dark, "white", "named colors are flattened too")
+  H.contains(dark, 'style="fill:#e8e4e3;stroke:none"', "tray dark keeps none")
+  H.contains(dark, 'stroke-width="3"', "tray strokes are heavier at 48px")
+  H.contains(light, "#161210", "light tray variant uses the dark glyph color")
+  H.not_contains(light, "#e8e4e3", "light tray variant has no light glyph color")
+
+  local TrayIcons = require("signal.tray_icons")
+  H.eq(TrayIcons.resolve_appearance({ appearance = "light" }, ""), "light",
+    "explicit light appearance selects light tray glyphs")
+  H.eq(TrayIcons.resolve_appearance({ appearance = "auto" },
+    "name=auto\nappearance=light\n"), "light",
+    "auto appearance resolves from the wallpaper cache")
+  H.eq(TrayIcons.resolve_appearance({ appearance = "auto" },
+    "name=auto\nappearance=dark\n"), "dark",
+    "dark auto appearance selects light glyphs")
+  H.eq(TrayIcons.resolve_appearance({}, ""), "dark",
+    "missing auto cache falls back to dark")
+
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local icons = tmp .. "/.local/share/icons"
+    local function write_theme(name, color)
+      for _, rel in ipairs({ "apps/scalable", "mimetypes/scalable" }) do
+        U.mkdir(icons .. "/" .. name .. "/" .. rel)
+      end
+      assert(U.write(icons .. "/" .. name .. "/index.theme",
+        "[Icon Theme]\nName=" .. name .. "\nDirectories=apps/scalable,mimetypes/scalable\n"))
+      for _, pair in ipairs({
+        { "apps/scalable/multimedia-audio-player.svg", color },
+        { "apps/scalable/applications-utilities.svg", color },
+        { "mimetypes/scalable/application-x-executable.svg", color },
+      }) do
+        assert(U.write(icons .. "/" .. name .. "/" .. pair[1],
+          '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">' ..
+          '<path fill="' .. pair[2] .. '" d="M0 0H16V16H0Z"/></svg>\n'))
+      end
+    end
+    write_theme("Signal-Tray-Dark", "#e8e4e3")
+    write_theme("Signal-Tray-Light", "#161210")
+    U.mkdir(icons .. "/Signal-Candy-Dark/apps/scalable")
+    assert(U.write(icons .. "/Signal-Candy-Dark/index.theme",
+      "[Icon Theme]\nName=Signal-Candy-Dark\nDirectories=apps/scalable\n"))
+    assert(U.write(icons .. "/Signal-Candy-Dark/apps/scalable/multimedia-audio-player.svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">' ..
+      '<path fill="#e0786f" d="M0 0H16V16H0Z"/></svg>\n'))
+    local code = [[
+      local U = require("signal.util")
+      local TI = require("signal.tray_icons")
+      local IDyn = require("signal.icon_theme_dynamic")
+      local dark = assert(TI.resolve({ icon = "multimedia-audio-player" }, "dark"))
+      local light = assert(TI.resolve({ icon = "multimedia-audio-player" }, "light"))
+      print("DIRECT", dark, light)
+      local alias = assert(TI.resolve({ icon = "io.bassi.Amberol" }, "dark"))
+      print("ALIAS", alias)
+      local semantic = assert(TI.resolve({
+        id = "unknown-music.desktop", name = "Unknown Music",
+        icon = "unknown-music", categories = { Music = true },
+      }, "dark"))
+      print("SEMANTIC", semantic)
+      local generic = assert(TI.resolve({
+        id = "zzz.desktop", name = "Zzz", icon = "zzz", categories = {},
+      }, "light"))
+      print("GENERIC", generic)
+      local t = {
+        appearance = "dark", bg = "#000000", surface = "#111111",
+        surface_alt = "#222222", fg = "#ffffff", muted = "#888888",
+        border = "#333333", accent = "#ff0000", accent_fg = "#000000",
+        urgent = "#aa0000", ansi1 = "#aa0000", ansi2 = "#00aa00",
+        ansi3 = "#aaaa00", ansi4 = "#0000aa", ansi5 = "#aa00aa",
+        ansi6 = "#00aaaa",
+      }
+      local pal = IDyn.palette_from_theme(t)
+      local dir = assert(IDyn.generate("dark", pal))
+      local tray_path = os.getenv("HOME") ..
+        "/.local/share/icons/Signal-Tray-Dark/apps/scalable/multimedia-audio-player.svg"
+      local tray_text = U.read(tray_path) or ""
+      print("TRAY_OK", tostring(tray_text:find("#e8e4e3", 1, true) ~= nil))
+      local dyn_text = U.read(dir .. "/apps/scalable/multimedia-audio-player.svg") or ""
+      print("DYNAMIC_OK", tostring(dyn_text:find("#e0786f", 1, true) == nil and
+        dyn_text:find("#ff0000", 1, true) ~= nil))
+    ]]
+    local ok, _, out = run_isolated(tmp, "timeout 20 lua5.4 -e " ..
+      U.shell_quote(code), { "LUA_PATH=" .. lua_path() }, 25)
+    if not ok then
+      error("tray icon variant test failed:\n" .. tostring(out), 0)
+    end
+    local dark_dir = tmp .. "/.local/share/icons/Signal-Tray-Dark/"
+    local light_dir = tmp .. "/.local/share/icons/Signal-Tray-Light/"
+    H.contains(out, "DIRECT\t" .. dark_dir .. "apps/scalable/multimedia-audio-player.svg\t" ..
+      light_dir .. "apps/scalable/multimedia-audio-player.svg",
+      "direct icon names resolve in the appearance-specific tray theme")
+    H.contains(out, "ALIAS\t" .. dark_dir .. "apps/scalable/multimedia-audio-player.svg",
+      "missing app icon names use semantic aliases")
+    H.contains(out, "SEMANTIC\t" .. dark_dir .. "apps/scalable/multimedia-audio-player.svg",
+      "semantic category fallback resolves missing tray icons")
+    H.ok(out:find("GENERIC\t" .. light_dir ..
+      "mimetypes/scalable/application-x-executable.svg", 1, true) or
+      out:find("GENERIC\t" .. light_dir ..
+      "apps/scalable/applications-utilities.svg", 1, true),
+      "unmatched app icons fall back to a generic executable icon")
+    H.contains(out, "TRAY_OK\ttrue",
+      "palette icon generation never recolors fixed tray assets")
+    H.contains(out, "DYNAMIC_OK\ttrue",
+      "dynamic palette icons are still generated separately")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
 tests["sudo cleanup only removes passfiles owned or explicitly passed"] = function()
   local tmp = temp_home()
   local ok_call, err = pcall(function()
@@ -4198,6 +4385,150 @@ tests["dropdown UIs defer backend snapshots until after first paint"] = function
     "Calendar CLI no longer blocks on account/sync probes before opening")
   H.not_contains(files.overview, "Apps.refresh()",
     "overview does not discard the Apps cache on every open")
+end
+
+tests["screenshot notifications open the saved image when clicked"] = function()
+  local Shot = require("cli.screenshot")
+  local cmd = Shot.notify_command("/tmp/Signal shot.png", {
+    notify = "/usr/bin/notify-send",
+    open_bin = "/repo/bin/signal-de-screenshot",
+  })
+  H.contains(cmd, "--action=", "screenshot notification registers an action")
+  H.contains(cmd, "default=Open", "notification uses a titled default Open action")
+  H.contains(cmd, "--wait", "notification waits for the click action")
+  H.contains(cmd, "[ \"$action\" = default ]", "only the Open action triggers opening")
+  H.contains(cmd, "--open", "click handler calls the screenshot opener")
+  H.contains(cmd, "/repo/bin/signal-de-screenshot", "click handler uses the helper path")
+  H.contains(cmd, "'/tmp/Signal shot.png'", "paths with spaces are shell-quoted")
+  local src = assert(U.read(S.ROOT .. "/lib/cli/screenshot.lua"))
+  H.contains(src, 'Apps.get("images")', "opening uses the configured image viewer role")
+  H.contains(src, "Apps.launch_entry(id, { path })", "opens the screenshot in the image viewer")
+  H.contains(src, "U.spawn_detached", "notification wait runs detached")
+  H.contains(src, "M.notify_command(file", "screenshot uses the clickable notification command")
+  local notif = assert(U.read(S.ROOT .. "/lib/cli/init.lua"))
+  H.contains(notif, "function M.notify", "generic notify helper remains available")
+
+  -- Niri: Super-hold helper renders before every other compositor element.
+  local patch = assert(U.read(S.ROOT ..
+    "/patches/niri-26.04-opacity-fade.patch"))
+  local helper = assert(patch:find("Signal: the Super-hold shortcut helper is always the highest", 1, true))
+  local pointer = assert(patch:find("// The pointer goes on the top.", 1, true))
+  local layers = assert(patch:find("// The overlay layer elements go next.", 1, true))
+  H.ok(helper < pointer, "helper is pushed above the pointer")
+  H.ok(helper < layers, "helper is pushed above layer-shell Waybar dropdowns")
+  H.not_contains(patch, "Draw the hotkey overlay on top (text first = topmost).",
+    "helper is no longer pushed below fades/locks/screenshot UI")
+end
+
+tests["background tray detects windowless apps and skips existing tray icons"] = function()
+  local BA = require("signal.background_apps")
+  local entries = {
+    { id = "io.bassi.Amberol.desktop", name = "Amberol", icon = "io.bassi.Amberol",
+      exec = "amberol %U", categories = { Music = true } },
+    { id = "org.telegram.desktop._abc.desktop", name = "Telegram",
+      icon = "org.telegram.desktop", exec = "/home/x/Telegram -- %U" },
+    { id = "librewolf.desktop", name = "LibreWolf", icon = "librewolf",
+      exec = "/usr/share/librewolf/librewolf %u", categories = { WebBrowser = true } },
+    { id = "com.flectar.mail.desktop", name = "Flectar Mail",
+      icon = "com.flectar.mail", exec = "/usr/bin/flectar-mail %U" },
+    { id = "com.flectar.mail.calendar.desktop", name = "Flectar Calendar",
+      icon = "com.flectar.mail", exec = "/usr/bin/flectar-mail --calendar %U" },
+    { id = "foot-server.desktop", name = "Foot Server", icon = "foot",
+      exec = "foot --server", terminal = true },
+    { id = "audacity.desktop", name = "Audacity", icon = "audacity",
+      exec = "env GDK_BACKEND=x11 audacity %F", categories = { Audio = true } },
+    { id = "org.gnome.TextEditor.desktop", name = "Text Editor",
+      icon = "org.gnome.TextEditor", exec = "gnome-text-editor %U" },
+  }
+  local ps = [[
+    100     1 Ss   amberol
+    101   100 S    amberol-helper
+    200     1 Ssl  /usr/share/librewolf/librewolf
+    201   200 S    /usr/share/librewolf/librewolf -contentproc -parentPid 200
+    300     1 S    /home/x/Telegram -- %U
+    400     1 S    /usr/bin/flectar-mail %U
+    401     1 S    /usr/bin/flectar-mail --calendar %U
+    500     1 Ss   python3 /usr/share/system-config-printer/applet.py
+    600     1 S    audacity
+    700     1 S    gnome-text-editor
+    701   700 S    gnome-text-editor-helper
+  ]]
+  local processes = BA.parse_processes(ps)
+  local windows = {
+    { id = 1, pid = 200, app_id = "librewolf", title = "Browser" },
+    { id = 2, pid = 701, app_id = "org.gnome.TextEditor", title = "Note" },
+  }
+  local apps = BA.background_apps(entries, processes, windows)
+  local ids, by_id = {}, {}
+  for _, app in ipairs(apps) do
+    ids[#ids + 1] = app.id
+    by_id[app.id] = app
+  end
+  table.sort(ids)
+  H.eq(table.concat(ids, ","), table.concat({
+    "audacity.desktop", "com.flectar.mail.desktop",
+    "io.bassi.Amberol.desktop", "org.telegram.desktop._abc.desktop",
+  }, ","), "windowless apps are detected without windowed apps or terminals")
+  H.eq(by_id["com.flectar.mail.desktop"].name, "Flectar Mail",
+    "duplicate role desktop entries prefer the primary app")
+  H.ok(by_id["librewolf.desktop"] == nil, "browser window excludes its process tree")
+  H.ok(by_id["org.gnome.TextEditor.desktop"] == nil,
+    "window process child tree excludes the app")
+  H.ok(by_id["audacity.desktop"] ~= nil, "env-wrapped desktop Exec still matches")
+
+  local filtered = BA.filter_existing_sni(apps, { "org.telegram.desktop" })
+  local filtered_ids = {}
+  for _, app in ipairs(filtered) do filtered_ids[#filtered_ids + 1] = app.id end
+  H.ok(not table.concat(filtered_ids, ","):find("telegram", 1, true),
+    "apps already exposing a StatusNotifierItem are skipped")
+  H.ok(table.concat(filtered_ids, ","):find("Amberol", 1, true),
+    "apps without tray support remain")
+  -- Telegram's SNI Id is "TelegramDesktop"; a PID match must also suppress it.
+  local by_pid = BA.filter_existing_sni(apps, {}, { 300 })
+  local pid_ids = {}
+  for _, app in ipairs(by_pid) do pid_ids[#pid_ids + 1] = app.id end
+  H.ok(not table.concat(pid_ids, ","):find("telegram", 1, true),
+    "existing tray process PID suppresses the duplicate background item")
+
+  H.eq(by_id["io.bassi.Amberol.desktop"].categories.Music, true,
+    "background app entries keep categories for icon fallback")
+  local tree = BA.descendant_pids({ 100 }, processes)
+  H.eq(table.concat(tree, ","), "100,101",
+    "closing an app includes its child processes")
+  H.eq(BA.terminate_command({ 100, 201 }, "TERM"), "kill -TERM 100 201",
+    "close command terminates the full process tree")
+  H.eq(BA.terminate_command({ 100 }, "KILL"), "kill -KILL 100",
+    "escalation command force-closes the app")
+  H.ok(BA.process_start(tonumber((U.read("/proc/self/stat") or ""):match("^(%d+)"))),
+    "process start token detects live PIDs")
+
+  local daemon = assert(U.read(S.ROOT .. "/lib/cli/background_tray.lua"))
+  H.contains(daemon, "org.kde.StatusNotifierItem", "bridge exposes SNI items")
+  H.contains(daemon, "org.kde.StatusNotifierWatcher", "bridge registers with the tray watcher")
+  H.contains(daemon, "Apps.launch_entry(current.id)",
+    "clicking a background tray icon relaunches the app")
+  H.contains(daemon, "existing_sni_info", "bridge skips apps with native tray icons")
+  H.contains(daemon, "GetConnectionUnixProcessID",
+    "bridge maps existing tray items to their process PIDs")
+  H.contains(daemon, "get_unique_name", "each bridge item uses its own bus connection")
+  H.contains(daemon, "Re-register after a Waybar/watcher restart",
+    "source documents watcher re-registration")
+  H.contains(daemon, "com.canonical.dbusmenu",
+    "right-click menu uses the DBusMenu interface Waybar consumes")
+  H.contains(daemon, '"/MenuBar"', "tray items publish a real menu object path")
+  H.not_contains(daemon, "/NO_MENU", "empty placeholder menu path is gone")
+  H.contains(daemon, "GetLayout", "menu layout returns the Quit action")
+  H.contains(daemon, "close_app(current)", "activating the menu item closes the app")
+  H.contains(daemon, "BA.descendant_pids", "close targets the whole app process tree")
+  H.contains(daemon, "TrayIcons.resolve", "bridge resolves fixed tray icon variants")
+  H.contains(daemon, "IconPixmap", "bridge supplies fixed tray pixmaps")
+  H.contains(daemon, '"NewIcon"', "appearance changes refresh the tray icon")
+  local autostart = assert(U.read(S.ROOT .. "/config/niri/autostart.kdl"))
+  H.contains(autostart, "signal-de-background-tray",
+    "background tray bridge starts with the session")
+  local session = assert(U.read(S.ROOT .. "/lib/signal/session.lua"))
+  H.contains(session, '"signal-de-background-tray"',
+    "background tray command is linked into the session")
 end
 
 tests["dropdown prefetch starts backend queries before loading the GTK GUI"] = function()
