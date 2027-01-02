@@ -109,9 +109,13 @@ function M.run(opts)
   local panel_top = bar_h + gap
   local max_panel_h = math.max(220, SH - panel_top - (padding + gap))
 
+  local snapshot = opts.snapshot
   local state = {
-    events = {},
-    mail = {},
+    loading = snapshot == nil,
+    events = snapshot and snapshot.events or {},
+    mail = snapshot and snapshot.mail or {},
+    has_calendars = snapshot and snapshot.has_calendars or nil,
+    today = snapshot and day_start(snapshot.now or os.time()) or nil,
     scroll = 0,
     selected = 0,
     pointer = { x = -1, y = -1 },
@@ -119,9 +123,10 @@ function M.run(opts)
     panel = nil,
     syncing = opts.syncing == true,
   }
+  if snapshot then opts.snapshot = nil end
 
   local sync_file = S.CACHE .. "/calendar/sync.json"
-  local sync_mtime = mtime(sync_file)
+  local sync_mtime = 0
 
   local function refresh_data()
     local now = os.time()
@@ -140,13 +145,9 @@ function M.run(opts)
     if state.selected > #state.events then state.selected = #state.events end
     if state.scroll > #state.events then state.scroll = 0 end
   end
-  refresh_data()
 
   local function sync_running()
-    local p = io.popen("pgrep -f '[s]ignal-de-calendar --sync' 2>/dev/null")
-    local running = p and p:read("*l")
-    if p then p:close() end
-    return running ~= nil and running ~= ""
+    return C.sync_running()
   end
 
   local closing = false
@@ -288,7 +289,11 @@ function M.run(opts)
     L.row_step = row_step
     L.rows = {}
 
-    if #state.events == 0 then
+    if state.loading then
+      local ml, _, mh = layout_text(cr, "Loading events…", desc_text, inner_w)
+      L.empty = { layout = ml, x = x, y = y, h = mh }
+      y = y + mh
+    elseif #state.events == 0 then
       local msg = C.events_placeholder(state.syncing, state.has_calendars)
       local ml, _, mh = layout_text(cr, msg, desc_text, inner_w)
       L.empty = { layout = ml, x = x, y = y, h = mh }
@@ -549,9 +554,31 @@ function M.run(opts)
     is_closing = function() return closing end,
   })
 
+  -- The CLI prefetches cached events before GTK loads; fall back to loading
+  -- after paint if none was supplied, then schedule a stale sync.
+  UIKit.after_present(function()
+    if closing then return end
+    sync_mtime = mtime(sync_file)
+    if state.loading then
+      refresh_data()
+      state.loading = false
+    end
+    area:queue_draw()
+    if opts.auto_sync ~= false and not state.syncing then
+      UIKit.after_present(function()
+        if closing then return end
+        local ok_sync, syncing = pcall(C.spawn_sync_if_needed)
+        if ok_sync and syncing then
+          state.syncing = true
+          area:queue_draw()
+        end
+      end)
+    end
+  end)
+
   -- Refresh cache view when the background sync finishes.
   GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, function()
-    if closing then return false end
+    if closing or state.loading then return true end
     local mt = mtime(sync_file)
     local running = sync_running()
     if mt ~= sync_mtime then

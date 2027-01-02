@@ -37,13 +37,18 @@ function M.main(args)
   end
   -- Clicking the Waybar Bluetooth icon again closes the open dropdown.
   if UI.close("bluetooth") then return end
+  -- Query/prime BlueZ before loading lua-lgi/GTK so device info overlaps GTK.
+  local B = require("signal.bluetooth")
+  local prefetch = B.devices_begin()
   UI.acquire("bluetooth")
   local ok_gui, gui = pcall(require, "bluetooth.gui")
   if not ok_gui then
+    B.devices_close(prefetch)
     UI.release("bluetooth")
     error(gui)
   end
-  local ok_run, err = pcall(gui.run)
+  local ok_run, err = pcall(gui.run, { prefetch = prefetch })
+  if not ok_run then B.devices_close(prefetch) end
   UI.release("bluetooth")
   if not ok_run then error(err) end
 end

@@ -13,13 +13,18 @@ function M.main(args)
   end
   -- Clicking the Waybar network icon again closes the open dropdown.
   if UI.close("wifi") then return end
+  -- Start nmcli queries before loading lua-lgi/GTK so they overlap GTK startup.
+  local N = require("signal.network")
+  local prefetch = N.snapshot_begin({ wired = true })
   UI.acquire("wifi")
   local ok_gui, gui = pcall(require, "wifi.gui")
   if not ok_gui then
+    N.snapshot_close(prefetch)
     UI.release("wifi")
     error(gui)
   end
-  local ok_run, err = pcall(gui.run)
+  local ok_run, err = pcall(gui.run, { prefetch = prefetch })
+  if not ok_run then N.snapshot_close(prefetch) end
   UI.release("wifi")
   if not ok_run then error(err) end
 end

@@ -227,7 +227,7 @@ M.REGREET_TARGET = S.CACHE .. "/regreet-target"
 M.REGREET_PATCH = S.ROOT .. "/patches/regreet-0.5.0-signal-login.patch"
 M.REGREET_PATCH_MARKER = "signal-regreet-clean-login-v8"
 M.REGREET_GEOMETRY_PATCH = S.ROOT .. "/patches/regreet-0.5.0-signal-geometry.patch"
-M.REGREET_GEOMETRY_MARKER = "signal-regreet-dynamic-geometry-v8"
+M.REGREET_GEOMETRY_MARKER = "signal-regreet-dynamic-geometry-v9"
 
 function M.regreet_current()
   local bin = D.REGREET_BIN

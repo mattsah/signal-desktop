@@ -32,13 +32,18 @@ function M.main(args)
   end
   -- Clicking the Waybar volume module again closes the open dropdown.
   if UI.close("media") then return end
+  -- Start PipeWire/MPRIS queries before lua-lgi/GTK import so they overlap GTK.
+  local A = require("signal.audio")
+  local prefetch = A.snapshot_begin(true)
   UI.acquire("media")
   local ok_gui, gui = pcall(require, "media.gui")
   if not ok_gui then
+    A.snapshot_close(prefetch)
     UI.release("media")
     error(gui)
   end
-  local ok_run, err = pcall(gui.run)
+  local ok_run, err = pcall(gui.run, { prefetch = prefetch })
+  if not ok_run then A.snapshot_close(prefetch) end
   UI.release("media")
   if not ok_run then error(err) end
 end

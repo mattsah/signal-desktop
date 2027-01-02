@@ -1,7 +1,7 @@
 -- Pure value/change tracking helpers for Signal Settings.
 --
 -- The Settings window routes every configuration edit through a central
--- descriptor table (keys + apply options + immediate hooks). These helpers
+-- descriptor table (keys + apply options + Apply-time hooks). These helpers
 -- compare current raw values against the window's committed snapshot so
 -- reverting a value always clears its pending entry, numeric formatting
 -- differences don't look like changes, and Reset can restore the snapshot.
@@ -41,12 +41,13 @@ function M.dirty(spec, current, baseline)
   return false
 end
 
--- Recompute the set of dirty deferred setting ids from the touched ids.
+-- Recompute the set of dirty setting ids from the touched ids. Every setting
+-- requires explicit Apply now, including hook-only behavior/timing settings.
 function M.pending(touched, current, baseline, resolve)
   local out = {}
   for id in pairs(touched or {}) do
     local spec = resolve(id)
-    if spec and spec.apply and M.dirty(spec, current, baseline) then
+    if spec and M.dirty(spec, current, baseline) then
       out[id] = true
     end
   end

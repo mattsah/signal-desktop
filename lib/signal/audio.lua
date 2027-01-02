@@ -171,7 +171,8 @@ end
 
 -- Fetch volume, outputs and (optionally) MPRIS media state in parallel so the
 -- dropdown opens in one backend round-trip instead of five sequential shells.
-function M.snapshot(with_media)
+-- Begin returns live pipe handles so the CLI can start them before GTK loads.
+function M.snapshot_begin(with_media)
   local handles = {
     volume = io.popen("LC_ALL=C wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null", "r"),
     default = io.popen("LC_ALL=C pactl get-default-sink 2>/dev/null", "r"),
@@ -183,13 +184,32 @@ function M.snapshot(with_media)
       U.shell_quote(M.MEDIA_FORMAT or "{{playerName}}\t{{playerInstance}}\t{{status}}\t{{title}}\t{{artist}}\t{{album}}\t{{mpris:artUrl}}\t{{mpris:length}}\t{{position}}") ..
       " 2>/dev/null", "r")
   end
+  return { handles = handles, with_media = with_media == true }
+end
+
+function M.snapshot_close(prefetch)
+  if not prefetch or not prefetch.handles then return end
+  for _, p in pairs(prefetch.handles) do
+    if p then p:close() end
+  end
+  prefetch.handles = {}
+end
+
+function M.snapshot_finish(prefetch)
+  local handles = prefetch and prefetch.handles or {}
+  if prefetch then prefetch.handles = {} end
   local data = {}
   for key, p in pairs(handles) do data[key] = read_pipe(p) end
   local volume, muted = parse_volume(data.volume)
   local default = trim(data.default or "")
   local outputs = parse_outputs(data.sinks or "", data.cards or "", default)
-  local media = with_media and M.media_from_output(data.media or "") or nil
+  local media = (prefetch and prefetch.with_media) and
+    M.media_from_output(data.media or "") or nil
   return { volume = volume, muted = muted, outputs = outputs, media = media }
+end
+
+function M.snapshot(with_media)
+  return M.snapshot_finish(M.snapshot_begin(with_media))
 end
 
 local function move_streams(sink_name)

@@ -109,7 +109,7 @@ tests["Settings shell prompt tiles are clickable buttons"] = function()
   if not ok_call then error(err, 0) end
 end
 
-tests["Settings profile fields auto-save without a Save button"] = function()
+tests["Settings profile fields stay pending until Apply and Reset/close discard them"] = function()
   if not U.exists("/usr/bin/lua5.3") and not U.which("lua5.3") then return end
   if not (os.getenv("WAYLAND_DISPLAY") or os.getenv("DISPLAY")) then return end
   local tmp = temp_home()
@@ -141,7 +141,7 @@ tests["Settings profile fields auto-save without a Save button"] = function()
       U.shell_quote("SIGNAL_SETTINGS_APP_ID=org.signal.Settings.smoke.profile." ..
         tostring(os.time())) .. " " ..
       U.shell_quote("SIGNAL_SETTINGS_SMOKE_PROFILE_UI=1") .. " " ..
-      U.shell_quote("SIGNAL_SETTINGS_SMOKE_HOLD_MS=1100")
+      U.shell_quote("SIGNAL_SETTINGS_SMOKE_HOLD_MS=2200")
     local cmd = env_prefix .. " timeout 15 " ..
       U.shell_quote(S.ROOT .. "/bin/signal-de-settings") ..
       " --smoke-headless accounts 2>&1"
@@ -155,8 +155,10 @@ tests["Settings profile fields auto-save without a Save button"] = function()
     H.contains(calls, "Signal Smoke", "new profile name sent")
     H.contains(calls, "SetEmail", "profile email saved automatically")
     H.contains(calls, "smoke@example.com", "new profile email sent")
-    H.contains(calls, "SetLocation", "profile location saved automatically")
-    H.contains(calls, "Test Lab", "new profile location sent")
+    H.contains(out, "smoke-profile-ui: pending=true",
+      "profile fields are not written to AccountsService before Apply")
+    H.contains(calls, "SetLocation", "profile location applied on Apply")
+    H.contains(calls, "Test Lab", "new profile location sent on Apply")
   end)
   cleanup(tmp)
   if not ok_call then error(err, 0) end

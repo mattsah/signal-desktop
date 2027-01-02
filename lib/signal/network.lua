@@ -171,28 +171,83 @@ function M.set_wifi(enabled)
   return true
 end
 
--- Returns networks sorted active-first then strongest-first, deduplicated by
--- SSID. All nmcli queries run concurrently in one backend round-trip.
-function M.snapshot()
-  local st = {
+local parse_connections_listing
+local active_ethernet_from_list
+
+local function open_cmd(cmd)
+  return io.popen("LC_ALL=C " .. cmd .. " 2>/dev/null", "r")
+end
+
+-- Start the concurrent nmcli queries now and parse them later. The CLI calls
+-- this before loading the GTK GUI so the commands run while lua-lgi/GTK import;
+-- the dropdown can then paint populated on its first frame.
+function M.snapshot_begin(opts)
+  opts = opts or {}
+  local base = {
     available = M.available(),
     enabled = false, hw_enabled = true,
     ssid = "", device = "", state = "unavailable",
     connection = "",
   }
-  if not st.available then return {}, st end
-  local p_radio = io.popen("LC_ALL=C nmcli -t -f WIFI,WIFI-HW radio 2>/dev/null", "r")
-  local p_devs = io.popen("LC_ALL=C nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>/dev/null", "r")
-  local p_list = io.popen("LC_ALL=C nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY,BSSID device wifi list --rescan no 2>/dev/null", "r")
-  local p_conns = io.popen("LC_ALL=C nmcli -t -f NAME,TYPE connection show 2>/dev/null", "r")
-  local radio = read_pipe(p_radio)
-  local devs = read_pipe(p_devs)
-  local listing = read_pipe(p_list)
-  local conns = read_pipe(p_conns)
-  st = parse_status(radio, devs, listing)
-  if not st.enabled then return {}, st end
-  local saved = parse_saved_connections(conns)
-  return parse_network_listing(listing, st, saved), st
+  if not base.available then
+    return { unavailable = true, status = base }
+  end
+  local handles = {
+    radio = open_cmd("nmcli -t -f WIFI,WIFI-HW radio"),
+    devs = open_cmd("nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status"),
+    list = open_cmd("nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY,BSSID device wifi list --rescan no"),
+    conns = open_cmd("nmcli -t -f NAME,TYPE connection show"),
+  }
+  if opts.wired then
+    handles.eth = open_cmd("nmcli -t -f NAME,UUID,TYPE,DEVICE,ACTIVE,AUTOCONNECT connection show")
+  end
+  return { handles = handles, wired = opts.wired == true }
+end
+
+function M.snapshot_close(prefetch)
+  if not prefetch or not prefetch.handles then return end
+  for _, p in pairs(prefetch.handles) do
+    if p then p:close() end
+  end
+  prefetch.handles = {}
+end
+
+function M.snapshot_finish(prefetch)
+  if not prefetch or prefetch.unavailable then
+    return {}, prefetch and prefetch.status or {
+      available = false, enabled = false, hw_enabled = true,
+      ssid = "", device = "", state = "unavailable", connection = "",
+    }, nil
+  end
+  local h = prefetch.handles or {}
+  prefetch.handles = {}
+  local radio = read_pipe(h.radio)
+  local devs = read_pipe(h.devs)
+  local listing = read_pipe(h.list)
+  local conns = read_pipe(h.conns)
+  local eth_listing = read_pipe(h.eth)
+  local st = parse_status(radio, devs, listing)
+  local networks = {}
+  if st.enabled then
+    local saved = parse_saved_connections(conns)
+    networks = parse_network_listing(listing, st, saved)
+  end
+  local wired = nil
+  if prefetch.wired then
+    wired = active_ethernet_from_list(parse_connections_listing(eth_listing))
+  end
+  return networks, st, wired
+end
+
+-- Returns networks sorted active-first then strongest-first, deduplicated by
+-- SSID. All nmcli queries run concurrently in one backend round-trip.
+function M.snapshot()
+  local networks, st = M.snapshot_finish(M.snapshot_begin())
+  return networks, st
+end
+
+function M.snapshot_with_wired()
+  return M.snapshot_finish(M.snapshot_begin({ wired = true }))
 end
 
 function M.networks()
@@ -287,13 +342,9 @@ function M.connection_group(conn)
   return id, group.label, group.order
 end
 
-function M.connections()
+parse_connections_listing = function(listing)
   local list = {}
-  local st = { available = M.available() }
-  if not st.available then return list, st end
-  local ok, listing = run("nmcli -t -f NAME,UUID,TYPE,DEVICE,ACTIVE,AUTOCONNECT connection show")
-  if not ok then return list, st end
-  for line in (listing .. "\n"):gmatch("(.-)\n") do
+  for line in ((listing or "") .. "\n"):gmatch("(.-)\n") do
     if line ~= "" then
       local f = parse_terse(line)
       local name = trim(f[1])
@@ -319,7 +370,16 @@ function M.connections()
     if a.active ~= b.active then return a.active end
     return a.name:lower() < b.name:lower()
   end)
-  return list, st
+  return list
+end
+
+function M.connections()
+  local list = {}
+  local st = { available = M.available() }
+  if not st.available then return list, st end
+  local ok, listing = run("nmcli -t -f NAME,UUID,TYPE,DEVICE,ACTIVE,AUTOCONNECT connection show")
+  if not ok then return list, st end
+  return parse_connections_listing(listing), st
 end
 
 local function indexed_values(fields, prefix)
@@ -374,13 +434,8 @@ function M.connection_details(uuid)
   return out
 end
 
--- The active ethernet connection providing connectivity (if any), with its
--- IPv4 details, for the network dropdown's wired summary. Returns nil when no
--- ethernet connection is active.
-function M.active_ethernet()
-  local list, st = M.connections()
-  if not st.available then return nil end
-  for _, conn in ipairs(list) do
+active_ethernet_from_list = function(list)
+  for _, conn in ipairs(list or {}) do
     if conn.active and conn.type_name == "802-3-ethernet" then
       local d = M.connection_details(conn.uuid)
       return {
@@ -395,6 +450,15 @@ function M.active_ethernet()
     end
   end
   return nil
+end
+
+-- The active ethernet connection providing connectivity (if any), with its
+-- IPv4 details, for the network dropdown's wired summary. Returns nil when no
+-- ethernet connection is active.
+function M.active_ethernet()
+  local list, st = M.connections()
+  if not st.available then return nil end
+  return active_ethernet_from_list(list)
 end
 
 function M.activate_command(conn)

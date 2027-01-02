@@ -16,6 +16,19 @@ local M = {}
 
 M.TRANSPARENT_CSS = "window { background-color: transparent; background-image: none; }\n"
 
+-- Let the first mapped frame paint before running backend queries. Dropdowns
+-- use this so opening a menu never waits on nmcli, bluetoothctl, pactl or the
+-- calendar bridge before appearing.
+M.DEFER_AFTER_PRESENT_MS = 16
+
+function M.after_present(fn, delay_ms)
+  return GLib.timeout_add(GLib.PRIORITY_DEFAULT,
+    delay_ms or M.DEFER_AFTER_PRESENT_MS, function()
+      fn()
+      return false
+    end)
+end
+
 -- ---------------------------------------------------------------------------
 -- Colors, geometry and text
 -- ---------------------------------------------------------------------------
@@ -315,7 +328,8 @@ function M.primary_monitor()
   local ok_n, n = pcall(function() return display:get_n_monitors() end)
   if not ok_n or type(n) ~= "number" or n <= 0 then return nil end
   local ok_disp, Display = pcall(require, "signal.display")
-  local primary = (ok_disp and Display) and Display.primary_output() or nil
+  local primary = (ok_disp and Display) and
+    Display.primary_output(nil, { cached = true }) or nil
   local model = primary and primary.model
   if model and model ~= "" then
     for i = 0, n - 1 do
@@ -390,7 +404,7 @@ function M.create_surface(opts)
   if not used_monitor_geo then
     local ok_disp, Display = pcall(require, "signal.display")
     if ok_disp and Display then
-      local primary = Display.primary_output()
+      local primary = Display.primary_output(nil, { cached = true })
       if primary then
         local lw, lh = Display.logical_size(primary)
         if lw and lh then

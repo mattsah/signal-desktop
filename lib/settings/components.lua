@@ -103,9 +103,16 @@ end
 -- Option entries and groups
 -- ---------------------------------------------------------------------------
 
+-- Settings rows place the label column on the left and the control on the
+-- right, separated by twice the theme spacing. Every page uses M.row (directly
+-- or via option/entry/toggle/setting/stepper rows) so this gap stays uniform.
+local function row_spacing(m)
+  return m.row_spacing or math.floor(m.spacing * 2 + 0.5)
+end
+
 function M.row(label_text, widget)
   local m = metrics()
-  local box = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.spacing })
+  local box = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = row_spacing(m) })
   local l = label(label_text, "sig-label")
   l:set_size_request(156, -1)
   box:pack_start(l, false, false, 0)
@@ -118,7 +125,7 @@ end
 
 function M.info_row(label_text, value, class)
   local m = metrics()
-  local box = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.spacing })
+  local box = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = row_spacing(m) })
   local l = label(label_text, "sig-label")
   l:set_size_request(156, -1)
   box:pack_start(l, false, false, 0)

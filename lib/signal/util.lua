@@ -72,8 +72,19 @@ end
 
 local mkdir_cache = {}
 
+local function is_directory(path)
+  -- Appending "/." succeeds only for directories, without spawning mkdir/test.
+  local f = io.open(path .. "/.", "r")
+  if f then f:close(); return true end
+  return false
+end
+
 function M.mkdir(path)
   if mkdir_cache[path] then return end
+  if is_directory(path) then
+    mkdir_cache[path] = true
+    return
+  end
   os.execute("mkdir -p " .. M.shell_quote(path))
   mkdir_cache[path] = true
 end

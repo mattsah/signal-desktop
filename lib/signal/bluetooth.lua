@@ -158,11 +158,9 @@ function M.status()
   return parse_status_outputs(show_out, conn_out)
 end
 
--- Known/paired and currently discovered devices, sorted connected/paired first.
--- BlueZ queries (and per-device info lookups) run concurrently.
-function M.devices()
-  local st = {
-    available = M.available(),
+local function empty_status()
+  return {
+    available = false,
     controller = false,
     powered = false,
     discovering = false,
@@ -171,7 +169,14 @@ function M.devices()
     connected_count = 0,
     connected_name = "",
   }
-  if not st.available then return {}, st end
+end
+
+-- Start the BlueZ queries before the GTK GUI loads, then finish parsing after
+-- lua-lgi/GTK import so the dropdown paints populated immediately.
+function M.devices_begin()
+  local st = empty_status()
+  st.available = M.available()
+  if not st.available then return { available = false, status = st } end
   local p_show = io.popen("LC_ALL=C timeout 3 bluetoothctl show 2>/dev/null", "r")
   local p_paired = io.popen("LC_ALL=C timeout 3 bluetoothctl devices Paired 2>/dev/null", "r")
   local p_conn = io.popen("LC_ALL=C timeout 3 bluetoothctl devices Connected 2>/dev/null", "r")
@@ -181,9 +186,8 @@ function M.devices()
   local conn_out = read_pipe(p_conn)
   local devices_out = read_pipe(p_devices)
   st = parse_status_outputs(show_out, conn_out)
-  if not st.available or not st.controller or not st.powered then
-    return {}, st
-  end
+  local pref = { available = true, status = st }
+  if not st.available or not st.controller or not st.powered then return pref end
   local paired_set = parse_filtered_output(paired_out)
   local connected_set = parse_filtered_output(conn_out)
   local candidates = {}
@@ -200,11 +204,33 @@ function M.devices()
         connected = connected, needs_info = needs_info,
       }
       if needs_info then
-        info_handles[#info_handles + 1] = io.popen("LC_ALL=C timeout 3 bluetoothctl info " ..
+        info_handles[#info_handles + 1] = io.popen(
+          "LC_ALL=C timeout 3 bluetoothctl info " ..
           U.shell_quote(addr) .. " 2>/dev/null", "r")
       end
     end
   end
+  pref.candidates = candidates
+  pref.info_handles = info_handles
+  return pref
+end
+
+function M.devices_close(prefetch)
+  if not prefetch or not prefetch.info_handles then return end
+  for _, p in ipairs(prefetch.info_handles) do
+    if p then p:close() end
+  end
+  prefetch.info_handles = {}
+end
+
+function M.devices_finish(prefetch)
+  local st = prefetch and prefetch.status or empty_status()
+  if not prefetch or not prefetch.available or not st.controller or not st.powered then
+    return {}, st
+  end
+  local candidates = prefetch.candidates or {}
+  local info_handles = prefetch.info_handles or {}
+  prefetch.info_handles = {}
   local ih = 1
   local list = {}
   for _, cand in ipairs(candidates) do
@@ -242,6 +268,13 @@ function M.devices()
     return a.name:lower() < b.name:lower()
   end)
   return list, st
+end
+
+-- Known/paired and currently discovered devices, sorted connected/paired first.
+-- BlueZ queries (and per-device info lookups) run concurrently.
+function M.devices()
+  local prefetch = M.devices_begin()
+  return M.devices_finish(prefetch)
 end
 
 function M.set_power(enabled)

@@ -35,7 +35,8 @@ local DEVICE_GLYPHS = {
   ["network-wired"] = "\u{e8be}",
 }
 
-function M.run()
+function M.run(opts)
+  opts = opts or {}
   UIKit.init_app("signal-de-bluetooth", "Bluetooth")
 
   local t = T.load()
@@ -66,10 +67,11 @@ function M.run()
 
   local state = {
     status = {
-      available = B.available(), controller = false, powered = false,
+      available = true, controller = false, powered = false,
       discovering = false, alias = "", address = "",
       connected_count = 0, connected_name = "",
     },
+    loading = opts.prefetch == nil,
     devices = {},
     selected = 0, -- 0 = no device selected (details stay hidden)
     scroll = 0,
@@ -83,12 +85,18 @@ function M.run()
     job = nil,
   }
 
-  local function refresh_devices(preferred_addr)
+  local function refresh_devices(preferred_addr, prefetched)
     local old_addr = state.devices[state.selected] and
       state.devices[state.selected].address
-    local list, st = B.devices()
+    local list, st
+    if prefetched then
+      list, st = B.devices_finish(prefetched)
+    else
+      list, st = B.devices()
+    end
     state.status = st
     state.devices = list
+    state.loading = false
     local target_addr = preferred_addr or old_addr
     if #list == 0 then
       state.selected = 0
@@ -110,9 +118,10 @@ function M.run()
     state.status = B.status()
   end
 
-  refresh_devices()
-  if state.status.powered then pcall(B.start_scan, 6) end
-
+  if opts.prefetch then
+    refresh_devices(nil, opts.prefetch)
+    opts.prefetch = nil
+  end
 
   local closing = false
   local function finish()
@@ -196,7 +205,10 @@ function M.run()
 
     local st = state.status
     local status_text, status_color
-    if not st.available then
+    if state.loading then
+      status_text = "Loading Bluetooth…"
+      status_color = t.muted
+    elseif not st.available then
       status_text = "BlueZ (bluetoothctl) is not available"
       status_color = t.muted
     elseif not st.controller then
@@ -268,7 +280,12 @@ function M.run()
     L.hits[#L.hits + 1] = refresh_rect
     y = y + dev_label_h + gap
 
-    if not st.available then
+    if state.loading then
+      local msg_layout, _, msg_h = layout_text(cr,
+        "Loading devices…", desc_text, inner_w)
+      L.empty = { layout = msg_layout, x = x, y = y, h = msg_h }
+      y = y + msg_h
+    elseif not st.available then
       local msg_layout, _, msg_h = layout_text(cr,
         "Install BlueZ (bluetoothctl) to manage Bluetooth.", desc_text, inner_w)
       L.empty = { layout = msg_layout, x = x, y = y, h = msg_h }
@@ -474,7 +491,7 @@ function M.run()
       finish()
       return true
     end
-    if state.job then return true end
+    if state.job or state.loading then return true end
     local hit = hit_at(x, y)
     if not hit then return true end
     if hit.kind == "toggle" then
@@ -591,7 +608,7 @@ function M.run()
       if dev then activate_device(dev) end
       return true
     elseif k == Gdk.KEY_r then
-      if state.status.powered then pcall(B.start_scan, 6) end
+      if not state.loading and state.status.powered then pcall(B.start_scan, 6) end
       return true
     end
     return false
@@ -605,6 +622,15 @@ function M.run()
     bar_h = bar_h,
     is_closing = function() return closing end,
   })
+
+  -- Fall back to querying BlueZ after paint if no prefetch was supplied;
+  -- otherwise just trigger discovery for later refreshes.
+  UIKit.after_present(function()
+    if closing then return end
+    if state.loading then refresh_devices() end
+    if state.status.powered then pcall(B.start_scan, 6) end
+    area:queue_draw()
+  end)
 
   -- Poll the active bluetoothctl connect job.
   GLib.timeout_add(GLib.PRIORITY_DEFAULT, 140, function()
@@ -638,7 +664,7 @@ function M.run()
   -- Refresh status/device list periodically while browsing/discovering.
   GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, function()
     if closing then return false end
-    if state.mode == "list" and not state.job then
+    if state.mode == "list" and not state.job and not state.loading then
       local keep = state.devices[state.selected] and state.devices[state.selected].address
       refresh_devices(keep)
       area:queue_draw()

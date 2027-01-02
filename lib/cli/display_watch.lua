@@ -26,6 +26,9 @@ local function signature()
   if not ok_disp then return nil end
   local ok_d, data = pcall(Json.decode, out)
   if not ok_d or type(data) ~= "table" then return nil end
+  -- Keep the cross-process outputs cache in sync as soon as hot-plug data is
+  -- visible; Display.write_cache_text is a no-op when nothing changed.
+  pcall(function() Display.write_cache_text(out, data) end)
   local list = {}
   for _, o in pairs(data) do
     if type(o) == "table" then list[#list + 1] = o end

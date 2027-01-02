@@ -25,8 +25,49 @@ end
 
 -- Background worker for wallpaper-selector previews: apply the full wallpaper
 -- and theme while the selector keeps a loading screen over the desktop.
-local function apply_preview(path, done_file)
+local function render_lock_reload()
+  return R.reload(function(line)
+    io.stderr:write("signal-de-wallpaper: " .. tostring(line) .. "\n")
+  end, {
+    silent = true,
+    fade = false,
+    skip_transition = true,
+    skip_wallpaper = true,
+    skip_waybar = true,
+    skip_mako = true,
+    render_fn = function() return T.render_lock() end,
+  })
+end
+
+local function apply_preview(path, done_file, target)
   local ok_run, err_run = xpcall(function()
+    if target == "lockscreen" then
+      local raw = T.load_raw()
+      local updates = {
+        login_use_desktop = "0",
+        login_wallpaper = path,
+      }
+      if not raw.login_wallpaper_mode or raw.login_wallpaper_mode == "" then
+        updates.login_wallpaper_mode = raw.wallpaper_mode or "fill"
+      end
+      T.set_many(updates)
+      local raw2 = T.load_raw()
+      pcall(function()
+        Auto.palette(path, raw2.appearance or "auto", raw2.palette_variant)
+      end)
+      render_lock_reload()
+      pcall(function()
+        require("signal.wallpapers").thumbnail_settings(T.load_raw(), T.load())
+      end)
+      return
+    elseif target == "lockscreen_desktop" then
+      T.set_many({ login_use_desktop = "1" })
+      render_lock_reload()
+      pcall(function()
+        require("signal.wallpapers").thumbnail_settings(T.load_raw(), T.load())
+      end)
+      return
+    end
     T.set_many({ wallpaper = path })
     local raw = T.load_raw()
     if raw.theme_mode == "auto" then
@@ -48,6 +89,9 @@ local function apply_preview(path, done_file)
     if ok then
       pcall(function() require("signal.icon_theme_dynamic").spawn_warm(path) end)
     end
+    pcall(function()
+      require("signal.wallpapers").thumbnail_settings(T.load_raw(), T.load())
+    end)
   end, debug.traceback)
   if not ok_run then
     io.stderr:write("signal-de-wallpaper: preview failed: " .. tostring(err_run) .. "\n")
@@ -60,9 +104,34 @@ end
 -- derived cache (palette, login wallpaper, display-size wallpaper,
 -- palette icon themes and theme outputs) WITHOUT touching any live config, so
 -- the wallpaper/theme swap that follows the fade-out is fast.
-local function prepare_preview(path, done_file)
+local function prepare_preview(path, done_file, target)
   local ok_run, err_run = xpcall(function()
     local raw = T.load_raw()
+    if target == "lockscreen" or target == "lockscreen_desktop" then
+      local ttheme = {}
+      for k, v in pairs(raw) do ttheme[k] = v end
+      local lock_path = path
+      if target == "lockscreen" then
+        ttheme.login_use_desktop = "0"
+        ttheme.login_wallpaper = path
+        if not ttheme.login_wallpaper_mode or ttheme.login_wallpaper_mode == "" then
+          ttheme.login_wallpaper_mode = raw.wallpaper_mode or "fill"
+        end
+      else
+        ttheme.login_use_desktop = "1"
+        lock_path = require("signal.wallpaper").expand(raw.wallpaper)
+      end
+      if lock_path then
+        pcall(function()
+          Auto.palette(lock_path, raw.appearance or "auto", raw.palette_variant)
+        end)
+      end
+      pcall(function() require("signal.login_bg").prepare(ttheme, nil, ttheme) end)
+      pcall(function()
+        require("signal.wallpapers").thumbnail_settings(ttheme, T.load())
+      end)
+      return
+    end
     local pal = Auto.palette(path, raw.appearance, raw.palette_variant)
     local ttheme = {}
     for k, v in pairs(raw) do ttheme[k] = v end
@@ -89,6 +158,10 @@ local function prepare_preview(path, done_file)
     end)
     pcall(function() T.warm_wallpaper_cache(path, nil) end)
     pcall(function() require("signal.icon_theme_dynamic").warm_wallpaper(path) end)
+    -- Warm the tiny Settings Appearance thumbnail previews too.
+    pcall(function()
+      require("signal.wallpapers").thumbnail_settings(ttheme, ttheme)
+    end)
     -- Warm the launcher app cache & icon alias cache so dynamic icons resolve.
     pcall(function() require("signal.apps").visible_entries() end)
   end, debug.traceback)
@@ -102,6 +175,7 @@ end
 function M.main(args)
   local positional = {}
   local preview_path, done_file = nil, nil
+  local preview_target = "desktop"
   local prepare_preview_path = nil
   local prepare_paths = nil
   local prepare_icons = nil
@@ -139,6 +213,9 @@ function M.main(args)
       i = i + 1
     elseif a == "--preview-prepare" then
       prepare_preview_path = args[i + 1]
+      i = i + 1
+    elseif a == "--preview-target" then
+      preview_target = args[i + 1] or "desktop"
       i = i + 1
     elseif a == "--done-file" then
       done_file = args[i + 1]
@@ -211,12 +288,12 @@ function M.main(args)
   end
 
   if prepare_preview_path then
-    prepare_preview(prepare_preview_path, done_file)
+    prepare_preview(prepare_preview_path, done_file, preview_target)
     return
   end
 
   if preview_path then
-    apply_preview(preview_path, done_file)
+    apply_preview(preview_path, done_file, preview_target)
     return
   end
 

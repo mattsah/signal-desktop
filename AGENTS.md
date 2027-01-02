@@ -96,9 +96,8 @@ Runtime locations (never in the source tree):
 ## Core conventions
 
 - **Commands:** `bin/signal-de-<name>` delegates to `lib/cli/<name>.lua`;
-  `bin/signal-de` dispatches `signal-de <subcmd>` (and `sde`/`sde-*` are short aliases). GTK3/lua-lgi commands use
-  `signal.gtk_launcher.run({ cmd, cli, label, log, ... })` under Lua 5.3 +
-  lua-lgi.
+  `bin/signal-de` dispatches `signal-de <subcmd>` (and `sde`/`sde-*` are short aliases). GTK3/lua-lgi bin entry points run directly under
+  `#!/usr/bin/env lua5.3` and call `signal.gtk_launcher.run({ cmd, cli, label, log, ... })` (which still supports a Lua 5.4 fallback re-exec with the resolved `SIGNAL_ROOT`); do not add a shell/Lua 5.4 wrapper hop. `S.VERSION` is lazy and must not spawn git during normal UI startup.
 - **Core modules:** `lib/signal/<topic>.lua` expose pure functions; UI in
   `lib/<app>/gui.lua`; CLI glue in `lib/cli/<name>.lua`.
 - **Parser conventions:** run external tools with `LC_ALL=C` and prefer
@@ -144,7 +143,10 @@ Runtime locations (never in the source tree):
   When adding an app config, write managed theme output under the app's
   `signal-de/` directory and create a one-time user wrapper/overlay that
   includes/imports it (with migration from old wholly generated files), rather
-  than overwriting user-editable files.
+  than overwriting user-editable files. `display.outputs()` persists
+  `~/.config/signal-de/outputs.json` only when its content changes (the theme
+  cache keys on that file's metadata); UI geometry reads the cached snapshot
+  via `{ cached = true }`, and `display-watch` refreshes the cache on hot-plug.
 
 ## Installer rules
 
@@ -295,7 +297,10 @@ Runtime locations (never in the source tree):
   tooltips anchor bottom-center via `config/waybar/center-tooltip.c`
   (`SIGNAL_TOOLTIP_DELAY_MS`, default 3000). The rocket Quick settings icon
   sits next to the settings gear using the same icon rise/sizing and module
-  padding/margins; it opens `signal-de-quick`.
+  padding/margins; it opens `signal-de-quick`. The `custom/window` search module
+  always shows a clickable Material search glyph (switching to a pointer glyph
+  before the focused title/app id when present); it emits Pango markup with
+  `escape=false` and truncates long labels in the script.
   The custom battery module is hidden via `--available` when no battery exists
   (desktops); on laptops it shows the percentage like volume, uses the
   lightning-bolt icon while charging, and puts the charge/remaining estimate in
@@ -395,9 +400,12 @@ Runtime locations (never in the source tree):
   row so empty labels add no height, or the centered clock shifts relative to
   login). `/etc/greetd/niri.kdl` points at the `_greetd`-writable
   `/var/lib/regreet/greeter.niri.kdl` that `signal-de-greeter-apply` rewrites
-  from the selected user's display config (`display.render_blocks`, including
-  per-output scale/mode), seeded from the user's staged Niri config or the
-  default bundle on first install. Greeter compositor stdout/stderr (including
+  (atomically, only when content changes so Niri's file watcher does not reload
+  outputs mid-startup) from the selected user's display config
+  (`display.render_blocks`, including per-output scale/mode), seeded from the
+  user's staged Niri config or the default bundle on first install. ReGreet's
+  dynamic geometry ignores invalid or transient 0x0 monitors and never emits
+  zero-size CSS overrides. Greeter compositor stdout/stderr (including
   the startup-script ReGreet invocation) is redirected to
   `/var/log/regreet/greeter.log` rather than the greeter VT. `signal-de-lock`
   prepares the login wallpaper and avatar before launching its fade or
@@ -439,8 +447,10 @@ Runtime locations (never in the source tree):
   blur-mask overlay (`signal-blur-mask-in` / `signal-blur-mask-out`; the helper
   does so internally) and draw their own surfaces above it; layers in the
   `signal-de-power` / `signal-de-wallpapers` namespaces multiply their alpha by
-  the mask's own clock so panels and mask fade together. While visible the mask
-  blocks pointer/keyboard focus to windows and layers beneath it. Theme
+  the mask's own clock so panels and mask fade together; their mask-in action
+  is deferred until the panel's first frame is painted/committed so the fade
+  always begins with content ready. While visible the mask blocks
+  pointer/keyboard focus to windows and layers beneath it. Theme
   fade-ins hold every output black until all outputs have presented a frame,
   then reveal together from one timestamp. Locked sessions always focus the
   primary lock surface and confine the pointer there; the greeter compositor
@@ -452,36 +462,62 @@ Runtime locations (never in the source tree):
   Added/installed wallpapers are always copied into the hidden library as
   content-hashed files (`<sha1>.<ext>`) and tracked explicitly in
   `wallpapers.list`; derived caches reuse the same content hash plus variant
-  names. The Super+W selector keeps `+` for local file import and adds `−` to
-  remove the selected library copy. It also supports a non-mutating
-  `--select-only` mode (`--current PATH --result-file PATH --pid-file PATH`):
-  it shows only the installed library deck (plus the random die, without
-  add/remove or theme prepare/preview/fades), confirms the selected wallpaper
-  on Enter, Escape, outside click, clicking the selected card, or a
-  double-click on a nearby card, and writes the confirmed path to the result
-  file for a caller setting. Settings' Lockscreen login wallpaper picker uses
-  this mode so the Settings window stays open while picking; the change is
-  tracked as a pending visual setting (`lock_wallpaper`, applied without the
-  desktop fade) and rendered with the lock/login templates and background
-  using the cached lock-wallpaper palette. Lock/login wallpaper changes never
+  names. The Super+W selector has floating Desktop/Lockscreen tabs above the
+  stack (separated by twice the theme spacing), with separate remembered card
+  positions for each tab. The `-`/random/`+` controls stay below the stack; on
+  Lockscreen a `Use Desktop` switch sits
+  underneath and controls `login_use_desktop`, using the shared label-left
+  Cairo toggle layout. While Use Desktop is on, the lockscreen wallpaper
+  scroller fades to 25% opacity (75% transparent, eased fade in/out as the
+  switch/tab changes) to show it is disabled and blocks
+  focusing/hovering/clicking cards as well as the random button until Use
+  Desktop is turned off; normal selector wallpapers stay fully opaque and
+  toggling it off fades the scroller back in.
+  Lockscreen previews/apply use the lock-only renderer without touching desktop theme
+  outputs, GTK settings, or Firefox. `+` opens the grouped cached Wallz gallery, which installs
+  multi-selected picks and has a bottom-right `From File` button (to the left
+  of `Install selected`, whose label includes `(N)` for the selected count)
+  that launches `signal-de-file-picker` and copies the chosen image into the
+  library via `WP.add` (never referencing the original external path). The
+  library grid opens with keyboard focus: arrows/Home/End move, Space toggles
+  selection, Enter installs, and `/` focuses the fuzzy filter (Down from the
+  filter enters the grid). The installer is itself a full-screen transparent
+  layer-shell overlay in the `signal-de-wallpapers` namespace with a centered
+  panel, so it sits above Niri's blur mask and stays focusable when opened from
+  the active selector overlay (and owns/releases the shared mask if opened
+  directly from Settings). Transparent off-primary click-capturer backdrops
+  (`signal-de-wallpapers-backdrop`) match the power menu so clicking the blur
+  mask on another monitor closes/confirms the selector. The selector and
+  gallery keep the transparent selector/no separators conventions. Settings →
+  Appearance begins with a single `Wallpaper` section that explains how the
+  wallpaper drives the overall appearance and has one `Select` button that
+  launches the full tabbed selector. The legacy non-mutating `--select-only`
+  selector mode remains available (`--current PATH --result-file PATH
+  --pid-file PATH`) for caller pickers. Lock/login wallpaper changes never
   target desktop wallpaper outputs, GTK gsettings, or Firefox; those follow
   only the desktop wallpaper and auto/light/dark setting. Clicking
   a wallpaper picker/full selector layer surface must not trigger Niri's
-  Settings click-outside close rule. Settings → Theme → Wallpaper has
-  `Install wallpapers…`, which opens a separate grouped preview window for the
-  cached Wallz collection and installs multi-selected picks into the library.
-  First install clones Wallz and bootstraps three random picks.
+  Settings click-outside close rule. First install clones Wallz and
+  bootstraps three random picks.
   Wallpaper caches live under `~/.cache/signal-de/wallpapers/<sha>/` (palettes,
   thumbnails, backdrop, login composition, output-size `display-v2-*` JPEGs).
   Background workers prepare wallpapers (PID-locked), selected palette/icon
   variants first, including selector card thumbnails at device resolution plus
   cached `0.9×`/`0.8×` and half-step `0.95×`/`0.85×` neighbor sizes; the
+  selector controls apply a selected wallpaper's cached auto palette when the
+  debounced preview starts (desktop/lockscreen target, including Use Desktop
+  mirroring), with the preparing spinner refreshing to that palette; the
   selector shows up to five cards in a linear, non-wrapping deck with discrete
   position-based sizes (hover steps up one cached size), random die button,
-  `600ms` preview debounce, and the target accent on the loading spinner.
-  The external themed `signal-de-file-picker` handles `+`; Escape, Enter,
-  outside click, and close all keep the selected wallpaper (no restore of the
-  previous one). Selector previews fade wallpaper/windows while staying visible
+  `600ms` preview debounce, and the target accent on the loading spinner; the
+  `-`/dice/`+` controls stay visible during preparation, fade out in sync
+  with the start of the 500ms fade-to-black (the preparing spinner appears once
+  they finish fading), and fade back in when the reveal fade-in starts; card
+  selection, hover, random, remove and arrow navigation are locked from the
+  moment preparation starts until the preview finishes.
+  The gallery's `From File` and `+` add paths both copy into the library;
+  Escape, Enter, outside click, and close keep the selected desktop/lockscreen
+  state (no restore of the previous one). Selector previews fade wallpaper/windows while staying visible
   and render in a worker (indicator after 750ms). Reload signals only the
   interactive OpenCode TUI (skip
   `opencode serve --service`, `opencode-pty`, and `run` children), waits
@@ -502,9 +538,18 @@ Runtime locations (never in the source tree):
   compositor); clicking outside closes it. Launcher/window search is also
   1024×820 centered. Sidebar order is About, Account, Date & time, Appearance,
   Behavior, Display, Network, Bluetooth, Applications, Notifications.
-  Appearance includes color mode, colors, style rounding/spacing/padding,
-  window shadows/opacity/animations, wallpaper, a separate Lockscreen section
-  for lock/login wallpaper, icons, fonts, and prompt styles. Behavior includes window focus model/opened-link focus,
+  Appearance starts with a consolidated Wallpaper section: label-column-width
+  cached borderless thumbnails on the left (full-width desktop when Use Desktop
+  is on; otherwise a bottom-right lockscreen thumbnail behind a top-left
+  desktop thumbnail overlapping 50% horizontally and vertically, making both
+  cards larger) and the explanation text plus one `Select` button aligned in
+  the control column on the right.
+  Thumbnails are prewarmed/cached for both desktop and lockscreen modes and
+  refresh when an external selector changes either wallpaper. Below it:
+  Colors (Mode/Source/variants plus an Opacity subsection), Fonts, Style,
+  window Shadows/Animations, and prompt styles. The Icons selector is gone:
+  Signal icons are always generated variants from the active palette.
+  Behavior includes window focus model/opened-link focus,
   lockscreen automation (lock timeout and fade), and power display/suspend idle
   controls. Legacy page requests and saved page state map removed sections
   (`theme`/`windows`/`lockscreen`/`screenlocks` to Appearance, `power` to
@@ -518,41 +563,50 @@ Runtime locations (never in the source tree):
   shadow opacity) always show padded zeros (for example `0.90`). Pages backed
   by daemon state (Bluetooth, Wi-Fi) refresh while visible and cancel poll
   timers when leaving the page.
-  All configuration edits route through the central descriptor registry and
+  Settings label columns sit on the left (156px, including the Wallpaper
+  thumbnails) and controls on the right, separated by twice the theme spacing
+  via the shared row components (`m.row_spacing`). All configuration edits
+  route through the central descriptor registry and
   `change_setting(id, updates, opts)` in `lib/settings/gui.lua` (with pure
   value/diff helpers in `lib/signal/settings_changes.lua`): descriptors own
   raw keys, immediate vs deferred behavior, apply flags, UI rebuilds, and
   specialized fast renderers (`lock`, `clock`), write `theme.conf` atomically,
   and are tracked against the window's committed snapshot so numeric-equivalent
   reverts, multi-key changes (theme mode, lock wallpaper, accent foreground),
-  and re-selects clear pending entries consistently. Pending reloads
-  (`lib/signal/settings_pending.lua`) merge flags/rebuilds/renderer modes and
-  flush once on Apply Now or window close (`Escape` or click-away). All
-  display, theme, and window visual settings (including colors/modes, fonts,
-  rounding, prompt, shadows, opacity, animations, clock formats, wallpapers,
-  avatar and display outputs) remain deferred and apply behind the fade so
-  immediate re-renders never cause sluggishness or geometry jitter; the
-  Settings window keeps its last applied theme/CSS and custom-drawn controls
-  (such as toggle switches) until Apply Now or Reset so pending Mode/palette
-  edits do not recolor the Settings window prematurely; only the Palette preview
-  swatches, pending color inputs, and prompt preview use the preview theme
-  (`T.load({ preview = true })` must not write `theme.auto.conf`). Only
-  non-visual hooks apply immediately. A footer is always present and shows the
-  distinct count of pending changes ("N settings will apply on close [esc]"),
-  empty when there is nothing to apply; Apply Now appears to the right of Reset
-  only when deferred changes exist, and Reset stays right-aligned when Apply
-  Now is absent; the footer text line has single padding above and double
-  padding below. Reset is enabled whenever any touched setting (including
-  immediate ones) differs from the snapshot, restores the config captured when
-  the window opened (plus any avatar backup), and runs the relevant immediate
-  hooks. Non-visual settings (idle timers, fade timing, dim brightness,
-  lock-before-suspend, notifications, app/MIME defaults,
-  network/Bluetooth/account actions, browser-focus/open behavior) take effect
-  immediately through descriptor hooks and are never deferred or counted in
-  the footer; account profile updates rerender login identity without a fade.
+  and re-selects clear pending entries consistently. All Settings edits stay in
+  a process-local draft via `T.set_raw_override()` while the window is open;
+  `theme.conf` and external readers remain on the last applied configuration.
+  Clicking outside or pressing Escape closes Settings and discards every
+  pending edit (including previewed avatar/profile/display changes) by dropping
+  the draft and restoring, never by applying. Only explicit Apply commits the
+  pending draft and applies changes: visual changes coalesce through
+  `lib/signal/settings_pending.lua` and apply behind the fade, while settings
+  that need no fade run their hooks immediately on Apply. Every dirty setting
+  is recorded in the change counter, including hook-only behavior/timing
+  settings (`immediate = true` no longer means apply-on-edit or excluded from
+  pending). The Settings window keeps its last applied theme/CSS and
+  custom-drawn controls (such as toggle switches) until Apply or Reset so
+  pending Mode/palette edits do not recolor it prematurely; only Palette
+  preview swatches, pending color inputs, and prompt preview use
+  `T.load({ preview = true })` (`T.load({ preview = true })` must not write
+  `theme.auto.conf`). A footer is always present and shows the distinct count
+  of pending changes ("N pending change(s) [esc] cancel"), empty when clean;
+  Apply appears to the right of Reset only when pending changes exist, and
+  Reset stays right-aligned when Apply is absent; the footer text line has
+  single padding above and double padding below. Reset is enabled whenever any
+  touched setting differs from the snapshot, restores the draft/baseline and
+  any avatar backup without touching committed config. Non-visual settings
+  (idle timers, fade timing, dim brightness, lock-before-suspend, notifications,
+  browser-focus/open behavior) still require Apply; their hooks then run
+  without a fade. Non-settings actions (network/Bluetooth/account CRUD and
+  sync buttons, app/MIME defaults buttons, update actions) remain direct
+  actions. Account profile updates are written to AccountsService on Apply and
+  rerender login identity then.
   The last section and scroll position persist in
   `~/.cache/signal-de/settings-state` and reopen on the next launch unless an
-  explicit page/section argument or request overrides them. Settings pages
+  explicit page/section argument or request overrides them; switching to a
+  different section resets scroll to top (remembered scroll is only for
+  closing and reopening on that section). Settings pages
   build their UI from the shared GTK components in
   `lib/settings/components.lua` (configured by `lib/settings/gui.lua`): section
   cards and subsection/sub-subsection hierarchy, field/info rows,
@@ -617,7 +671,11 @@ Runtime locations (never in the source tree):
   file/image picker), `signal-de-settings`, `signal-de-icon-themes`, idle
   lock/display/suspend (`signal-de-idle`, `signal-de-screen`,
   `signal-de-suspend`, `signal-de-logout --dry-run`), display config via
-  `display.lua`, login/lock via ReGreet/gtklock.
+  `display.lua`, login/lock via ReGreet/gtklock. Dropdown CLIs prefetch backend
+  snapshots (nmcli, bluetoothctl, pactl/playerctl, cached calendar data) before
+  loading the lua-lgi/GTK GUI so queries overlap GTK import and the first frame
+  is populated; keep the `UIKit.after_present` loading fallback for direct/no-
+  prefetch calls and keep new backend probes off the pre-paint path.
 - **Audio routing:** session links
   `~/.config/pipewire/pipewire-pulse.conf.d/51-signal-switch-on-connect.conf`
   enabling PipeWire's `module-switch-on-connect`, and
@@ -641,7 +699,9 @@ Runtime locations (never in the source tree):
 - **Application defaults:** `apps.lua` discovers `.desktop` entries, maps roles
   (`terminal`, `browser`, `files`, `editor`, `markdown`, `mail`, `calendar`,
   `contacts`, `images`, `video`, `music`), reads/writes `mimeapps.list` and
-  `apps.conf`, reports missing roles. `app_defaults.lua` seeds a fresh
+  `apps.conf`, reports missing roles; the launcher must not call
+  `Apps.refresh()` on every open (the entries cache is validated on load and
+  refreshed by install/prewarm). `app_defaults.lua` seeds a fresh
   Manuscript config with the interface font/size while preserving existing
   configs.
 - **Central installation manifest:** `installed.lua` stores

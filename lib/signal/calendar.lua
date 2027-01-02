@@ -691,6 +691,53 @@ end
 -- Sync and upcoming event collection
 -- ---------------------------------------------------------------------------
 
+-- Cached calendar/mail data for the dropdown's first frame. The CLI computes
+-- this before loading the GTK GUI so the menu paints populated immediately.
+function M.dropdown_snapshot(opts)
+  opts = opts or {}
+  local now = opts.now or os.time()
+  local list = M.upcoming({ cache_only = true, days = 14, now = now })
+  local events = {}
+  for _, ev in ipairs(list) do
+    if (ev["end"] or ev.start) >= now - 3600 then
+      events[#events + 1] = ev
+    end
+  end
+  return {
+    now = now,
+    events = events,
+    mail = M.mail_summary({ cache_only = true }),
+    has_calendars = M.has_calendars(),
+  }
+end
+
+function M.sync_running()
+  local p = io.popen("pgrep -f '[s]ignal-de-calendar --sync' 2>/dev/null")
+  local running = p and p:read("*l")
+  if p then p:close() end
+  return running ~= nil and running ~= ""
+end
+
+-- Spawn a background sync when accounts exist and the cached sync is stale.
+-- Called after the calendar dropdown has painted so account D-Bus/stat probes
+-- never delay opening the menu.
+function M.spawn_sync_if_needed()
+  local has_goa = false
+  local ok_acc, goa = pcall(OA.accounts)
+  if ok_acc and type(goa) == "table" and #goa > 0 then has_goa = true end
+  if #M.load_accounts() == 0 and not has_goa then return false end
+  local sync_file = M.CACHE_DIR .. "/sync.json"
+  local mt = mtime(sync_file) or 0
+  local accounts_mt = mtime(M.ACCOUNTS_FILE) or 0
+  local goa_mt = mtime(S.CONFIG_HOME .. "/goa-1.0/accounts.conf") or 0
+  if os.time() - mt < 60 and mt >= accounts_mt and mt >= goa_mt then
+    return M.sync_running()
+  end
+  if M.sync_running() then return true end
+  U.spawn_detached(U.shell_quote(S.ROOT .. "/bin/signal-de-calendar") .. " --sync")
+  return true
+end
+
 function M.sync(opts)
   opts = opts or {}
   ensure_cache()

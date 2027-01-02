@@ -38,6 +38,7 @@ local ShellPrompt = require("signal.shell_prompt")
 local SettingsPending = require("signal.settings_pending")
 local SettingsChanges = require("signal.settings_changes")
 local Components = require("settings.components")
+local Style = require("settings.style")
 
 local M = {}
 
@@ -94,6 +95,8 @@ local state = {
   original_conf_text = nil,
   avatar_changed = false,
   avatar_backup = nil,
+  pending_profile = nil,
+  applied_profile = nil,
   restore_scroll = nil,
   footer = nil,
   footer_label = nil,
@@ -130,6 +133,17 @@ local function normalize_page(page)
   return PAGE_ALIASES[page] or page
 end
 
+local function wallpaper_signature(raw)
+  raw = raw or {}
+  return table.concat({
+    tostring(raw.wallpaper or ""),
+    tostring(raw.wallpaper_mode or ""),
+    tostring(raw.login_use_desktop or "1"),
+    tostring(raw.login_wallpaper or ""),
+    tostring(raw.login_wallpaper_mode or ""),
+  }, "|")
+end
+
 -- Layout metrics derived directly from the three Layout settings.
 local function metrics()
   local t = state.theme or {}
@@ -148,6 +162,7 @@ local function metrics()
   local scroll_inset = math.floor(window_pad + tb_size / 2 - sb_w / 2 + 0.5)
   return {
     spacing = sp,
+    row_spacing = math.floor(sp * 2 + 0.5),
     padding = pd,
     window_pad = window_pad,
     button_pad = button_pad,
@@ -209,110 +224,8 @@ end
 -- Styling
 -- ---------------------------------------------------------------------------
 
-local GUI_CSS = [=[
-* { font-family: "{{font}}"; font-size: {{font_size}}pt; }
-window, .background { background-color: {{bg}}; color: {{fg}}; }
-/* The window CSS node is the content area under the headerbar; rounding all
-   four corners cuts a rounded notch into the top of the right pane. Round only
-   the bottom corners here; the headerbar rounds the top outer corners. */
-window.csd, window.solid-csd { border-radius: 0 0 {{corner_radius}}px {{corner_radius}}px; }
-decoration { border-radius: {{corner_radius}}px; box-shadow: none; margin: 0; }
-headerbar { background-image: none; background-color: {{bg}}; border: none; border-radius: {{corner_radius}}px {{corner_radius}}px 0 0; box-shadow: none; min-height: {{titlebar_height}}px; padding: 0 {{window_padding}}px; }
-headerbar button { background-image: none; background-color: transparent; border: none; border-radius: 999px; box-shadow: none; color: {{fg}}; text-shadow: none; -gtk-icon-shadow: none; min-width: {{titlebutton_min}}px; min-height: {{titlebutton_min}}px; padding: {{titlebutton_pad}}px; margin: 0 {{spacing}}px; }
-headerbar button:hover { background-color: {{surface_alt}}; color: {{fg}}; }
-headerbar button:active { background-color: {{accent}}; color: {{accent_fg}}; }
-headerbar button.titlebutton.close { background-color: {{surface_alt}}; color: {{fg}}; margin-right: 0; }
-headerbar button.titlebutton.close:hover { background-color: {{border}}; color: {{fg}}; }
-.sig-title { color: {{fg}}; font-weight: 600; }
-.sig-sidebar { background-color: {{bg}}; border-right: none; }
-.sig-side-title { color: {{accent}}; font-weight: 600; }
-.sig-side-version { color: {{muted}}; }
-.sig-card { background-color: {{surface}}; border: none; border-radius: {{corner_radius}}px; }
-.sig-section { color: {{accent}}; font-weight: 600; }
-.sig-subsection, .sig-subsubsection { color: {{fg}}; font-weight: 600; }
-.sig-label { color: {{muted}}; }
-.sig-value { color: {{fg}}; }
-.sig-help { color: {{muted}}; }
-.sig-status { color: {{muted}}; }
-.sig-footer { color: {{muted}}; }
-.sig-status.sig-error { color: {{urgent}}; }
-.sig-value.sig-ok { color: {{fg}}; }
-.sig-value.sig-info { color: {{accent}}; }
-.sig-value.sig-warn { color: {{urgent}}; }
-.sig-value.sig-error { color: {{urgent}}; }
-button.sig-nav, button.sig-pill, button.sig-action { background-image: none; background-color: {{surface_alt}}; color: {{fg}}; border: none; border-radius: {{corner_radius}}px; box-shadow: none; text-shadow: none; -gtk-icon-shadow: none; min-height: 0; padding: {{button_padding_half}}px {{button_padding}}px; }
-button.sig-nav { background-color: transparent; border: none; color: {{muted}}; padding: {{button_padding_half}}px {{button_padding}}px; }
-button.sig-nav:hover { background-color: {{surface_alt}}; color: {{fg}}; }
-button.sig-pill:hover, button.sig-action:hover { background-color: {{border}}; color: {{fg}}; }
-button.sig-nav:checked, button.sig-pill:checked { background-color: {{accent}}; color: {{accent_fg}}; }
-button.sig-action.sig-primary { background-color: {{accent}}; color: {{accent_fg}}; }
-button.sig-action.sig-primary:hover { background-color: {{accent}}; color: {{accent_fg}}; }
-button.sig-action.sig-danger { background-color: {{surface_alt}}; color: {{urgent}}; }
-button.sig-action.sig-danger:hover { background-color: {{urgent}}; color: {{bg}}; }
-button.sig-prompt { background-image: none; background-color: transparent; border: none; border-radius: {{corner_radius}}px; box-shadow: none; padding: 0; margin: 0; min-width: 0; min-height: 0; }
-button.sig-prompt:hover { background-color: transparent; }
-button.sig-prompt:focus { box-shadow: inset 0 0 0 1px {{accent}}; }
-button.sig-conn { background-image: none; background-color: {{surface_alt}}; color: {{fg}}; border: none; border-radius: {{corner_radius}}px; box-shadow: none; text-shadow: none; -gtk-icon-shadow: none; padding: {{button_padding}}px; }
-button.sig-conn:hover { background-color: {{surface}}; }
-button.sig-conn.sig-selected { background-color: {{surface}}; box-shadow: inset 3px 0 0 {{accent}}; }
-.sig-conn-title { color: {{fg}}; font-weight: 600; }
-.sig-conn-sub { color: {{muted}}; }
-.sig-conn-active { color: {{accent}}; }
-.sig-startup { background-color: {{surface_alt}}; border-radius: {{corner_radius}}px; padding: {{button_padding}}px; }
-.sig-startup-title { color: {{fg}}; font-weight: 600; }
-.sig-startup-sub { color: {{muted}}; }
-.sig-stepper { background-color: {{surface_alt}}; border: none; border-radius: {{corner_radius}}px; }
-.sig-stepper button { background-image: none; background-color: transparent; color: {{fg}}; border: none; border-radius: {{corner_radius}}px; box-shadow: none; min-width: 0; min-height: 0; padding: {{button_padding_half}}px {{button_padding}}px; }
-.sig-stepper button:hover { background-color: {{accent}}; color: {{accent_fg}}; }
-.sig-step-value { color: {{fg}}; font-weight: 600; padding: 0 {{spacing}}px; }
-.sig-scale-value { color: {{fg}}; font-weight: 600; }
-button.wp-card { background-image: none; background-color: {{surface_alt}}; color: {{fg}}; border: none; border-radius: {{corner_radius}}px; padding: {{window_padding}}px; box-shadow: none; }
-button.wp-card:hover { background-color: {{surface}}; box-shadow: 0 0 0 1px {{accent}}; }
-button.wp-card.wp-add { background-color: {{surface_alt}}; }
-.wp-add-plus { color: {{accent}}; font-weight: 600; }
-.wp-name { color: {{muted}}; }
-button.wp-card.wp-selected { background-color: {{surface}}; box-shadow: inset 0 0 0 2px {{accent}}; }
-button.wp-card.wp-selected .wp-name { color: {{accent}}; }
-entry, spinbutton { background-image: none; background-color: {{surface_alt}}; color: {{fg}}; border: 1px solid transparent; border-radius: {{corner_radius}}px; box-shadow: none; min-height: 0; padding: {{button_padding_half}}px {{button_padding}}px; }
-entry:focus, spinbutton:focus { border-color: {{accent}}; }
-entry image { margin-right: {{spacing}}px; }
-combobox button { background-image: none; background-color: {{surface_alt}}; color: {{fg}}; border: 1px solid transparent; border-radius: {{corner_radius}}px; box-shadow: none; min-height: 0; padding: {{button_padding_half}}px {{button_padding}}px; }
-combobox button:hover { background-color: {{surface}}; border-color: transparent; }
-combobox arrow { color: {{muted}}; }
-combobox menu menuitem { padding: {{button_padding_half}}px {{button_padding}}px; min-height: 0; border-radius: {{corner_radius}}px; }
-button.sig-picker { background-image: none; background-color: {{surface_alt}}; color: {{fg}}; border: 1px solid transparent; border-radius: {{corner_radius}}px; box-shadow: none; text-shadow: none; -gtk-icon-shadow: none; min-height: 0; padding: {{button_padding_half}}px {{button_padding}}px; }
-button.sig-picker:hover { background-color: {{surface}}; border-color: transparent; }
-button.sig-picker label { color: {{fg}}; }
-popover.sig-popover, popover.sig-popover.background { background-color: {{surface_alt}}; color: {{fg}}; border: 1px solid {{muted}}; border-radius: {{corner_radius}}px; box-shadow: none; padding: 0; }
-.sig-picker-box { padding: {{window_padding}}px; }
-.sig-picker-list, .sig-picker-list viewport { background-color: transparent; border: none; }
-button.sig-picker-item { background-image: none; background-color: transparent; color: {{fg}}; border: none; border-radius: {{corner_radius}}px; box-shadow: none; text-shadow: none; min-height: 0; padding: {{button_padding_half}}px {{button_padding}}px; }
-button.sig-picker-item:hover { background-color: {{accent}}; color: {{accent_fg}}; }
-button.sig-picker-item:hover label { color: {{accent_fg}}; }
-scale trough { background-color: {{surface_alt}}; border: none; border-radius: {{corner_radius}}px; min-height: {{spacing_half}}px; }
-scale highlight { background-color: {{accent}}; border-radius: {{corner_radius}}px; }
-scale slider { background-image: none; background-color: {{accent}}; border: none; border-radius: {{corner_radius}}px; min-width: 16px; min-height: 16px; margin: -{{spacing_half}}px; box-shadow: none; }
-colorbutton button { background-image: none; background-color: {{surface_alt}}; border: 1px solid transparent; border-radius: {{corner_radius}}px; padding: 0; min-width: 34px; min-height: 24px; box-shadow: none; }
-colorbutton button:hover { background-color: {{surface}}; border-color: transparent; }
-switch { background-color: {{surface_alt}}; border: none; border-radius: 999px; min-width: 34px; min-height: 18px; padding: 0; box-shadow: none; }
-switch:checked { background-color: {{accent}}; border: none; }
-switch slider { background-color: {{muted}}; border: none; border-radius: 999px; min-width: 14px; min-height: 14px; margin: 2px; box-shadow: none; }
-switch:checked slider { background-color: {{accent_fg}}; }
-separator { background-color: {{border}}; min-height: 1px; min-width: 1px; }
-scrolledwindow, viewport { background-color: transparent; border: none; }
-scrollbar, scrollbar.vertical, scrollbar.horizontal { background-color: transparent; border: none; padding: 0; margin: 0; }
-scrollbar.vertical { min-width: {{scrollbar_thickness}}px; }
-scrollbar trough { background-color: {{scroll_track_rgba}}; border: none; border-radius: 999px; padding: 0; margin: 0; min-width: {{scrollbar_thickness}}px; }
-scrollbar button, scrollbar button.up, scrollbar button.down, scrollbar button.left, scrollbar button.right { background-image: none; background-color: transparent; border: none; box-shadow: none; -gtk-icon-source: none; color: transparent; min-width: 0; min-height: 0; padding: 0; margin: 0; }
-scrollbar slider { background-color: {{scroll_thumb_rgba}}; border-radius: 999px; min-width: {{scrollbar_thickness}}px; min-height: 24px; margin: 0; border: none; }
-scrollbar slider:hover { background-color: {{accent}}; }
-]=]
-
 local function css_for(t)
-  local m = T.mapping(t)
-  return (GUI_CSS:gsub("{{([%w_]+)}}", function(key)
-    return tostring(m[key] or "")
-  end))
+  return Style.css_for(t)
 end
 
 -- The Settings window itself keeps the last applied/committed theme until Apply
@@ -471,15 +384,15 @@ update_footer = function()
   for _ in pairs(state.pending_changes or {}) do count = count + 1 end
   if count > 0 then
     state.footer_label:set_text(tostring(count) ..
-      (count == 1 and " setting" or " settings") ..
-      " will apply on close [esc]")
+      (count == 1 and " pending change" or " pending changes") ..
+      " [esc] cancel")
   else
     state.footer_label:set_text(" ")
   end
   local resettable = has_resettable_changes()
   if state.apply_button then
-    -- show_all() ignores plain set_visible(false); no_show_all keeps Apply Now
-    -- out of the initial footer layout until deferred changes exist.
+    -- show_all() ignores plain set_visible(false); no_show_all keeps Apply out
+    -- of the initial footer layout until pending changes exist.
     state.apply_button:set_no_show_all(count == 0)
     state.apply_button:set_visible(count > 0)
     state.apply_button:set_sensitive(count > 0)
@@ -597,13 +510,16 @@ local SETTING_SPECS = {
     custom_dirty = function() return state.avatar_changed == true end,
     apply = COMMON_THEME, rebuild = true },
 
-  -- Immediate behavior/timing settings (not counted in the footer).
+  -- Hook-only settings: counted as pending and applied on Apply with their
+  -- hook, without forcing a full desktop fade/render.
   focus_browser_on_open = { keys = { "focus_browser_on_open" }, immediate = true },
   dim_brightness = { keys = { "dim_brightness" }, immediate = true },
   lock_before_suspend = { keys = { "lock_before_suspend" }, immediate = true,
     after_change = refresh_idle_service, on_reset = refresh_idle_service },
   lock_fade_ms = { keys = { "lock_fade_ms" }, immediate = true },
-  profile = { keys = {}, immediate = true, after_change = render_profile_identity },
+  profile = { keys = {}, immediate = true,
+    custom_dirty = function() return state.pending_profile ~= nil end,
+    after_change = render_profile_identity },
 }
 for _, key in ipairs({
   "lock_timeout", "dim_timeout", "screen_off_timeout", "suspend_timeout",
@@ -662,16 +578,18 @@ local function recompute_pending()
   state.pending_apply = nil
   for id in pairs(pending) do
     local spec = setting_spec(id)
-    local opts = descriptor_apply_opts(spec)
-    opts.setting = id
-    state.pending_apply = SettingsPending.merge(state.pending_apply, opts)
+    if spec and not spec.immediate then
+      local opts = descriptor_apply_opts(spec)
+      opts.setting = id
+      state.pending_apply = SettingsPending.merge(state.pending_apply, opts)
+    end
   end
 end
 
--- Apply a settings edit through the central descriptor table. `updates` is a
--- table of raw theme.conf keys written atomically (or nil when a custom writer
--- such as Display.set already wrote the value). Returns false only when an
--- immediate hook reports failure.
+-- Record a settings edit through the central descriptor table. While a window
+-- is open, values are written only to the in-process draft so the committed
+-- theme.conf and external readers stay untouched until Apply. Reverting to the
+-- baseline clears the pending entry automatically.
 local function change_setting(id, updates, opts)
   opts = opts or {}
   local spec = setting_spec(id)
@@ -680,14 +598,13 @@ local function change_setting(id, updates, opts)
   if opts.before_refresh then pcall(opts.before_refresh, updates) end
   state.touched_settings = state.touched_settings or {}
   state.touched_settings[id] = true
-  if spec.immediate then
-    local result = true
-    if spec.after_change then result = spec.after_change(updates, opts) end
-    if opts.after then pcall(opts.after) end
-    if state.window then update_footer() end
-    return result
-  end
   if not state.window then
+    if spec.immediate then
+      local result = true
+      if spec.after_change then result = spec.after_change(updates, opts) end
+      if opts.after then pcall(opts.after) end
+      return result
+    end
     local apply_opts = descriptor_apply_opts(spec)
     for k, v in pairs(opts) do apply_opts[k] = v end
     apply_opts.setting = id
@@ -706,32 +623,7 @@ local function change_setting(id, updates, opts)
   return true
 end
 
--- Apply the coalesced pending changes immediately (the same reload that runs
--- on close), then reset the counter so the footer and Apply button clear.
-local function flush_pending()
-  local pending = state.pending_apply
-  state.pending_apply = nil
-  state.pending_changes = {}
-  state.pending_anon = 0
-  update_footer()
-  if pending then apply_now(pending) end
-end
-
--- Discard every change in this window (pending visual changes and immediate
--- behavior edits) by restoring the config text captured at open and running
--- the affected side-effect hooks.
-local function reset_pending()
-  if not state.window then return end
-  local current_before = T.load_raw()
-  local baseline = state.original_raw or {}
-  local reset_hooks = {}
-  for id in pairs(state.touched_settings or {}) do
-    local spec = setting_spec(id)
-    if spec and spec.immediate and spec.on_reset
-        and SettingsChanges.dirty(spec, current_before, baseline) then
-      reset_hooks[#reset_hooks + 1] = spec.on_reset
-    end
-  end
+local function restore_avatar_snapshot()
   if state.avatar_changed then
     local face = S.HOME .. "/.face"
     if type(state.avatar_backup) == "string" and U.exists(state.avatar_backup) then
@@ -746,28 +638,115 @@ local function reset_pending()
     os.remove(state.avatar_backup)
   end
   state.avatar_backup = nil
-  local text = state.original_conf_text
-  if text then
-    local path = T.conf_path()
-    local tmp = path .. ".tmp." .. tostring(os.time()) .. "." ..
-      tostring(math.random(100000, 999999))
-    if U.write(tmp, text) and os.rename(tmp, path) then
-      -- restored
-    else
-      if U.exists(tmp) then os.remove(tmp) end
-      U.write(path, text)
-    end
-  elseif baseline then
-    local updates = {}
-    for k, v in pairs(baseline) do updates[k] = v end
-    T.set_many(updates)
+end
+
+-- Apply every pending setting. Profile metadata is written first, the complete
+-- draft is committed to theme.conf once, visual changes coalesce through the
+-- normal reload/fade path, and hook-only changes run without forcing a fade.
+local function flush_pending()
+  if not state.window then return false end
+  if state.profile_flush then pcall(state.profile_flush) end
+  local pending_ids = {}
+  for id in pairs(state.pending_changes or {}) do
+    pending_ids[#pending_ids + 1] = id
   end
+  if #pending_ids == 0 then return false end
+  local profile_pending = state.pending_changes.profile == true
+  if profile_pending and state.pending_profile then
+    local p = state.pending_profile
+    local ok, err = UserAccount.update({
+      RealName = p.name, Email = p.email, Location = p.location,
+    })
+    if not ok then
+      set_status("Profile update failed: " .. tostring(err), true)
+      return false
+    end
+    state.applied_profile = { name = p.name, email = p.email, location = p.location }
+    state.pending_profile = nil
+    T.reset_identity_cache()
+  end
+  local draft = state.raw or T.load_raw()
+  local baseline = state.original_raw or {}
+  local updates, keys = {}, {}
+  for k in pairs(draft) do keys[k] = true end
+  for k in pairs(baseline) do keys[k] = true end
+  for k in pairs(keys) do
+    if not SettingsChanges.same_value(draft[k], baseline[k]) then
+      updates[k] = draft[k]
+    end
+  end
+  local visual = state.pending_apply
+  T.clear_raw_override()
+  if next(updates) then T.set_many(updates) end
+  state.raw = T.load_raw()
+  state.pending_apply = nil
+  state.pending_changes = {}
+  state.pending_anon = 0
+  if visual then
+    local ok = apply_now(visual)
+    if not ok then
+      state.original_raw = T.load_raw()
+      state.original_conf_text = U.read(T.conf_path())
+      state.touched_settings = {}
+      T.set_raw_override(state.original_raw)
+      state.raw = T.load_raw()
+      update_footer()
+      return false
+    end
+  else
+    state.original_raw = state.raw
+    state.original_conf_text = U.read(T.conf_path())
+    state.touched_settings = {}
+    state.preview_theme = state.theme
+    update_footer()
+  end
+  local hook_failed = false
+  for _, id in ipairs(pending_ids) do
+    local spec = setting_spec(id)
+    if spec and spec.immediate and spec.after_change then
+      local run = true
+      if id == "profile" then
+        local mode = visual and (visual.render_mode or "full") or nil
+        if visual and mode == "full" then run = false end
+      end
+      if run then
+        local okh, res = xpcall(function()
+          return spec.after_change(nil, {})
+        end, debug.traceback)
+        if not okh or res == false then hook_failed = true end
+      end
+    end
+  end
+  if state.window then
+    state.wallpaper_sig = wallpaper_signature(state.original_raw)
+    T.set_raw_override(state.original_raw)
+    state.raw = T.load_raw()
+    if profile_pending and state.page == "accounts" then rebuild_all() end
+    update_footer()
+  end
+  if hook_failed then
+    set_status("Settings applied with warnings — see logs", true)
+  else
+    set_status("Settings applied")
+  end
+  return not hook_failed
+end
+
+-- Discard every pending edit by dropping the draft overlay and restoring any
+-- previewed avatar; the committed theme.conf was never touched.
+local function reset_pending()
+  if not state.window then return end
+  if state.profile_flush then pcall(state.profile_flush) end
+  state.pending_profile = nil
+  restore_avatar_snapshot()
   state.scale_seq = state.scale_seq + 1
   state.pending_apply = nil
   state.pending_changes = {}
   state.pending_anon = 0
   state.touched_settings = {}
+  state.wallpaper_sig = wallpaper_signature(state.original_raw)
   pcall(function() ShellPrompt.take_force_render() end)
+  T.set_raw_override(state.original_raw)
   state.raw = T.load_raw()
   state.theme = T.load()
   state.applied_theme = state.theme
@@ -775,8 +754,6 @@ local function reset_pending()
   update_footer()
   update_css()
   rebuild_all()
-  for _, fn in ipairs(reset_hooks) do pcall(fn) end
-  pcall(T.render_lock)
   set_status("All changes reset")
 end
 
@@ -998,6 +975,7 @@ local function open_wallpaper_browser()
   end
   local ok_open, err = pcall(Browser.open, {
     parent = state.window,
+    owns_mask = true,
     on_installed = function(count)
       state.raw = T.load_raw()
       set_status("Installed " .. tostring(count) .. " wallpaper" ..
@@ -1596,10 +1574,9 @@ local function prompt_preview_grid(theme, current, on_select)
   return grid
 end
 
-local function append_window_visuals(box)
-  local raw = state.raw
-  local OPACITY_DEFAULTS = { win_opacity = 0.90, win_inactive_opacity = 0.65 }
-  local function make_scale(key, title, opts)
+local OPACITY_DEFAULTS = { win_opacity = 0.90, win_inactive_opacity = 0.65 }
+local function make_scale(key, title, opts)
+    local raw = state.raw or {}
     opts = opts or {}
     local m = metrics()
     local default_value = opts.default or OPACITY_DEFAULTS[key] or 0.90
@@ -1661,7 +1638,10 @@ local function append_window_visuals(box)
       end)
     end
     return box_row
-  end
+end
+
+local function append_window_visuals(box)
+  local raw = state.raw
   local shadow_card = card(box, "Shadows")
   shadow_card:pack_start(toggle_row("Enabled", (raw.niri_shadow or "on") ~= "off",
     function(on)
@@ -1678,10 +1658,6 @@ local function append_window_visuals(box)
       lower = 0, upper = 1, default = 0.40, status_suffix = " shadow opacity",
     })), false, false, 0)
   end)
-
-  local opacity_card = card(box, "Opacity")
-  opacity_card:pack_start(row("Active", make_scale("win_opacity", "Active")), false, false, 0)
-  opacity_card:pack_start(row("Inactive", make_scale("win_inactive_opacity", "Inactive")), false, false, 0)
 
   local function animation_picker(label_text, key, options)
     local cur = tostring(state.raw[key] or options[1].value)
@@ -1718,100 +1694,92 @@ local function append_window_visuals(box)
       group:pack_start(stepper_row("Workspace stiffness", "niri_workspace_stiffness", 100, 2400, 100, {}), false, false, 0)
     end)
 
-  return { shadow_card, opacity_card, anim_card }
+  return { shadow_card, anim_card }
+end
+
+local function make_wallpaper_preview_widget(raw, theme)
+  local width = WP.SETTINGS_THUMB_WIDTH or 156
+  local plan = WP.thumbnail_settings(raw, theme, width)
+  local pixbufs = {}
+  for _, item in ipairs(plan.items) do
+    if item.cache then
+      local ok, pb = pcall(GdkPixbuf.Pixbuf.new_from_file, item.cache)
+      if ok and pb then pixbufs[item.role] = pb end
+    end
+  end
+  local area = Gtk.DrawingArea({
+    width_request = width,
+    height_request = math.max(1, math.floor(plan.height + 0.5)),
+  })
+  area:set_halign(Gtk.Align.START)
+  area:set_valign(Gtk.Align.START)
+  area.on_draw = function(_, cr)
+    local Wd, Hd = area:get_allocated_width(), area:get_allocated_height()
+    local corner = math.max(3, math.floor((metrics().corner or 5) / 2 + 0.5))
+    local sr, sg, sb = Auto.hex_to_rgb((theme and theme.surface_alt) or "#2a2521")
+    local y_offset = math.floor((Hd - plan.height) / 2)
+    for _, item in ipairs(plan.items) do
+      local x = math.floor(item.x + 0.5)
+      local y = math.floor(item.y + 0.5) + y_offset
+      local w = math.min(item.w, Wd - x)
+      local h = math.min(item.h, Hd - y)
+      if w > 0 and h > 0 then
+        cr:save()
+        cr:new_path()
+        rounded_rect(cr, x, y, w, h, corner)
+        cr:clip()
+        local pb = pixbufs[item.role]
+        if pb then
+          local pw, ph = pb:get_width(), pb:get_height()
+          local sc = math.max(w / pw, h / ph)
+          local dw, dh = pw * sc, ph * sc
+          cr:translate(x + (w - dw) / 2, y + (h - dh) / 2)
+          cr:scale(sc, sc)
+          Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+          cr:paint()
+        else
+          cr:set_source_rgb(sr, sg, sb)
+          cr:paint()
+        end
+        cr:restore()
+      end
+    end
+    return true
+  end
+  return area
 end
 
 local function build_appearance(box)
   local raw, t = state.raw, state.theme
   local preview = state.preview_theme or t
 
+  -- Top Wallpaper section: label-column thumbnails on the left (label width),
+  -- with the explanation and Select button aligned to the right/control column.
+  local wallpaper_card = card(box, "Wallpaper")
+  local wm = metrics()
+  local wallpaper_row = Gtk.Box({
+    orientation = Gtk.Orientation.HORIZONTAL, spacing = wm.row_spacing,
+  })
+  wallpaper_row:set_hexpand(true)
+  local wallpaper_thumb = make_wallpaper_preview_widget(raw, state.applied_theme or t)
+  wallpaper_row:pack_start(wallpaper_thumb, false, false, 0)
+  local wallpaper_text = Gtk.Box({
+    orientation = Gtk.Orientation.VERTICAL, spacing = wm.spacing,
+  })
+  wallpaper_text:set_hexpand(true)
+  local wallpaper_blurb = label(
+    "Your wallpaper drives Signal's overall appearance. All you need to do is select your inspiration and we'll take care of the rest.",
+    "sig-help")
+  wallpaper_blurb:set_line_wrap(true)
+  wallpaper_text:pack_start(wallpaper_blurb, false, false, 0)
+  local wallpaper_actions = button_row()
+  wallpaper_actions:pack_start(styled_button("Select", { "sig-action", "sig-primary" },
+    launch_wallpapers), false, false, 0)
+  wallpaper_text:pack_start(wallpaper_actions, false, false, 0)
+  wallpaper_row:pack_start(wallpaper_text, true, true, 0)
+  wallpaper_card:pack_start(wallpaper_row, false, false, 0)
+
   local manual_cards = {}
-  -- Icon theme card: all built-in options are listed; missing ones install
-  -- through the background helper, then become the selected theme.
-  local icon_card = card(box, "Icons")
-  local icon_options, icon_seen, icon_labels = {}, {}, {}
-  local icon_option_entries = IconThemes.options()
-  local function icon_option_label(value)
-    if icon_labels[value] then return icon_labels[value] end
-    for _, opt in ipairs(icon_option_entries) do
-      if opt.value == value then return opt.label end
-    end
-    return value
-  end
-  local function add_icon_option(value)
-    if not value or icon_seen[value] then return end
-    icon_seen[value] = true
-    local label_text = icon_option_label(value)
-    icon_options[#icon_options + 1] = {
-      label = label_text,
-      value = value,
-      detail = IconThemes.available(value) and "Installed" or "Install",
-      search = value .. " icon theme",
-    }
-  end
-  for _, opt in ipairs(icon_option_entries) do
-    icon_labels[opt.value] = opt.label
-    add_icon_option(opt.value)
-  end
-  local icon_current = raw.icon_theme or "signal"
-  local legacy = {
-    ["auto"] = true, papirus = true, tela = true,
-    ["tela-circle"] = true, tela_circle = true,
-    ["candy-icons"] = true, candy = true, ["signal-candy"] = true,
-  }
-  if legacy[icon_current] then icon_current = "signal" end
-  add_icon_option(icon_current)
-
-  local function select_icon_theme(value)
-    if state.icon_job then
-      set_status("Installing " .. state.icon_job.label .. " icon theme…", true)
-      schedule_rebuild()
-      return
-    end
-    local label_text = icon_option_label(value)
-    if IconThemes.available(value) then
-      change_setting("icon_theme", { icon_theme = value })
-      set_status("Icons: " .. label_text)
-      return
-    end
-    U.mkdir(S.LOGS)
-    local log = S.LOGS .. "/icon-theme-install.log"
-    local status = S.LOGS .. "/icon-theme-install.status"
-    local cmd = U.shell_quote(S.ROOT .. "/bin/signal-de-icon-themes") ..
-      " --install " .. U.shell_quote(value)
-    U.spawn(cmd, log, status)
-    state.icon_job = {
-      value = value, label = label_text, log = log, status = status,
-    }
-    set_status("Installing " .. label_text .. " icon theme…")
-    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 180, function()
-      if not state.window then return false end
-      local job = state.icon_job
-      if not job then return false end
-      if not U.exists(job.status) then return true end
-      local code = tonumber((U.read(job.status) or "1"):match("%d+")) or 1
-      local log_text = U.read(job.log) or ""
-      os.remove(job.status)
-      state.icon_job = nil
-      if code == 0 and IconThemes.available(job.value) then
-        change_setting("icon_theme", { icon_theme = job.value })
-        set_status("Icons: " .. job.label .. " installed")
-      else
-        set_status("Could not install " .. job.label .. ": " ..
-          U.log_error_line(log_text, code, "install failed"), true)
-        schedule_rebuild()
-      end
-      return false
-    end)
-  end
-
-  icon_card:pack_start(row("Set", searchable_picker(
-    icon_option_label(icon_current), icon_options, select_icon_theme, {
-      placeholder = "Search icon themes…",
-      height = 180,
-    })), false, false, 0)
-
-
   -- Colors card (Appearance page)
   local theme_card = card(box, "Colors")
   theme_card:pack_start(Components.option_row("Mode", {
@@ -1918,6 +1886,10 @@ local function build_appearance(box)
     end
     core:pack_start(grid, false, false, 0)
   end
+
+  local opacity_group = subsection(theme_card, "Opacity")
+  opacity_group:pack_start(row("Active", make_scale("win_opacity", "Active")), false, false, 0)
+  opacity_group:pack_start(row("Inactive", make_scale("win_inactive_opacity", "Inactive")), false, false, 0)
 
   if raw.theme_mode == "manual" then
     local ansi = card(box, "Terminal")
@@ -2027,85 +1999,16 @@ local function build_appearance(box)
     end
   end
 
-  -- Wallpaper card (clean preview + button rows).
-  local wp_path = WP.expand(raw.wallpaper)
-  local desktop_card = card(box, "Wallpaper")
-  desktop_card:pack_start(row("Preview", wallpaper_preview_row(
-    wp_path, raw.wallpaper_mode or "fill",
-    "Choose", launch_wallpapers, true, {
-      { label = "Install", on_click = open_wallpaper_browser },
-    })), false, false, 0)
-  desktop_card:pack_start(row("Scaling", make_wallpaper_mode_combo(
-    raw.wallpaper_mode or "fill", function(val)
-      if val == T.load_raw().wallpaper_mode then return end
-      change_setting("wallpaper_mode", { wallpaper_mode = val })
-      set_status("Wallpaper scaling: " .. wallpaper_mode_label(val))
-    end, true)), false, false, 0)
-
-  local login_card = card(box, "Lockscreen")
-  local use_desktop = tostring(raw.login_use_desktop or "1") ~= "0"
-  local login_path, login_mode = LoginBg.effective(raw)
-  local function set_login_use_desktop(active)
-    local raw_now = T.load_raw()
-    local updates = { login_use_desktop = active and "1" or "0" }
-    if not active then
-      if not raw_now.login_wallpaper or raw_now.login_wallpaper == "" then
-        updates.login_wallpaper = raw_now.wallpaper
-      end
-      if not raw_now.login_wallpaper_mode or raw_now.login_wallpaper_mode == "" then
-        updates.login_wallpaper_mode = raw_now.wallpaper_mode or "fill"
-      end
-    else
-      local base = state.original_raw or {}
-      if tostring(base.login_use_desktop or "1") ~= "0" then
-        if base.login_wallpaper ~= nil then updates.login_wallpaper = base.login_wallpaper end
-        if base.login_wallpaper_mode ~= nil then
-          updates.login_wallpaper_mode = base.login_wallpaper_mode
-        end
-      end
-    end
-    change_setting("lock_wallpaper", updates, { rebuild = true })
-    set_status("Wallpaper: " .. (active and "matching desktop" or "custom"))
-  end
-
-  login_card:pack_start(toggle_row("Use desktop", use_desktop, function(active)
-    if state.refreshing then return end
-    set_login_use_desktop(active)
-  end), false, false, 0)
-  Components.conditional(login_card, not use_desktop, function(group)
-    group:pack_start(row("Preview", wallpaper_preview_row(
-      login_path, login_mode,
-      "Choose", function()
-        local raw_now = T.load_raw()
-        local extra = { login_use_desktop = "0" }
-        if not raw_now.login_wallpaper_mode or raw_now.login_wallpaper_mode == "" then
-          extra.login_wallpaper_mode = raw_now.wallpaper_mode or "fill"
-        end
-        open_bg_picker("login_wallpaper", "Choose login wallpaper",
-          "Login wallpaper", extra)
-      end, true)), false, false, 0)
-    group:pack_start(row("Scaling", make_wallpaper_mode_combo(login_mode, function(val)
-      local raw_now = T.load_raw()
-      if (raw_now.login_wallpaper_mode or "fill") == val then return end
-      change_setting("lock_wallpaper", { login_wallpaper_mode = val }, { rebuild = true })
-      set_status("Wallpaper scaling: " .. wallpaper_mode_label(val))
-    end, true)), false, false, 0)
-  end)
-
-
   local window_cards = append_window_visuals(box)
 
-  -- Appearance page card order: Colors (and manual colours), Style, window
-  -- Shadows/Opacity/Animations, Wallpaper, Lockscreen, Icon Theme, Fonts,
-  -- Prompt.
-  local order = { theme_card }
+  -- Appearance page card order: Wallpaper, Colors (incl. Opacity, with manual
+  -- Core/Terminal palette cards), Fonts, Style, window Shadows/Animations,
+  -- Prompt. Icons are always generated from the active palette.
+  local order = { wallpaper_card, theme_card }
   for _, b in ipairs(manual_cards) do order[#order + 1] = b end
+  order[#order + 1] = fonts
   order[#order + 1] = style_card
   for _, b in ipairs(window_cards) do order[#order + 1] = b end
-  order[#order + 1] = desktop_card
-  order[#order + 1] = login_card
-  order[#order + 1] = icon_card
-  order[#order + 1] = fonts
   if prompt_card then order[#order + 1] = prompt_card end
   for idx, body in ipairs(order) do
     local widget = body and body:get_parent()
@@ -2953,7 +2856,7 @@ end
 
 local function preview_row(label_text)
   local m = metrics()
-  local box = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.spacing })
+  local box = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = m.row_spacing })
   local l = label(label_text, "sig-label")
   l:set_size_request(156, -1)
   box:pack_start(l, false, false, 0)
@@ -4044,27 +3947,22 @@ local function build_accounts(box)
       set_status("Full name cannot be empty", true)
       return false
     end
-    if full == profile_saved.name and email == profile_saved.email and
-       location == profile_saved.location then
+    local applied = state.applied_profile or profile_saved
+    if full == applied.name and email == applied.email and
+       location == applied.location then
       profile_dirty = false
+      profile_saved = { name = applied.name, email = applied.email,
+        location = applied.location }
+      state.pending_profile = nil
+      change_setting("profile", nil)
       return true
     end
-    local ok, err = UserAccount.update({
-      RealName = full, Email = email, Location = location,
-    })
-    if not ok then
-      set_status("Profile update failed: " .. tostring(err), true)
-      return false
-    end
+    state.pending_profile = { name = full, email = email, location = location }
     profile_saved = { name = full, email = email, location = location }
     profile_dirty = false
-    T.reset_identity_cache()
-    if change_setting("profile", nil) then
-      set_status("Profile updated")
-      return true
-    end
-    set_status("Profile updated — theme refresh failed", true)
-    return false
+    change_setting("profile", nil)
+    set_status("Profile updated — apply to save")
+    return true
   end
 
   local function profile_changed()
@@ -4111,6 +4009,21 @@ local function build_accounts(box)
       name_entry:set_text("Signal Smoke")
       email_entry:set_text("smoke@example.com")
       loc_entry:set_text("Test Lab")
+      return false
+    end)
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 800, function()
+      if not state.window then return false end
+      local log_path = os.getenv("SIGNAL_SMOKE_BUSCTL_LOG") or ""
+      local before = log_path ~= "" and (U.read(log_path) or "") or ""
+      io.stdout:write("smoke-profile-ui: pending=" ..
+        tostring(not before:find("SetRealName", 1, true)) .. "\n")
+      io.stdout:flush()
+      if state.apply_button then
+        local ok_click = pcall(function() state.apply_button:clicked() end)
+        if not ok_click then
+          pcall(function() state.apply_button:emit("clicked") end)
+        end
+      end
       return false
     end)
   end
@@ -4486,7 +4399,7 @@ local function build_about(box)
     Choices.load().browser_integration == nil
   local update_checks = {}
   local browser_check = nil
-  local status_row = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = metrics().spacing })
+  local status_row = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = metrics().row_spacing })
   local status_key = label("Status", "sig-label")
   status_key:set_size_request(156, -1)
   local initial_info = Update.status_info(update_state)
@@ -4512,7 +4425,7 @@ local function build_about(box)
   local update_detail = label(initial_info.detail or "", "sig-help")
   update_detail:set_line_wrap(true)
   update_detail:set_hexpand(true)
-  local detail_row = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = metrics().spacing })
+  local detail_row = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL, spacing = metrics().row_spacing })
   local detail_spacer = label("", "sig-label")
   detail_spacer:set_size_request(156, -1)
   detail_row:pack_start(detail_spacer, false, false, 0)
@@ -5081,12 +4994,23 @@ function M.run(args)
   state.raw = T.load_raw()
   state.original_raw = state.raw
   state.original_conf_text = U.read(T.conf_path())
+  local acct_now = UserAccount.info()
+  state.applied_profile = {
+    name = U.trim(acct_now.real_name or ""),
+    email = U.trim(acct_now.email or ""),
+    location = U.trim(acct_now.location or ""),
+  }
+  state.pending_profile = nil
   state.touched_settings = {}
   state.pending_changes = {}
   state.pending_apply = nil
   state.pending_anon = 0
   state.avatar_changed = false
   state.avatar_backup = nil
+  state.wallpaper_sig = wallpaper_signature(state.original_raw)
+  -- All Settings edits stay in this process-local draft until Apply; external
+  -- readers keep seeing the committed theme.conf.
+  T.set_raw_override(state.original_raw)
   state.sidebar_index = sidebar_index_for(state.page)
   state.provider = Gtk.CssProvider()
   local ok_provider, err_provider = pcall(function()
@@ -5219,8 +5143,12 @@ function M.run(args)
       btn.on_toggled = function(b)
         if state.refreshing then return end
         if not b:get_active() then return end
+        local changed = state.page ~= item.id
         state.page = item.id
         state.sidebar_index = i
+        -- Switching sections starts at the top; saved scroll is only for
+        -- closing and reopening Settings on the same section.
+        if changed then state.restore_scroll = 0 end
         schedule_rebuild()
       end
       side:pack_start(btn, false, false, 0)
@@ -5259,9 +5187,8 @@ function M.run(args)
     footer_label:set_margin_bottom(wm.window_pad)
     footer:pack_start(footer_label, true, true, 0)
     -- Footer actions are right-aligned as a unit. Reset appears for any
-    -- resettable change; Apply Now appears to its right only when deferred
-    -- visual changes need a fade-to-black apply. When Apply Now is absent Reset
-    -- still ends at the right edge.
+    -- resettable change; Apply appears to its right only when pending changes
+    -- exist. When Apply is absent Reset still ends at the right edge.
     local footer_actions = Gtk.Box({ orientation = Gtk.Orientation.HORIZONTAL,
       spacing = wm.spacing })
     footer_actions:set_halign(Gtk.Align.END)
@@ -5271,7 +5198,7 @@ function M.run(args)
     reset_btn:set_margin_bottom(wm.window_pad)
     reset_btn:set_opacity(0)
     reset_btn:set_sensitive(false)
-    local apply_btn = styled_button("Apply Now", { "sig-action", "sig-primary" }, flush_pending)
+    local apply_btn = styled_button("Apply", { "sig-action", "sig-primary" }, flush_pending)
     apply_btn:set_margin_top(wm.padding)
     apply_btn:set_margin_bottom(wm.window_pad)
     apply_btn:set_visible(false)
@@ -5346,14 +5273,31 @@ function M.run(args)
     end
 
     win.on_focus_in_event = function()
-      local raw_now = T.load_raw()
-      if state.raw and raw_now.wallpaper ~= state.raw.wallpaper then
+      local committed = T.load_raw_committed()
+      local sig_now = wallpaper_signature(committed)
+      if state.wallpaper_sig and sig_now ~= state.wallpaper_sig then
+        state.wallpaper_sig = sig_now
         defer(function()
           if not state.window then return end
-          state.theme = T.load()
-          state.applied_theme = state.theme
-          state.preview_theme = state.theme
+          local fresh = T.load_raw_committed()
+          local old_original = state.original_raw or {}
+          local draft = state.raw or fresh
+          local merged = {}
+          for k, v in pairs(fresh) do merged[k] = v end
+          for k, v in pairs(draft) do
+            if not SettingsChanges.same_value(v, old_original[k]) then
+              merged[k] = v
+            end
+          end
+          state.original_raw = fresh
+          state.original_conf_text = U.read(T.conf_path())
+          T.set_raw_override(merged)
           state.raw = T.load_raw()
+          state.applied_theme = T.load_committed()
+          state.theme = state.applied_theme
+          state.preview_theme = T.load({ preview = true })
+          recompute_pending()
+          update_footer()
           update_css()
           rebuild_all()
         end)
@@ -5382,7 +5326,11 @@ function M.run(args)
         state.profile_flush = nil
         pcall(flush)
       end
-      local pending = state.pending_apply
+      -- Clicking outside or pressing Escape discards pending edits: the draft
+      -- overlay is dropped and previewed avatar media is restored.
+      state.pending_profile = nil
+      restore_avatar_snapshot()
+      T.clear_raw_override()
       state.pending_apply = nil
       state.pending_changes = {}
       state.pending_anon = 0
@@ -5393,8 +5341,8 @@ function M.run(args)
       end
       state.scale_seq = state.scale_seq + 1
       if not isolated_ui then UI.release("settings") end
-      -- Clear window state before flushing so deferred refresh callbacks never
-      -- touch widgets that are being destroyed; apply the coalesced changes once.
+      -- Clear window state before returning so queued refresh callbacks never
+      -- touch widgets that are being destroyed. Pending edits are discarded.
       state.window = nil
       state.content_box = nil
       state.scroll_window = nil
@@ -5414,7 +5362,6 @@ function M.run(args)
       state.original_conf_text = nil
       state.touched_settings = {}
       state.external_picker = false
-      if pending then apply_now(pending) end
     end
 
     rebuild_all()

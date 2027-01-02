@@ -98,8 +98,8 @@ end
 -- to the first connected output's size when none is marked primary. The
 -- lock/login background and geometry use this so they render at the primary
 -- monitor's size rather than the alphabetically-first output's.
-function M.primary_logical_size(raw)
-  local out = M.primary_output(raw)
+function M.primary_logical_size(raw, opts)
+  local out = M.primary_output(raw, opts)
   if not out then return nil, nil end
   local w, h = M.logical_size(out)
   if not w or not h then w, h = M.physical_size(out) end
@@ -146,27 +146,73 @@ end
 
 local outputs_cache = { list = nil, live = false, at = 0 }
 
-function M.outputs()
+-- Persist the Niri outputs snapshot without touching its mtime when unchanged:
+-- the theme cache keys on outputs.json metadata, so rewriting identical JSON
+-- used to invalidate every rendered theme cache entry on each UI open.
+function M.write_cache_text(text, data)
+  if not text or text == "" then return false end
+  if type(data) ~= "table" then
+    local ok, decoded = pcall(Json.decode, text)
+    if not ok or type(decoded) ~= "table" then return false end
+    data = decoded
+  end
+  local current = U.read(M.CACHE_FILE)
+  if current == text then return false end
+  U.mkdir(S.USER_CONFIG)
+  local tmp = M.CACHE_FILE .. ".tmp." .. tostring(os.time()) .. "." ..
+    tostring(math.random(100000))
+  if not U.write(tmp, text) then
+    os.remove(tmp)
+    return false
+  end
+  if not os.rename(tmp, M.CACHE_FILE) then
+    os.remove(tmp)
+    return false
+  end
+  return true
+end
+
+function M.read_cache()
+  local cached = U.read(M.CACHE_FILE)
+  if not cached or cached == "" then return nil end
+  local ok, data = pcall(Json.decode, cached)
+  if not ok or type(data) ~= "table" then return nil end
+  local list = normalize(data)
+  if #list == 0 then return nil end
+  return list
+end
+
+function M.outputs(opts)
+  opts = opts or {}
   -- Cache within the current wall-clock second so a single render doesn't
   -- re-query Niri once per output (decode_settings -> profile_key -> outputs).
-  if outputs_cache.list and os.time() == outputs_cache.at then
+  if outputs_cache.list and os.time() == outputs_cache.at and
+     (outputs_cache.live or opts.cached) then
     return outputs_cache.list, outputs_cache.live
+  end
+  -- UI geometry only needs the recent snapshot; display.lua keeps the disk
+  -- cache current from live queries and display-watch on hot-plug.
+  if opts.cached then
+    local cached = M.read_cache()
+    if cached then
+      outputs_cache = { list = cached, live = false, at = os.time() }
+      return cached, false
+    end
   end
   local ok, _, out = U.run("niri-sde msg --json outputs 2>/dev/null", { log = "/dev/null" })
   local list, live
   if ok and out and out ~= "" then
-    local data = Json.decode(out)
-    if type(data) == "table" then
-      U.mkdir(S.USER_CONFIG)
-      U.write(M.CACHE_FILE, out)
-      list, live = normalize(data), true
+    local decoded = Json.decode(out)
+    if type(decoded) == "table" then
+      M.write_cache_text(out, decoded)
+      list, live = normalize(decoded), true
     end
   end
   if not list then
     local cached = U.read(M.CACHE_FILE)
     if cached and cached ~= "" then
-      local data = Json.decode(cached)
-      if type(data) == "table" then list, live = normalize(data), false end
+      local ok_j, data = pcall(Json.decode, cached)
+      if ok_j and type(data) == "table" then list, live = normalize(data), false end
     end
   end
   list = list or {}
@@ -174,13 +220,17 @@ function M.outputs()
   return list, live
 end
 
+function M.cached_outputs()
+  return M.outputs({ cached = true })
+end
+
 -- The stable signature of the currently-connected monitor set. Settings are
 -- keyed by this profile so a monitor's scale/mode/orientation/position follow
 -- the whole configuration and switch when the set changes (e.g. unplugging an
 -- external monitor).
-function M.profile_key()
+function M.profile_key(outputs)
   local names = {}
-  for _, out in ipairs(M.outputs()) do
+  for _, out in ipairs(outputs or M.outputs()) do
     names[#names + 1] = out.key
   end
   table.sort(names)
@@ -203,7 +253,7 @@ end
 -- Decode the full per-profile settings map ({ profile -> { monitor -> settings } }),
 -- migrating the legacy flat (monitor -> settings) format under the current
 -- profile.
-function M.decode_profiles(raw)
+function M.decode_profiles(raw, outputs)
   raw = raw or require("signal.theme").load_raw()
   local value = raw.display_outputs
   if not value or value == "" then return {} end
@@ -220,7 +270,7 @@ function M.decode_profiles(raw)
     end
   end
   if legacy then
-    local profiles = { [M.profile_key()] = decoded }
+    local profiles = { [M.profile_key(outputs)] = decoded }
     -- Persist the migrated nested format so the legacy settings are frozen under
     -- the profile they were captured for, instead of re-wrapping under whatever
     -- profile is active on each later read (e.g. after an unplug).
@@ -256,13 +306,13 @@ function M.encode_profiles(profiles)
 end
 
 -- The current profile's flat per-monitor settings map.
-function M.decode_settings(raw)
+function M.decode_settings(raw, outputs)
   raw = raw or require("signal.theme").load_raw()
-  return M.decode_profiles(raw)[M.profile_key()] or {}
+  return M.decode_profiles(raw, outputs)[M.profile_key(outputs)] or {}
 end
 
-function M.settings_for(out, raw)
-  local stored = M.decode_settings(raw)[out.key] or {}
+function M.settings_for(out, raw, outputs)
+  local stored = M.decode_settings(raw, outputs)[out.key] or {}
   local s = {}
   for key, default in pairs(M.DEFAULTS) do
     local val = stored[key]
@@ -366,11 +416,11 @@ end
 -- The primary output (Waybar target + focus-at-startup). Resolution order:
 -- the check-marked configured primary, then the built-in screen (embedded
 -- DisplayPort), then the first connected output.
-function M.primary_output(raw)
+function M.primary_output(raw, opts)
   raw = raw or require("signal.theme").load_raw()
-  local outputs = M.outputs()
+  local outputs = M.outputs(opts)
   for _, out in ipairs(outputs) do
-    if M.settings_for(out, raw).primary == "on" then return out end
+    if M.settings_for(out, raw, outputs).primary == "on" then return out end
   end
   for _, out in ipairs(outputs) do
     if (out.name or ""):match("^eDP") then return out end

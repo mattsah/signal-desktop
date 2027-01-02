@@ -120,8 +120,51 @@ local function validate_colors(t, path)
   end
 end
 
+-- In-process draft raw config used by Settings while a window is open. Pending
+-- edits never touch theme.conf until Apply; external readers keep seeing the
+-- last applied configuration.
+local raw_override = nil
+
+function M.set_raw_override(raw)
+  if raw == nil then
+    raw_override = nil
+    return
+  end
+  local copy = {}
+  for k, v in pairs(raw) do copy[k] = v end
+  raw_override = copy
+end
+
+function M.clear_raw_override()
+  raw_override = nil
+end
+
+-- Read the committed config/theme, bypassing any Settings draft overlay.
+function M.load_raw_committed()
+  local prev = raw_override
+  raw_override = nil
+  local ok, res = pcall(M.load_raw)
+  raw_override = prev
+  if not ok then error(res, 0) end
+  return res
+end
+
+function M.load_committed(opts)
+  local prev = raw_override
+  raw_override = nil
+  local ok, res, extra = pcall(M.load, opts)
+  raw_override = prev
+  if not ok then error(res, 0) end
+  return res, extra
+end
+
 -- Raw config: non-color preferences + manual fallback colors.
 function M.load_raw()
+  if raw_override then
+    local t = {}
+    for k, v in pairs(raw_override) do t[k] = v end
+    return t
+  end
   local path = M.conf_path()
   local t = parse_conf(path)
   for key, val in pairs(M.DEFAULTS) do
@@ -1550,6 +1593,10 @@ end
 
 -- Batch-update keys in ~/.config/signal-de/theme.conf, preserving comments and ordering.
 function M.set_many(values)
+  if raw_override then
+    for k, v in pairs(values) do raw_override[k] = tostring(v) end
+    return true
+  end
   local path = M.conf_path()
   local text = assert(U.read(path))
   local lines, seen = {}, {}

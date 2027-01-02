@@ -728,6 +728,34 @@ end
 
 -- Version from git ---------------------------------------------------------
 
+tests["JSON decoder handles strings, escapes, unicode, numbers and errors"] = function()
+  local value, err = Json.decode([[{
+    "string": "plain \"quoted\" \\ slash \/ newline\n tab\t",
+    "unicode": "\u00e9\uD83D\uDE00",
+    "numbers": [-12, 3.5, 1e+3, -2.5E-2, 0],
+    "flags": [true, false, null],
+    "empty_obj": {},
+    "empty_arr": []
+  }]])
+  H.ok(value ~= nil, "valid JSON decodes: " .. tostring(err))
+  H.eq(value.string, 'plain "quoted" \\ slash / newline\n tab\t', "escaped string")
+  H.eq(value.unicode, "é😀", "unicode escapes and surrogate pairs")
+  H.eq(value.numbers[1], -12, "negative integer")
+  H.eq(value.numbers[2], 3.5, "decimal")
+  H.eq(value.numbers[3], 1000, "positive exponent")
+  H.eq(value.numbers[5], 0, "zero")
+  H.ok(math.abs(value.numbers[4] + 0.025) < 1e-12, "negative exponent")
+  H.eq(value.flags[1], true, "true")
+  H.eq(value.flags[2], false, "false")
+  H.eq(value.flags[3], nil, "null becomes nil")
+  H.eq(next(value.empty_obj), nil, "empty object")
+  H.eq(#value.empty_arr, 0, "empty array")
+  local bad, bad_err = Json.decode('{"a":}')
+  H.ok(bad == nil and bad_err ~= nil, "invalid JSON returns an error")
+  local trailing = Json.decode("{} trailing")
+  H.ok(trailing == nil, "trailing data is rejected")
+end
+
 tests["version uses the latest version tag plus commits since then"] = function()
   local V = require("signal.version")
   H.eq(V.version_tag("v0.1.0"), "0.1.0")

@@ -14,7 +14,17 @@ for seg in dir:gmatch("[^/]+") do
   elseif seg ~= "." and seg ~= "" then parts[#parts + 1] = seg end
 end
 M.ROOT = "/" .. table.concat(parts, "/")
-M.VERSION = require("signal.version").detect(M.ROOT)
+-- Resolve the git-derived version lazily: most GUI processes never display it,
+-- and spawning git on every launch was pure startup overhead.
+setmetatable(M, {
+  __index = function(t, key)
+    if key == "VERSION" then
+      local value = require("signal.version").detect(t.ROOT)
+      rawset(t, key, value)
+      return value
+    end
+  end,
+})
 
 local home = os.getenv("HOME") or "/root"
 M.HOME = home

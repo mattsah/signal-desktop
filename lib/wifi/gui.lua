@@ -24,7 +24,8 @@ local draw_text = UIKit.draw_text
 local point_in = UIKit.point_in
 local trim = UIKit.trim
 
-function M.run()
+function M.run(opts)
+  opts = opts or {}
   UIKit.init_app("signal-de-wifi", "Wi-Fi")
 
   N.cleanup_secret()
@@ -55,7 +56,8 @@ function M.run()
   local panel_x, panel_top, max_panel_h = UIKit.dropdown_geometry(m, SW, SH, panel_w)
 
   local state = {
-    status = { available = N.available(), enabled = false, ssid = "", state = "" },
+    status = { available = true, enabled = false, ssid = "", state = "" },
+    loading = opts.prefetch == nil,
     networks = {},
     wired = nil,
     scanning = false,
@@ -72,13 +74,19 @@ function M.run()
     caret_on = true,
   }
 
-  local function refresh_networks(preferred_ssid)
+  local function refresh_networks(preferred_ssid, prefetched)
     local old_ssid = state.networks[state.selected] and
       state.networks[state.selected].ssid
-    local list, st = N.snapshot()
+    local list, st, wired
+    if prefetched then
+      list, st, wired = N.snapshot_finish(prefetched)
+    else
+      list, st, wired = N.snapshot_with_wired()
+    end
     state.status = st
     state.networks = list
-    state.wired = N.active_ethernet()
+    state.wired = wired
+    state.loading = false
     if #list > 0 then state.scanning = false end
     local target_ssid = preferred_ssid or old_ssid
     if #list == 0 then
@@ -101,9 +109,12 @@ function M.run()
     state.status = N.status()
   end
 
-  refresh_networks()
-  N.rescan_async()
-
+  -- Prefetched by the CLI before lua-lgi/GTK import, so the first frame can
+  -- already contain the network list and wired summary.
+  if opts.prefetch then
+    refresh_networks(nil, opts.prefetch)
+    opts.prefetch = nil
+  end
 
   local closing = false
   local function finish()
@@ -355,7 +366,12 @@ function M.run()
       }
     end
 
-    if not st.available then
+    if state.loading then
+      local msg_layout, _, msg_h = layout_text(cr, "Loading networks…",
+        desc_text, inner_w)
+      L.empty = { layout = msg_layout, x = x, y = y, h = msg_h }
+      y = y + msg_h
+    elseif not st.available then
       local msg_layout, _, msg_h = layout_text(cr, "Install NetworkManager to manage Wi-Fi.",
         desc_text, inner_w)
       L.empty = { layout = msg_layout, x = x, y = y, h = msg_h }
@@ -682,7 +698,7 @@ function M.run()
       finish()
       return true
     end
-    if state.job then return true end
+    if state.job or state.loading then return true end
     local hit = hit_at(x, y)
     if not hit then return true end
     if hit.kind == "toggle" then
@@ -750,7 +766,7 @@ function M.run()
   end
 
   area.on_scroll_event = function(_, event)
-    if state.mode ~= "list" or #state.networks == 0 then return true end
+    if state.loading or state.mode ~= "list" or #state.networks == 0 then return true end
     local dy = 0
     local ds = tostring(event.direction)
     if event.direction == 0 or ds == "UP" then dy = -1
@@ -865,6 +881,18 @@ function M.run()
     is_closing = function() return closing end,
   })
 
+  -- Fall back to loading NetworkManager state after paint if no prefetch was
+  -- supplied; otherwise just trigger the background rescan.
+  UIKit.after_present(function()
+    if closing then return end
+    if state.loading then refresh_networks() end
+    if state.status.available and state.status.enabled then
+      begin_scan()
+      N.rescan_async()
+    end
+    area:queue_draw()
+  end)
+
   -- Poll the active nmcli connection job.
   GLib.timeout_add(GLib.PRIORITY_DEFAULT, 140, function()
     if closing then return false end
@@ -910,7 +938,7 @@ function M.run()
   -- Refresh the AP list periodically while browsing.
   GLib.timeout_add(GLib.PRIORITY_DEFAULT, 2200, function()
     if closing then return false end
-    if state.mode == "list" and not state.job then
+    if state.mode == "list" and not state.job and not state.loading then
       local keep = state.networks[state.selected] and state.networks[state.selected].ssid
       refresh_networks(keep)
       area:queue_draw()

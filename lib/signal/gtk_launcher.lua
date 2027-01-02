@@ -1,6 +1,6 @@
 -- Re-exec a GTK3/layer-shell command under Lua 5.3 + lua-lgi.
--- The bin/ entry points start with lua5.4 (always available from bootstrap),
--- then hand off to the system Lua 5.3 + lua-lgi or the bundled fallback.
+-- GTK bin entry points start directly under Lua 5.3 (the runtime dependency);
+-- a Lua 5.4 invocation is still handed off to the system Lua 5.3 or fallback.
 local M = {}
 
 local function quote(s)
@@ -30,6 +30,16 @@ local function system_lgi()
          exists("/usr/lib/lua/5.3/lgi/core.so")
 end
 
+local function log_writer(home, opts)
+  local log_dir = home .. "/.cache/signal-de/logs"
+  local log = log_dir .. "/" .. (opts.log or ((opts.cli or "signal") .. ".log"))
+  local function logline(s)
+    local f = io.open(log, "a")
+    if f then f:write(os.date("[%Y-%m-%d %H:%M:%S] ") .. s .. "\n"); f:close() end
+  end
+  return log_dir, log, logline
+end
+
 -- opts: root, cmd (bin/signal-de-* name), cli (module under lib/cli/),
 --       label (human label for errors), log (log filename in ~/.cache/signal-de/logs).
 function M.run(opts)
@@ -38,7 +48,32 @@ function M.run(opts)
 
   if _VERSION == "Lua 5.3" then
     package.path = root .. "/lib/?.lua;" .. root .. "/lib/?/init.lua;" .. package.path
-    require("cli." .. opts.cli).main(args)
+    local home = os.getenv("HOME") or ""
+    local child = os.getenv("SIGNAL_GTK_LAUNCHER_CHILD") == "1"
+    local log_dir, _, logline = log_writer(home, opts)
+    if not child then
+      if not exists(log_dir) then
+        os.execute("mkdir -p " .. quote(log_dir))
+      end
+      logline("launch: " .. table.concat(args, " "))
+    end
+    local ok_load, mod = pcall(require, "cli." .. opts.cli)
+    if not ok_load then
+      local msg = opts.label .. " needs Lua 5.3 + lua-lgi — run ./signal install\n" ..
+        tostring(mod)
+      if not child then logline("exit: ok=false error=" .. tostring(mod)) end
+      io.stderr:write(msg .. "\n")
+      os.exit(1)
+    end
+    local ok_run, err = xpcall(function() mod.main(args) end, debug.traceback)
+    if not child then
+      logline("exit: ok=" .. tostring(ok_run))
+      if not ok_run then logline("error: " .. tostring(err)) end
+    end
+    if not ok_run then
+      io.stderr:write(tostring(err) .. "\n")
+      os.exit(1)
+    end
     return
   end
 
@@ -67,15 +102,13 @@ function M.run(opts)
     env = env .. "GI_TYPELIB_PATH=" .. quote(gi_dir) .. " "
   end
 
-  local log_dir = home .. "/.cache/signal-de/logs"
+  local log_dir, log, logline = log_writer(home, opts)
   if not exists(log_dir) then os.execute("mkdir -p " .. quote(log_dir)) end
-  local log = log_dir .. "/" .. opts.log
-  local function logline(s)
-    local f = io.open(log, "a")
-    if f then f:write(os.date("[%Y-%m-%d %H:%M:%S] ") .. s .. "\n"); f:close() end
-  end
   logline("launch: " .. table.concat(args, " "))
-  local cmd = env .. "exec " .. quote(bin) .. " " .. quote(root .. "/bin/" .. opts.cmd)
+  local cmd = env ..
+    "SIGNAL_ROOT=" .. quote(root) ..
+    " SIGNAL_GTK_LAUNCHER_CHILD=1 " ..
+    "exec " .. quote(bin) .. " " .. quote(root .. "/bin/" .. opts.cmd)
   for i = 1, #args do cmd = cmd .. " " .. quote(args[i]) end
   cmd = cmd .. " 2>> " .. quote(log)
   local ok, how, code = os.execute(cmd)

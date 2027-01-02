@@ -6,6 +6,7 @@ local Gdk = lgi.require("Gdk", "3.0")
 local GLib = lgi.require("GLib", "2.0")
 local GdkPixbuf = lgi.require("GdkPixbuf", "2.0")
 local Pango = lgi.require("Pango", "1.0")
+local GtkLayerShell = lgi.require("GtkLayerShell", "0.1")
 
 local S = require("signal")
 local U = require("signal.util")
@@ -13,6 +14,8 @@ local T = require("signal.theme")
 local WP = require("signal.wallpapers")
 local Wallz = require("signal.wallz")
 local UIKit = require("signal.uikit")
+local Fade = require("signal.fade")
+local Style = require("settings.style")
 
 local M = {}
 
@@ -33,6 +36,24 @@ local ROW_H = CARD_H + GAP
 local HEADER_H = 30
 local THUMB_W = 480
 local THUMB_PIX_H = 270
+
+local browser_provider = nil
+local function install_browser_css(t)
+  local screen = Gdk.Screen.get_default()
+  if not screen then return end
+  if not browser_provider then
+    browser_provider = Gtk.CssProvider()
+    if Gtk.STYLE_PROVIDER_PRIORITY_USER then
+      Gtk.StyleContext.add_provider_for_screen(screen, browser_provider,
+        Gtk.STYLE_PROVIDER_PRIORITY_USER)
+    else
+      Gtk.StyleContext.add_provider_for_screen(screen, browser_provider,
+        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    end
+  end
+  local css = Style.css_for(t)
+  pcall(function() browser_provider:load_from_data(css, #css) end)
+end
 
 local function build_layout(groups)
   local elements = {}
@@ -74,6 +95,7 @@ function M.open(opts)
   opts = opts or {}
   local parent = opts.parent
   local t = T.load()
+  install_browser_css(t)
   local m = UIKit.metrics(t)
   local spacing = m.spacing
   local padding = m.padding
@@ -123,23 +145,75 @@ function M.open(opts)
 
   local elements, cells, content_h = {}, {}, 0
 
+  -- The installer is a layer-shell overlay in the same "signal-de-wallpapers"
+  -- namespace as the selector (kept above the central blur mask by Niri), so it
+  -- stays focusable and usable when opened from the active selector overlay.
+  -- It renders as a full-screen transparent surface with a centered panel so
+  -- clicks outside the panel are swallowed instead of reaching windows below.
+  local screen = Gdk.Screen.get_default()
+  local monitor = UIKit.primary_monitor()
+  local screen_w, screen_h = 1920, 1080
+  if monitor then
+    local ok_g, geo = pcall(function() return monitor:get_geometry() end)
+    if ok_g and geo and (geo.width or 0) > 0 and (geo.height or 0) > 0 then
+      screen_w, screen_h = geo.width, geo.height
+    end
+  end
+  local panel_w = math.min(1024, math.max(480, screen_w - 2 * padding))
+  local panel_h = math.min(820, math.max(360, screen_h - 2 * padding))
+  local owns_mask = opts.owns_mask == true
+  if owns_mask then pcall(Fade.blur_mask_in) end
+
   local win = Gtk.Window({
     title = "Install wallpapers",
-    transient_for = parent,
-    modal = parent ~= nil,
-    default_width = 1024,
-    default_height = 820,
+    type = Gtk.WindowType.TOPLEVEL,
   })
-  win:set_size_request(900, 640)
+  win:set_decorated(false)
+  win:set_app_paintable(true)
+  if screen then
+    local visual = screen:get_rgba_visual()
+    if visual then win:set_visual(visual) end
+  end
+  GtkLayerShell.init_for_window(win)
+  GtkLayerShell.set_namespace(win, "signal-de-wallpapers")
+  GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY)
+  GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.EXCLUSIVE)
+  GtkLayerShell.set_exclusive_zone(win, -1)
+  if monitor then
+    pcall(function() GtkLayerShell.set_monitor(win, monitor) end)
+  end
+  for _, edge in ipairs({
+    GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT,
+    GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM,
+  }) do
+    GtkLayerShell.set_anchor(win, edge, true)
+  end
+  win:get_style_context():add_class("sig-layer-window")
   if parent and parent.get_application then
     local app = parent:get_application()
     if app then pcall(function() win:set_application(app) end) end
   end
+
+  local overlay = Gtk.Box({ orientation = Gtk.Orientation.VERTICAL })
+  overlay:get_style_context():add_class("sig-layer-root")
+  overlay:set_hexpand(true)
+  overlay:set_vexpand(true)
+  overlay:set_halign(Gtk.Align.FILL)
+  overlay:set_valign(Gtk.Align.FILL)
+  win:add(overlay)
+
+  local panel = Gtk.Box({ orientation = Gtk.Orientation.VERTICAL, spacing = 0 })
+  panel:get_style_context():add_class("sig-layer-panel")
+  panel:set_halign(Gtk.Align.CENTER)
+  panel:set_valign(Gtk.Align.CENTER)
+  panel:set_size_request(panel_w, panel_h)
+  overlay:pack_start(panel, true, true, 0)
+
   local hb = Gtk.HeaderBar({ show_close_button = false })
   local title = Gtk.Label({ label = "Install wallpapers" })
   title:get_style_context():add_class("sig-title")
   hb:set_custom_title(title)
-  win:set_titlebar(hb)
+  panel:pack_start(hb, false, false, 0)
 
   local root = Gtk.Box({ orientation = Gtk.Orientation.VERTICAL, spacing = spacing })
   root:set_hexpand(true)
@@ -148,7 +222,7 @@ function M.open(opts)
   root:set_margin_end(padding)
   root:set_margin_top(padding)
   root:set_margin_bottom(padding)
-  win:add(root)
+  panel:pack_start(root, true, true, 0)
 
   local intro = Gtk.Label({
     label = all_installed
@@ -214,6 +288,13 @@ function M.open(opts)
   close_btn:get_style_context():add_class("sig-action")
   footer:pack_start(close_btn, false, false, 0)
 
+  -- Fallback for images outside the Wallz collection, to the left of Install.
+  -- The file is copied into the hidden wallpaper library via WP.add (never
+  -- referenced in place from its original disk location).
+  local from_file_btn = Gtk.Button({ label = "From File" })
+  from_file_btn:get_style_context():add_class("sig-action")
+  footer:pack_start(from_file_btn, false, false, 0)
+
   local install_btn = Gtk.Button({ label = "Install selected" })
   install_btn:get_style_context():add_class("sig-action")
   install_btn:get_style_context():add_class("sig-primary")
@@ -234,6 +315,11 @@ function M.open(opts)
   local area_focused = false
   local view_h = 520
   local closing = false
+  local picker_active = false
+  local picker_poll_id = nil
+  local picker_result_file = S.CACHE .. "/wallpaper-browser-pick.result"
+  local picker_ready_file = S.CACHE .. "/wallpaper-browser-pick.ready"
+  local picker_pid_file = S.CACHE .. "/wallpaper-browser-pick.pid"
   local empty = false
   local search_active = false
 
@@ -242,9 +328,11 @@ function M.open(opts)
       status:set_text(source_missing and "Wallz wallpaper collection is not available"
         or (all_installed and "All Wallz wallpapers are already installed"
           or "Select wallpapers to install"))
+      install_btn:set_label("Install selected")
       install_btn:set_sensitive(false)
     else
       status:set_text(tostring(selected_count) .. " selected")
+      install_btn:set_label("Install selected (" .. tostring(selected_count) .. ")")
       install_btn:set_sensitive(true)
     end
   end
@@ -474,6 +562,13 @@ function M.open(opts)
     area:queue_draw()
   end
 
+  local function focus_grid()
+    if #cells == 0 then return end
+    if focus == 0 then focus = 1 end
+    area:grab_focus()
+    area:queue_draw()
+  end
+
   search.on_changed = rebuild
 
   area.on_focus_in_event = function()
@@ -598,20 +693,122 @@ function M.open(opts)
     end
   end
 
+  local function finish_from_file(path)
+    if picker_poll_id then
+      pcall(GLib.source_remove, picker_poll_id)
+      picker_poll_id = nil
+    end
+    picker_active = false
+    os.remove(picker_result_file)
+    os.remove(picker_ready_file)
+    os.remove(picker_pid_file)
+    if closing then return end
+    if path and path ~= "" then
+      local ok_add, res = WP.add(path)
+      if not ok_add then
+        status:set_text("Could not add wallpaper: " .. tostring(res))
+        win:show_all()
+        win:present()
+        area:queue_draw()
+        return
+      end
+      if opts.on_installed then
+        local ok_cb, err_cb = pcall(opts.on_installed, 1, { res })
+        if not ok_cb then
+          io.stderr:write("signal-de-settings: wallpaper install callback: " ..
+            tostring(err_cb) .. "\n")
+        end
+      end
+      win:destroy()
+      return
+    end
+    win:show_all()
+    win:present()
+    GLib.idle_add(GLib.PRIORITY_DEFAULT, function()
+      if closing then return false end
+      focus_grid()
+      area:queue_draw()
+      return false
+    end)
+  end
+
+  local function choose_from_file()
+    if picker_active or closing then return end
+    local bin = S.ROOT .. "/bin/signal-de-file-picker"
+    if not U.exists(bin) then
+      status:set_text("File picker is not installed")
+      return
+    end
+    U.mkdir(S.CACHE)
+    U.mkdir(S.LOGS)
+    os.remove(picker_result_file)
+    os.remove(picker_ready_file)
+    os.remove(picker_pid_file)
+    local inner = "exec " .. U.shell_quote(bin) ..
+      " --title " .. U.shell_quote("Add Wallpaper") ..
+      " --images" ..
+      " --result-file " .. U.shell_quote(picker_result_file) ..
+      " --ready-file " .. U.shell_quote(picker_ready_file) ..
+      " --pid-file " .. U.shell_quote(picker_pid_file) ..
+      " >> " .. U.shell_quote(S.LOGS .. "/file-picker.log") ..
+      " 2>&1 < /dev/null"
+    os.execute("setsid sh -c " .. U.shell_quote(inner) ..
+      " >/dev/null 2>&1 < /dev/null &")
+    picker_active = true
+    local hidden = false
+    local started = GLib.get_monotonic_time()
+    picker_poll_id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, function()
+      if closing then
+        picker_poll_id = nil
+        return false
+      end
+      if not hidden and U.exists(picker_ready_file) then
+        win:hide()
+        hidden = true
+      end
+      if U.exists(picker_result_file) then
+        local text = U.read(picker_result_file) or ""
+        local first = U.trim(text:match("^[^\n]*") or "")
+        picker_poll_id = nil
+        finish_from_file(first)
+        return false
+      end
+      local pid = tonumber(U.read(picker_pid_file) or "")
+      if pid then
+        if not U.exists("/proc/" .. tostring(pid)) then
+          picker_poll_id = nil
+          finish_from_file(nil)
+          return false
+        end
+      elseif (GLib.get_monotonic_time() - started) / 1000000 > 5 then
+        picker_poll_id = nil
+        finish_from_file(nil)
+        return false
+      end
+      return true
+    end)
+  end
+
   install_btn.on_clicked = function()
     install_selected()
+  end
+  from_file_btn.on_clicked = function()
+    choose_from_file()
   end
   close_btn.on_clicked = function()
     win:destroy()
   end
 
-  win.on_key_press_event = function(_, event)
+  local function handle_key(event)
     local k = event.keyval
     if k == Gdk.KEY_Escape then
       win:destroy()
       return true
     elseif k == Gdk.KEY_Return or k == Gdk.KEY_KP_Enter then
       install_selected()
+      return true
+    elseif k == Gdk.KEY_slash and not search:has_focus() then
+      search:grab_focus()
       return true
     elseif area_focused and (k == Gdk.KEY_Left or k == Gdk.KEY_Right or
         k == Gdk.KEY_Up or k == Gdk.KEY_Down or k == Gdk.KEY_space or
@@ -625,11 +822,36 @@ function M.open(opts)
       elseif k == Gdk.KEY_End then set_focus(#cells)
       end
       return true
-    elseif k == Gdk.KEY_Down then
-      adj:set_value(clamp_scroll(adj:get_value() + 60))
+    elseif area_focused and k == Gdk.KEY_Page_Down then
+      adj:set_value(clamp_scroll(adj:get_value() + view_h * 0.85))
       return true
-    elseif k == Gdk.KEY_Up then
-      adj:set_value(clamp_scroll(adj:get_value() - 60))
+    elseif area_focused and k == Gdk.KEY_Page_Up then
+      adj:set_value(clamp_scroll(adj:get_value() - view_h * 0.85))
+      return true
+    end
+    return false
+  end
+
+  area.on_key_press_event = function(_, event) return handle_key(event) end
+  win.on_key_press_event = function(_, event) return handle_key(event) end
+
+  -- Keep the filter usable by click or [/] while preserving direct grid
+  -- keyboard navigation: Down from the filter enters the focused grid.
+  search.on_key_press_event = function(_, event)
+    local k = event.keyval
+    if k == Gdk.KEY_Down then
+      focus_grid()
+      return true
+    elseif k == Gdk.KEY_Escape then
+      if (search:get_text() or "") ~= "" then
+        search:set_text("")
+        focus_grid()
+      else
+        win:destroy()
+      end
+      return true
+    elseif k == Gdk.KEY_Return or k == Gdk.KEY_KP_Enter then
+      install_selected()
       return true
     elseif k == Gdk.KEY_Page_Down then
       adj:set_value(clamp_scroll(adj:get_value() + view_h * 0.85))
@@ -643,6 +865,14 @@ function M.open(opts)
 
   win.on_destroy = function()
     closing = true
+    if picker_poll_id then
+      pcall(GLib.source_remove, picker_poll_id)
+      picker_poll_id = nil
+    end
+    os.remove(picker_result_file)
+    os.remove(picker_ready_file)
+    os.remove(picker_pid_file)
+    if owns_mask then pcall(Fade.blur_mask_out) end
     if parent then
       GLib.idle_add(GLib.PRIORITY_DEFAULT, function()
         if parent and parent.present then
@@ -655,8 +885,13 @@ function M.open(opts)
   end
 
   win:show_all()
-  search:grab_focus()
   rebuild()
+  GLib.idle_add(GLib.PRIORITY_DEFAULT, function()
+    if closing then return false end
+    focus_grid()
+    area:queue_draw()
+    return false
+  end)
   return win
 end
 

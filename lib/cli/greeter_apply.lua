@@ -1,8 +1,8 @@
 -- `signal-de-greeter-apply <user>`: resolve and apply the selected user's login
 -- display config (scale/primary) at login time. Runs inside the greetd Niri
--- compositor (as _greetd), re-rendering the greeter Niri config for the user
--- and reloading the compositor so the greeter follows the selected user's
--- primary. Invoked by the ReGreet patch on user-selection and output-set change.
+-- compositor (as _greetd), re-rendering the greeter Niri config only when it
+-- actually changes so Niri's watcher does not reload output config mid-startup.
+-- Invoked by the ReGreet patch on user-selection and output-set change.
 local S = require("signal")
 local U = require("signal.util")
 local G = require("signal.greeter")
@@ -78,8 +78,25 @@ function M.main(args)
   if not U.exists(out_dir) then U.mkdir(out_dir) end
   if not U.exists(out_dir) then out_dir = S.HOME end
   local path = out_dir .. "/greeter.niri.kdl"
-  if U.write(path, content) then
-    os.execute("chmod 644 " .. U.shell_quote(path) .. " 2>/dev/null")
+  -- Only touch the watched config when content changes: rewriting the same
+  -- bytes updates mtime and makes Niri reload its output config, which resets
+  -- the greeter's monitor to a transient invalid 0x0 state.
+  if U.read(path) ~= content then
+    local tmp = path .. ".tmp." .. tostring(os.time()) .. "." ..
+      tostring(math.random(100000, 999999))
+    local wrote = U.write(tmp, content)
+    if wrote then
+      os.execute("chmod 644 " .. U.shell_quote(tmp) .. " 2>/dev/null")
+      if os.rename(tmp, path) then
+        wrote = true
+      else
+        os.remove(tmp)
+        wrote = nil
+      end
+    end
+    if not wrote and U.write(path, content) then
+      os.execute("chmod 644 " .. U.shell_quote(path) .. " 2>/dev/null")
+    end
   end
 
   print("greeter apply: " .. user .. " -> " .. dir ..

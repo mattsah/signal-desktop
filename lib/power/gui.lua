@@ -265,6 +265,27 @@ function M.run()
     return true
   end
 
+  -- The panel sits above the central blur mask and Niri multiplies its layer
+  -- alpha by the mask alpha. Start the mask fade only after the panel's first
+  -- frame has been drawn and committed, so the panel does not appear already
+  -- partway through the mask fade while GTK is still mapping/rendering.
+  local mask_started = false
+  local mask_scheduled = false
+  local function start_mask_after_paint()
+    if mask_started or closing then return end
+    mask_started = true
+    Fade.blur_mask_in()
+  end
+  local function schedule_mask_after_paint()
+    if mask_started or mask_scheduled then return end
+    mask_scheduled = true
+    GLib.idle_add(GLib.PRIORITY_DEFAULT, function()
+      mask_scheduled = false
+      start_mask_after_paint()
+      return false
+    end)
+  end
+
   area.on_draw = function(w, cr)
     local alloc = w:get_allocation()
     if alloc.width <= 0 or alloc.height <= 0 then return true end
@@ -273,7 +294,9 @@ function M.run()
     cr:paint()
     cr:restore()
     cr:set_operator(cairo.Operator.OVER)
-    return draw(w, cr)
+    local ok = draw(w, cr)
+    schedule_mask_after_paint()
+    return ok
   end
 
   local function hit_at(x, y)
@@ -342,8 +365,8 @@ function M.run()
   win.on_key_press_event = function(_, event) return handle_key(event) end
 
   -- Map the off-primary capturers first (they are transparent input-only
-  -- surfaces), then start the mask immediately before the main panel maps so
-  -- its fade-in starts from zero in lockstep with the compositor mask.
+  -- surfaces), then present the main panel. Its first draw starts the mask
+  -- fade so both the panel and blur mask begin from zero together.
   for _, backdrop in ipairs(backdrops) do
     UIKit.present(backdrop, {
       realize = false,
@@ -354,7 +377,6 @@ function M.run()
       end,
     })
   end
-  Fade.blur_mask_in()
   UIKit.present(surface, {
     realize = false,
     is_closing = function() return closing end,

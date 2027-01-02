@@ -863,7 +863,15 @@ tests["gtklock is source-built with a dynamic-geometry patch"] = function()
   H.contains(lock, "GTKLOCK_BIN", "lock prefers the source-built gtklock")
   -- ReGreet (greeter) gets the matching runtime geometry patch too.
   local rpatch = assert(U.read(S.ROOT .. "/patches/regreet-0.5.0-signal-geometry.patch"))
-  H.contains(rpatch, "signal-regreet-dynamic-geometry-v8", "regreet geometry marker present")
+  H.contains(rpatch, "signal-regreet-dynamic-geometry-v9", "regreet geometry marker present")
+  H.contains(rpatch, "skipping dynamic geometry for invalid monitor",
+    "regreet skips invalid monitors instead of applying zero geometry")
+  H.contains(rpatch, "skipping dynamic geometry for zero-size monitor",
+    "regreet ignores transient 0x0 monitor geometry")
+  H.contains(rpatch, "let keep_existing = chosen.is_none()",
+    "regreet retains its previous valid monitor across transient list changes")
+  H.contains(rpatch, "if geom.width() <= 0 || geom.height() <= 0",
+    "regreet only selects monitors with real geometry")
   H.contains(rpatch, "display: &Display",
     "regreet enumerates monitors from the window's own display")
   H.contains(rpatch, "choose_monitor(&display, &sender)",
@@ -962,6 +970,10 @@ tests["greeter apply records the resolved config without a live reload"] = funct
   -- fullscreen on the user's primary instead of the first monitor.
   H.contains(src, "--primary", "resolver supports the --primary query")
   H.contains(src, "primary_output", "resolver resolves the primary from stored prefs")
+  H.contains(src, "if U.read(path) ~= content then",
+    "resolver avoids rewriting unchanged greeter Niri config")
+  H.contains(src, "os.rename(tmp, path)",
+    "resolver writes changed greeter Niri config atomically")
 end
 
 tests["login wallpaper fit maps to the ReGreet BgFit vocabulary"] = function()
@@ -1645,14 +1657,57 @@ tests["Wallz catalog groups folders and the browser/minus controls are wired"] =
     if not ok then error("Wallz catalog test failed:\n" .. tostring(out), 0) end
     H.contains(out, "WALLZ_OK", "catalog parser")
     local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
-    H.contains(gui, '{ label = "Install", on_click = open_wallpaper_browser }',
-      "Settings has install wallpapers button")
-    H.contains(gui, 'require, "settings.wallpaper_browser"',
-      "Settings opens wallpaper browser")
+    H.contains(gui, 'local wallpaper_card = card(box, "Wallpaper")',
+      "Appearance has the consolidated top Wallpaper section")
+    H.contains(gui, "All you need to do is select your inspiration",
+      "Wallpaper section explains the generated appearance")
+    H.contains(gui, 'styled_button("Select"', "Wallpaper section has Select button")
     local browser = assert(U.read(S.ROOT ..
       "/lib/settings/wallpaper_browser.lua"))
     H.contains(browser, "COLS = 3", "browser uses three preview columns")
     H.contains(browser, "Install selected", "browser has install button")
+    H.contains(browser, 'label = "From File"', "browser has From File button")
+    local from_pack = assert(browser:find("footer:pack_start(from_file_btn", 1, true))
+    local install_pack = assert(browser:find("footer:pack_start(install_btn", 1, true))
+    H.ok(from_pack < install_pack, "From File sits to the left of Install selected")
+    H.contains(browser, "signal-de-file-picker",
+      "browser From File launches the current file picker")
+    H.contains(browser, "WP.add(path)",
+      "browser From File copies the chosen image into the library")
+    H.contains(browser, 'lgi.require("GtkLayerShell", "0.1")',
+      "wallpaper installer uses layer-shell surfaces")
+    H.contains(browser, 'GtkLayerShell.set_namespace(win, "signal-de-wallpapers")',
+      "wallpaper installer uses the overlay namespace above the blur mask")
+    H.contains(browser, "GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY)",
+      "wallpaper installer sits in the overlay layer above blur masking")
+    H.contains(browser, "GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.EXCLUSIVE)",
+      "wallpaper installer takes exclusive keyboard focus above the mask")
+    H.contains(browser, "GtkLayerShell.set_exclusive_zone(win, -1)",
+      "wallpaper installer reserves no exclusive output edge")
+    H.contains(browser, 'add_class("sig-layer-panel")',
+      "wallpaper installer centers its panel over a transparent overlay")
+    H.contains(browser, "owns_mask = opts.owns_mask == true",
+      "direct Settings opener can own the shared blur mask")
+    H.contains(browser, "if owns_mask then pcall(Fade.blur_mask_out) end",
+      "blur mask releases when a mask-owning installer closes")
+    H.contains(browser, 'install_btn:set_label("Install selected (" .. tostring(selected_count) .. ")")',
+      "Install selected button shows the selected wallpaper count")
+    H.contains(browser, 'install_btn:set_label("Install selected")',
+      "Install selected button clears the count when none are selected")
+    H.contains(browser, "local function focus_grid()",
+      "wallpaper library grid can be focused from the filter or on open")
+    H.contains(browser, "area.on_key_press_event = function(_, event) return handle_key(event) end",
+      "focused library grid receives keyboard navigation directly")
+    H.contains(browser, "elseif k == Gdk.KEY_space then toggle_focus()",
+      "space toggles selection of the focused wallpaper")
+    H.contains(browser, "if k == Gdk.KEY_Left then move_focus(-1, 0)",
+      "arrow keys move wallpaper library focus")
+    H.contains(browser, "elseif k == Gdk.KEY_slash and not search:has_focus()",
+      "slash moves keyboard focus to the wallpaper filter")
+    H.contains(browser, "if k == Gdk.KEY_Down then\n      focus_grid()",
+      "Down from the filter enters the focused wallpaper grid")
+    H.contains(browser, "focus_grid()\n    area:queue_draw()",
+      "installer opens with keyboard focus on the library grid")
     H.contains(browser, "Wallz.hash_index()",
       "browser filters installed wallpapers using hashes")
     H.contains(browser, "installed[hash]", "browser skips installed hashes")
@@ -1702,9 +1757,41 @@ tests["Wallz catalog groups folders and the browser/minus controls are wired"] =
     H.contains(sel, "select_random", "selector supports random selection")
     H.contains(sel, "random_hit", "selector wires random button clicks")
     H.contains(sel, "if preview_loading then",
-      "selector hides controls as soon as preview loading starts")
+      "selector disables controls as soon as preview loading starts")
+    H.contains(sel, "local CONTROLS_FADE_OUT_DURATION = Fade.THEME_FADE_OUT_MS / 1000",
+      "round controls fade out on the fade-to-black timing")
+    H.contains(sel, "local CONTROLS_FADE_IN_DURATION = Fade.THEME_FADE_IN_MS / 1000",
+      "round controls fade in on the reveal timing")
+    H.contains(sel, "local controls_fade_duration = CONTROLS_FADE_OUT_DURATION",
+      "control fades track their fade-out/fade-in duration")
+    H.contains(sel, "local function animate_controls_alpha(target)",
+      "round controls animate their opacity")
+    H.contains(sel, "preview_loading = true\n    hover_card_index = nil\n    start_loading_indicator()",
+      "prepare phase keeps the round controls visible until apply starts")
+    H.contains(sel, "if ok_fade and ev then faded = true end\n    animate_controls_alpha(0)",
+      "round controls fade out synchronized with the fade to black")
+    H.contains(sel, "Fade.action({ \"signal-fade-in\" })\n      preview_niri_held = false\n      animate_controls_alpha(1)",
+      "round controls fade in synchronized with the reveal fade-in")
+    H.contains(sel, "if preview_loading and preview_show_dots and controls_alpha <= 0.001 then",
+      "preparing spinner waits for the controls to finish fading out")
+    H.contains(sel, "local control_alpha = controls_alpha * (disabled and 0.5 or 1)",
+      "control drawing respects the fade-in/out opacity")
     H.contains(sel, "apply_preview_theme_early(path)",
       "selector previews target accent on the loading indicator early")
+    H.contains(sel, "local function apply_preview_theme_early(path, opts)",
+      "selector cached-palette helper returns cache hits and redraws")
+    H.contains(sel, "return apply_preview_theme_early(path)",
+      "selected palette helper adopts a cached target palette")
+    H.contains(sel, "local function selected_palette_path()",
+      "selector resolves desktop/lockscreen palette targets")
+    H.ok(select(2, sel:gsub("apply_selected_palette%(%)", "")) >= 2,
+      "preview completion and spinner hooks apply cached palettes")
+    H.contains(sel, "apply_selected_palette()\n      preview_show_dots = true",
+      "preparing spinner refreshes the cached target palette before appearing")
+    assert(not sel:find("apply_selected_palette()\n    area:queue_draw()\n    preview_selected_if_needed()", 1, true),
+      "selection/tab/refresh palette changes wait for the debounced preview")
+    assert(not sel:find("selected = new_sel\n    tab_selected[active_tab] = selected\n    apply_selected_palette()", 1, true),
+      "card selection waits for the preview debounce before recoloring controls")
     H.contains(sel, "Preparing theme…",
       "selector names background theme generation under the spinner")
     H.contains(sel, "close_keep_selection = apply_selected",
@@ -1719,7 +1806,7 @@ tests["Wallz catalog groups folders and the browser/minus controls are wired"] =
       "select-only mode hides the add control")
     H.contains(sel, "not select_only and { x = minus_x",
       "select-only mode hides the remove control")
-    H.contains(sel, "draw_round_control(random_x, random_hover, \"die\")",
+    H.contains(sel, "draw_round_control(random_x, random_hover and not random_disabled, \"die\",",
       "select-only mode keeps the random die control")
     local sel_cli = assert(U.read(S.ROOT .. "/lib/cli/wallpaper_selector.lua"))
     H.contains(sel_cli, "--select-only", "selector CLI exposes select-only mode")
@@ -1743,11 +1830,76 @@ tests["Wallz catalog groups folders and the browser/minus controls are wired"] =
     H.contains(selector, "remove_selected", "selector has remove action")
     H.contains(selector, "minus_hit", "selector draws minus control")
     H.contains(selector, "WP.remove(path)", "selector removes library wallpaper")
-    H.contains(selector, "bin/signal-de-file-picker",
-      "selector launches external file picker")
-    H.contains(selector, "--result-file", "selector reads picker result file")
-    assert(not selector:find("draw_picker", 1, true),
-      "selector no longer embeds picker drawing")
+    H.contains(selector, 'text = "Desktop"', "selector has Desktop tab")
+    H.contains(selector, 'text = "Lockscreen"', "selector has Lockscreen tab")
+    H.contains(selector, "local tab_gap = math.max(4, math.floor(spacing * 2 + 0.5))",
+      "Desktop/Lockscreen tabs are separated by twice the theme spacing")
+    H.contains(selector, "tab_selected", "selector tracks separate tab selections")
+    H.contains(selector, "switch_tab(tab_id)", "tabs switch the selector stack")
+    H.contains(selector, 'label_text = "Use Desktop"',
+      "Lockscreen tab has Use Desktop switch")
+    H.contains(selector, "toggle_lock_use_desktop",
+      "Use Desktop switch toggles login_use_desktop")
+    H.contains(selector, "local DECK_DISABLED_ALPHA = 0.25",
+      "Use Desktop fades the lockscreen scroller to 25% opacity (75% transparent)")
+    H.contains(selector, "local DECK_FADE_DURATION = 0.18",
+      "scroller enable/disable uses an eased opacity fade")
+    H.contains(selector, "alpha = alpha * deck_alpha",
+      "card rendering applies only the disabled deck fade, keeping normal cards opaque")
+    H.not_contains(selector, "CARD_ALPHA",
+      "selector wallpapers are not globally transparent")
+    H.contains(selector, "local function deck_input_disabled()",
+      "Use Desktop disables lockscreen deck input")
+    H.ok(select(2, selector:gsub("if deck_input_disabled%(%) or preview_loading or preview_job_active then return end", "")) >= 3,
+      "selection, random and navigation are locked while a preview prepares/applies")
+    H.contains(selector, "if deck_input_disabled() or preview_loading or preview_job_active then\n          return true",
+      "clicking a wallpaper during preview is swallowed without changing selection")
+    H.contains(selector, "if not deck_input_disabled() and not preview_loading and not preview_job_active then",
+      "wallpaper hover is disabled during preview")
+    H.contains(selector, "hover_card_index = nil\n    start_loading_indicator()",
+      "preview start clears card hover state")
+    H.ok(select(2, selector:gsub("if deck_input_disabled%(%) or preview_loading or preview_job_active then return end", "")) >= 3,
+      "selection, random and navigation are disabled while Use Desktop is on or previewing")
+    H.contains(selector, "if not deck_input_disabled() then select_random() end",
+      "random control is inert while Use Desktop is on")
+    H.contains(selector, "if deck_input_disabled() or preview_loading or preview_job_active then",
+      "disabled lockscreen cards swallow clicks instead of closing the selector")
+    H.contains(selector, "if not deck_input_disabled() and not preview_loading and not preview_job_active then",
+      "disabled lockscreen cards ignore pointer hover")
+    H.contains(selector, "if random_hit and not deck_input_disabled() then",
+      "random button ignores hover while Use Desktop is on")
+    H.contains(selector, "local function deck_alpha_for(tab, use_desktop, only_select)",
+      "scroller opacity target follows the active tab and Use Desktop state")
+    H.contains(selector, "animate_deck_alpha(deck_alpha_for(active_tab, lock_use_desktop, select_only))",
+      "tab switches and Use Desktop toggles animate scroller opacity")
+    H.contains(selector, "alpha = alpha * deck_alpha",
+      "wallpaper cards render with the scroller opacity fade")
+    H.contains(selector, "local sw_h, sw_w, sw_knob = UIKit.toggle_size(m.base_font, spacing)",
+      "Use Desktop switch uses the shared Cairo toggle geometry")
+    H.contains(selector, "UIKit.draw_toggle(cr, switch_toggle, lock_use_desktop, t, {",
+      "Use Desktop switch uses the shared Cairo toggle renderer")
+    H.contains(selector, "local total_w = lw + spacing + sw_w",
+      "Use Desktop lays out label left and toggle right like other toggles")
+    H.contains(selector, "local switch_toggle = nil",
+      "Use Desktop tracks the switch hover rect separately from its click row")
+    H.contains(selector, "preview_job_target", "previews track desktop vs lockscreen target")
+    H.contains(selector, "open_gallery", "plus opens the Wallz gallery")
+    H.contains(selector, 'require, "settings.wallpaper_browser"',
+      "selector opens the existing Install/Wallz gallery")
+    assert(not selector:find("bin/signal-de-file-picker", 1, true),
+      "selector no longer launches the file picker directly")
+    local sel_cli2 = assert(U.read(S.ROOT .. "/lib/cli/wallpaper_selector.lua"))
+    H.contains(sel_cli2, "--preview-target",
+      "selector preview workers receive a wallpaper target")
+    H.contains(sel_cli2, "lockscreen_desktop",
+      "selector supports Use Desktop lockscreen previews")
+    H.contains(sel_cli2, "login_use_desktop",
+      "selector persists Use Desktop and lockscreen settings")
+    local wallpaper_cli = assert(U.read(S.ROOT .. "/lib/cli/wallpaper.lua"))
+    H.contains(wallpaper_cli, "--preview-target",
+      "wallpaper preview worker accepts desktop/lockscreen targets")
+    H.contains(wallpaper_cli, "render_fn = function() return T.render_lock() end",
+      "lockscreen preview worker uses the lock-only renderer")
     local picker_bin = assert(U.read(S.ROOT .. "/bin/signal-de-file-picker"))
     H.contains(picker_bin, 'cli = "file_picker"', "file picker bin delegates to CLI")
     local picker_cli = assert(U.read(S.ROOT .. "/lib/cli/file_picker.lua"))
@@ -1765,33 +1917,15 @@ tests["Wallz catalog groups folders and the browser/minus controls are wired"] =
       "picker drops stale offscreen thumbnail jobs")
     H.contains(picker_gui, "normalize_start", "picker validates start directory")
     local settings_gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
-    local bg_start = settings_gui:find("local function open_bg_picker", 1, true) or 1
-    local bg_next = settings_gui:find("local WALLPAPER_MODES", bg_start, true) or bg_start
-    local bg_picker = settings_gui:sub(bg_start, bg_next)
-    H.contains(bg_picker, "--select-only",
-      "Settings login wallpaper picker uses selector select-only mode")
-    H.contains(bg_picker, "settings-wallpaper-pick.result",
-      "Settings login wallpaper picker reads a selector result file")
-    H.contains(bg_picker, "signal-de-wallpapers",
-      "Settings login wallpaper picker uses the wallpaper selector app")
-    H.contains(gui, "state.external_picker = true",
-      "Settings keeps itself open while the external selector runs")
-    H.contains(gui, "if state.external_picker then return false end",
-      "Settings focus-out auto-close waits for the external selector")
-    H.contains(gui, "if state.external_picker then return true end",
-      "Settings ignores Escape while the external selector is open")
-    H.contains(gui, "local pending_result = nil",
-      "Settings waits for the picker process to exit before clearing protection")
+    H.contains(gui, "state.external_picker = false",
+      "Settings has external-picker protection state")
     H.contains(gui, 'render = "lock"',
       "Lock/login wallpaper changes use the lock-only renderer descriptor")
     H.contains(gui, 'opts.render_mode == "lock"',
       "Settings maps the lock renderer mode to theme.render_lock")
-    H.contains(gui, "pcall(T.render_lock)",
-      "Reset still refreshes lock/login templates with the lock-only renderer")
-    H.contains(gui, '"Choose", launch_wallpapers, true, {',
-      "Desktop wallpaper button label is Choose")
-    H.contains(gui, '"Choose", function()',
-      "Lockscreen wallpaper button label is Choose")
+    H.contains(gui, "T.set_raw_override(state.original_raw)",
+      "Reset restores the draft from the committed snapshot without touching files")
+    H.contains(settings_gui, 'styled_button("Select"', "Select launches wallpapers")
     local theme = assert(U.read(S.ROOT .. "/lib/signal/theme.lua"))
     H.contains(theme, "local actual = gsettings_get(schema_key)",
       "gsettings sync verifies live values instead of trusting cache")
@@ -1799,8 +1933,6 @@ tests["Wallz catalog groups folders and the browser/minus controls are wired"] =
       "lock-only theme renderer exists")
     H.contains(theme, "LOCK_TEMPLATES[pair[3]] and template_enabled(pair[1])",
       "lock-only render touches only lock/login templates")
-    H.ok(not bg_picker:find("Gtk.FileChooserDialog", 1, true),
-      "Settings login wallpaper picker no longer opens a file chooser")
     local session = assert(U.read(S.ROOT .. "/lib/signal/session.lua"))
     H.contains(session, "signal-de-file-picker",
       "session installs file picker command link")
@@ -1858,10 +1990,20 @@ tests["Settings Behavior and Appearance pages own the moved sections"] = functio
 
   local appearance_start = assert(gui:find("local function build_appearance", 1, true))
   local appearance = gui:sub(appearance_start, behavior_start - 1)
-  H.contains(appearance, 'local login_card = card(box, "Lockscreen")',
-    "lockscreen wallpaper is a separate Lockscreen section in Appearance")
-  H.contains(appearance, 'order[#order + 1] = login_card',
-    "Lockscreen section follows Wallpaper in Appearance")
+  H.contains(appearance, 'local wallpaper_card = card(box, "Wallpaper")',
+    "Appearance has a single top Wallpaper section")
+  H.contains(appearance, "Your wallpaper drives Signal's overall appearance. All you need to do is select your inspiration",
+    "Wallpaper section explains how the wallpaper drives appearance")
+  H.not_contains(appearance, "still make more tweaks",
+    "Wallpaper section omits the extra tweaks sentence")
+  H.contains(appearance, 'styled_button("Select"',
+    "Wallpaper section has one Select button")
+  H.contains(appearance, 'local order = { wallpaper_card, theme_card }',
+    "Wallpaper section is first on Appearance")
+  H.not_contains(appearance, 'local login_card = card(box, "Lockscreen")',
+    "separate Lockscreen wallpaper section removed")
+  H.not_contains(appearance, 'local desktop_card = card(box, "Wallpaper")',
+    "old wallpaper preview/scaling card removed")
   H.contains(appearance, 'append_window_visuals(box)',
     "window visuals are included in Appearance")
   H.contains(appearance, 'local theme_card = card(box, "Colors")\n  theme_card:pack_start(Components.option_row("Mode", {',
@@ -1869,11 +2011,32 @@ tests["Settings Behavior and Appearance pages own the moved sections"] = functio
   H.not_contains(appearance, 'card(box, "Appearance")',
     "redundant Appearance section removed")
   H.not_contains(appearance, 'mode_card', "no standalone Mode card remains")
+  H.contains(appearance, 'opacity_group = subsection(theme_card, "Opacity")',
+    "Opacity moved under Colors")
+  H.contains(appearance, 'row("Active", make_scale("win_opacity", "Active"))',
+    "Active window opacity lives under Colors")
+  H.not_contains(appearance, 'local icon_card = card(box, "Icons")',
+    "Icons section removed (always palette-generated Signal variants)")
+  H.contains(appearance, 'order[#order + 1] = fonts\n  order[#order + 1] = style_card',
+    "Fonts moved above Style")
+  H.contains(appearance, 'local wallpaper_thumb = make_wallpaper_preview_widget(raw, state.applied_theme or t)',
+    "Wallpaper section shows cached thumbnail previews in the label column")
+  H.contains(appearance, 'wallpaper_row:pack_start(wallpaper_thumb, false, false, 0)',
+    "Wallpaper thumbnails occupy the label column width")
+  H.contains(appearance, 'wallpaper_row:pack_start(wallpaper_text, true, true, 0)',
+    "Wallpaper explanation and Select align in the control column")
+  H.contains(gui, "local function make_wallpaper_preview_widget(raw, theme)",
+    "Settings defines the label-width wallpaper preview widget")
+  H.contains(gui, "WP.thumbnail_settings(raw, theme, width)",
+    "Wallpaper preview uses cached settings thumbnails")
+  H.contains(gui, "local function wallpaper_signature(raw)",
+    "Settings tracks committed wallpaper state for preview refresh")
   local visuals_start = assert(gui:find("local function append_window_visuals", 1, true))
   local visuals = gui:sub(visuals_start, appearance_start - 1)
   H.contains(visuals, 'card(box, "Shadows")', "Shadows moved to Appearance")
-  H.contains(visuals, 'card(box, "Opacity")', "Opacity moved to Appearance")
   H.contains(visuals, 'card(box, "Animations")', "Animations moved to Appearance")
+  H.not_contains(visuals, 'card(box, "Opacity")',
+    "Opacity is no longer a separate window card")
   H.not_contains(gui, "local function build_windows",
     "empty Windows page removed")
   H.not_contains(gui, "local function build_power",
@@ -1914,7 +2077,15 @@ tests["Settings pages and dropdowns reuse shared UI components"] = function()
   }) do
     H.contains(comp, "function M." .. fn, "components module exports " .. fn)
   end
+  H.contains(comp, "local function row_spacing(m)",
+    "components centralize the label-to-control row gap")
+  H.contains(comp, "spacing = row_spacing(m)",
+    "shared rows separate labels and controls by twice the theme spacing")
   local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+  H.contains(gui, "row_spacing = math.floor(sp * 2 + 0.5)",
+    "Settings metrics expose twice-spacing row gap")
+  H.contains(gui, "orientation = Gtk.Orientation.HORIZONTAL, spacing = wm.row_spacing",
+    "Wallpaper thumbnails use twice-spacing gap to the text column")
   H.contains(gui, 'local Components = require("settings.components")',
     "Settings gui uses the shared component module")
   for _, call in ipairs({
@@ -2900,8 +3071,12 @@ tests["power menu masks every monitor and closes on any backdrop click"] = funct
     "power backdrop closes on a click outside the menu")
   H.contains(gui, "Fade.blur_mask_in()", "power menu triggers the central blur mask")
   H.contains(gui, "Fade.blur_mask_out()", "power menu fades the central blur mask out")
-  H.contains(gui, "Fade.blur_mask_in()\n  UIKit.present(surface",
-    "power mask starts immediately before the main panel maps")
+  H.contains(gui, "local function start_mask_after_paint()",
+    "power menu can defer the mask until the panel is painted")
+  H.contains(gui, "schedule_mask_after_paint()\n    return ok",
+    "power mask starts after the panel's first frame")
+  H.not_contains(gui, "Fade.blur_mask_in()\n  UIKit.present(surface",
+    "power mask no longer starts before the main panel maps")
   H.not_contains(gui, "set_source_rgba(scrim", "power menu no longer paints its own scrim")
   H.contains(gui, "monitor = UIKit.primary_monitor()",
     "power menu renders on the primary output")
@@ -2909,6 +3084,50 @@ tests["power menu masks every monitor and closes on any backdrop click"] = funct
     "power keeps its surface mapped through the mask fade-out")
   H.not_contains(gui, "paint_with_alpha(fade_alpha",
     "power panel opacity is driven by the compositor mask timeline")
+end
+
+tests["Settings wallpaper thumbnails use a cached label-width overlap layout"] = function()
+  local WP = require("signal.wallpapers")
+  local geo = WP.settings_thumb_layout(156, 1920, 1080)
+  H.eq(geo.full_w, 156, "full thumbnail matches the label column width")
+  H.eq(geo.full_h, 88, "single desktop thumbnail keeps the screen aspect ratio")
+  H.eq(geo.each_w + geo.offset_x, 156,
+    "combined pair takes only the label column width")
+  H.eq(geo.each_w, 104, "pair thumbnail width (50% horizontal overlap, larger cards)")
+  H.eq(geo.each_h, 59, "pair thumbnail height (16:9-ish screen aspect)")
+  H.eq(geo.offset_x, 52, "horizontal offset for 50% overlap")
+  H.eq(geo.offset_y, 30, "vertical offset for 50% overlap")
+  H.ok(geo.each_w > 89, "50% overlap makes the pair thumbnails larger")
+  local h_overlap = (geo.each_w - (geo.full_w - geo.each_w)) / geo.each_w
+  local v_overlap = (geo.each_h - geo.offset_y) / geo.each_h
+  H.ok(h_overlap > 0.45 and h_overlap < 0.55, "horizontal overlap is about 50%")
+  H.ok(v_overlap > 0.45 and v_overlap < 0.55, "vertical overlap is about 50%")
+  local gui_src = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+  local preview_start = assert(gui_src:find("local function make_wallpaper_preview_widget", 1, true))
+  local preview_end = assert(gui_src:find("local function build_appearance", preview_start, true))
+  local preview_widget = gui_src:sub(preview_start, preview_end - 1)
+  H.not_contains(preview_widget, "cr:stroke()",
+    "Settings wallpaper preview thumbnails draw no borders")
+  local wp = assert(U.read(S.ROOT .. "/lib/signal/wallpapers.lua"))
+  H.contains(wp, "function M.settings_thumb_plan(raw, theme, width, screen_w, screen_h)",
+    "settings thumbnail plan computes desktop/lockscreen cache paths")
+  H.contains(wp, 'add("lockscreen", lock_path, lock_mode,',
+    "lockscreen thumbnail is the lower layer")
+  H.contains(wp, 'add("desktop", desktop_path, desktop_mode, 0, 0, geo.each_w, geo.each_h)',
+    "desktop thumbnail is drawn on top of lockscreen")
+  H.contains(wp, 'add("desktop", desktop_path, desktop_mode, 0, 0, geo.full_w, geo.full_h)',
+    "Use Desktop shows a full label-width desktop thumbnail")
+  H.contains(wp, "M.thumbnail_card(src, geo.full_w, geo.full_h, mode, bg, sw)",
+    "wallpaper preparation prewarms label-width preview thumbnails")
+  local wall_cli = assert(U.read(S.ROOT .. "/lib/cli/wallpaper.lua"))
+  H.contains(wall_cli, "thumbnail_settings(ttheme, ttheme)",
+    "wallpaper preview worker prewarms settings thumbnails")
+  local cli = assert(U.read(S.ROOT .. "/lib/cli/wallpaper_selector.lua"))
+  H.contains(cli, "WP.thumbnail_settings(T.load_raw(), T.load())",
+    "wallpaper selector prewarms/refreshes settings thumbnails on apply")
+  local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+  H.contains(gui, "local fresh = T.load_raw_committed()",
+    "Settings refreshes thumbnails when external wallpaper selection changes")
 end
 
 tests["wallpaper selector and dropdowns stay on the primary output"] = function()
@@ -2943,7 +3162,7 @@ tests["wallpaper browser click focuses without scrolling, prompt tiles update, f
   H.contains(gui, 'prompt_style = { keys = { "prompt_style" }, apply = COMMON_THEME }',
     "prompt change descriptor stays pending without rebuilding the page")
   H.contains(gui, 'styled_button("Reset", { "sig-action" }, reset_pending)',
-    "footer has a Reset button next to Apply Now")
+    "footer has a Reset button next to Apply")
   H.contains(gui, "local function reset_pending()", "Reset restores the window snapshot")
   H.contains(gui, "state.original_conf_text = U.read(T.conf_path())",
     "Settings captures the original config text for Reset")
@@ -3180,11 +3399,23 @@ tests["blur mask overlay is central and shared by all full-screen overlays"] = f
   local sel = assert(U.read(S.ROOT .. "/lib/wallpaper_selector/gui.lua"))
   H.contains(sel, "Fade.blur_mask_in()", "wallpaper selector triggers the central blur mask")
   H.contains(sel, "Fade.blur_mask_out()", "wallpaper selector fades the blur mask out")
+  H.contains(sel, "local function start_mask_after_paint()",
+    "wallpaper selector defers its mask until the first frame is painted")
+  H.contains(sel, "schedule_mask_after_paint()\n    return ok",
+    "selector mask starts after its first frame")
   H.contains(sel, "Fade.OVERLAY_FADE_MS + 60",
     "wallpaper selector stays mapped through the mask fade-out")
   H.not_contains(sel, "Fade.ease(", "wallpaper panel opacity is compositor-driven")
-  H.not_contains(sel, "signal-de-wallpapers-backdrop",
-    "wallpaper selector no longer owns a blur backdrop surface")
+  H.contains(sel, 'namespace = "signal-de-wallpapers-backdrop"',
+    "wallpaper selector uses transparent off-primary click capturers")
+  H.contains(sel, "get_n_monitors",
+    "wallpaper selector enumerates monitors for off-primary backdrops")
+  H.contains(sel, "primary_geo",
+    "wallpaper selector skips its own primary-monitor surface")
+  H.contains(sel, "keyboard = false",
+    "selector off-primary backdrops do not take keyboard focus")
+  H.contains(sel, "if not closing and close_keep_selection then close_keep_selection() end",
+    "clicking the blur mask on another monitor closes the selector")
   H.not_contains(sel, "draw_scrim", "wallpaper selector no longer paints its own scrim")
   local rules = assert(U.read(S.ROOT .. "/config/niri/window-rules.kdl"))
   H.not_contains(rules, "background-effect", "layer rules no longer blur backdrops")
@@ -3225,7 +3456,7 @@ tests["hot-plug output changes queue instead of overwriting each other"] = funct
 end
 
 tests["Settings window CSS rounds only the headerbar top and content bottom corners"] = function()
-  local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
+  local gui = assert(U.read(S.ROOT .. "/lib/settings/style.lua"))
   local window_rule = nil
   for line in gui:gmatch("[^\n]+") do
     if line:find("window.csd, window.solid-csd", 1, true) then
@@ -3249,7 +3480,7 @@ tests["Settings window CSS rounds only the headerbar top and content bottom corn
     "headerbar rounds only the top (outer) corners")
 end
 
-tests["Settings coalesces visual changes until close and ignores non-visual timing edits"] = function()
+tests["Settings keeps all edits pending until Apply and resets on close"] = function()
   local SP = require("signal.settings_pending")
   local p = SP.merge(nil, { skip_wallpaper = true })
   H.ok(p ~= nil, "first visual change creates pending reload")
@@ -3297,10 +3528,18 @@ tests["Settings coalesces visual changes until close and ignores non-visual timi
   local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
   H.contains(gui, "state.pending_apply = SettingsPending.merge(state.pending_apply, opts)",
     "Settings queues visual changes while the window is open")
-  H.contains(gui, "if pending then apply_now(pending) end",
-    "Settings flushes one desktop reload on close")
-  H.contains(gui, 'will apply on close [esc]',
-    "Settings footer explains pending changes apply on close")
+  H.contains(gui, "local ok = apply_now(visual)",
+    "Settings commits one coalesced desktop reload only from Apply")
+  H.contains(gui, " [esc] cancel",
+    "Settings footer tells users closing discards pending changes")
+  H.contains(gui, 'styled_button("Apply", { "sig-action", "sig-primary" }, flush_pending)',
+    "footer Apply button commits pending changes")
+  H.ok(not gui:find("if pending then apply_now(pending) end", 1, true),
+    "Settings close no longer applies pending changes")
+  H.contains(gui, "T.clear_raw_override()",
+    "Settings close drops the in-process draft overlay")
+  H.contains(gui, 'T.set_raw_override(state.original_raw)',
+    "Settings edits are isolated from the committed theme.conf until Apply")
   local scale_start = gui:find("local function format_scale", 1, true) or 1
   local scale_fmt = gui:sub(scale_start, scale_start + 240)
   H.contains(scale_fmt, 'return string.format("%.2f", tonumber(v) or 0)',
@@ -3329,6 +3568,8 @@ tests["Settings coalesces visual changes until close and ignores non-visual timi
     "explicit Settings page requests override the remembered section")
   H.contains(gui, "state.restore_scroll = saved_scroll",
     "Settings restores the previous scroll position")
+  H.contains(gui, "if changed then state.restore_scroll = 0 end",
+    "switching Settings sections resets scroll to the top")
   H.ok(not gui:find('T.set_many({ dim_brightness = text })\n      apply(', 1, true),
     "dim brightness edit does not trigger a visual reload")
   H.ok(not gui:find('T.set_many({ lock_before_suspend = value })\n      apply(', 1, true),
@@ -3370,7 +3611,7 @@ tests["Settings central change registry tracks, reverts, applies and resets cons
     { appearance = "auto", corner_radius = "5", focus_model = "follow" },
     resolver)
   H.ok(pending.appearance and pending.corner_radius, "deferred settings count as pending")
-  H.ok(not pending.focus_model, "immediate settings are never counted as pending")
+  H.ok(pending.focus_model, "hook-only behavior settings also count as pending")
 
   local gui = assert(U.read(S.ROOT .. "/lib/settings/gui.lua"))
   H.contains(gui, "local function change_setting(id, updates, opts)",
@@ -3391,13 +3632,13 @@ tests["Settings central change registry tracks, reverts, applies and resets cons
   H.contains(gui, 'render = "clock"',
     "date/time settings use the fast clock renderer descriptor")
   H.contains(gui, "render_profile_identity",
-    "profile updates rerender login identity immediately")
+    "profile updates rerender login identity on Apply")
   H.contains(gui, 'focus_browser_on_open = { keys = { "focus_browser_on_open" }, immediate = true }',
-    "browser-focus preference applies immediately and is not counted")
+    "browser-focus preference is tracked as a hook-only pending setting")
   H.contains(gui, 'lock_timeout", "dim_timeout", "screen_off_timeout", "suspend_timeout"',
-    "idle timers use the immediate spec table")
+    "idle timers use the hook-only spec table")
   H.contains(gui, "after_change = restart_idle_timer, on_reset = restart_idle_timer",
-    "immediate timers refresh the idle service on change and Reset")
+    "idle timer hooks run on Apply and Reset")
   H.contains(gui, "SettingsChanges.pending(state.touched_settings",
     "central pending recompute uses SettingsChanges")
   H.contains(gui, "state.pending_apply = SettingsPending.merge(state.pending_apply, opts)",
@@ -3425,14 +3666,15 @@ tests["Settings central change registry tracks, reverts, applies and resets cons
   H.contains(rebuild_src, "state.preview_theme = T.load({ preview = true })",
     "Settings rebuild resolves only the preview theme")
   H.contains(gui, "local function reset_pending()", "Reset restores the change baseline")
-  H.contains(gui, "local reset_hooks = {}", "Reset gathers immediate reset hooks")
+  H.contains(gui, "local function restore_avatar_snapshot()",
+    "Reset and close restore previewed avatar media")
   H.contains(gui, "state.touched_settings = {}", "Reset clears the touched setting set")
   H.contains(gui, "local function has_resettable_changes()",
-    "Reset availability includes immediate changes, not only deferred reloads")
+    "Reset availability includes every dirty setting")
   H.contains(gui, "local resettable = has_resettable_changes()",
     "footer Reset button follows all resettable divergences")
-  H.contains(gui, "if state.window then update_footer() end",
-    "immediate setting edits refresh footer/Reset state")
+  H.contains(gui, "if state.profile_flush then pcall(state.profile_flush) end",
+    "Apply and Reset flush pending profile drafts before committing/discarding")
   H.contains(gui, "local function descriptor_apply_opts(spec)",
     "descriptor apply flags, rebuild, and renderer mode are centralized")
   H.contains(gui, 'render_fn = function() return T.render_clock_settings(T.load()) end',
@@ -3458,18 +3700,18 @@ tests["Settings central change registry tracks, reverts, applies and resets cons
     "fast clock renderer supplies Waybar output placeholder")
   H.contains(theme_src, "login_fit = require(\"signal.login_bg\").login_fit(t),",
     "fast clock renderer supplies ReGreet wallpaper fit placeholder")
-  -- Footer composition: Apply Now appears to the right of Reset only with
-  -- pending deferred changes; Reset stays right-aligned otherwise.
+  -- Footer composition: Apply appears to the right of Reset only with pending
+  -- changes; Reset stays right-aligned otherwise.
   H.contains(gui, "footer_actions:set_halign(Gtk.Align.END)",
     "footer actions align to the right edge")
   H.contains(gui, 'footer_actions:pack_start(reset_btn',
     "Reset appears first in the right-aligned footer action box")
   H.contains(gui, 'footer_actions:pack_start(apply_btn',
-    "Apply Now sits to the right of Reset when shown")
+    "Apply sits to the right of Reset when shown")
   H.contains(gui, "state.apply_button:set_visible(count > 0)",
-    "Apply Now is removed from layout when nothing needs deferred apply")
+    "Apply is removed from layout when nothing is pending")
   H.contains(gui, "state.apply_button:set_no_show_all(count == 0)",
-    "initial show_all does not reveal Apply Now when nothing is pending")
+    "initial show_all does not reveal Apply when nothing is pending")
   -- Controls no longer write config directly; everything routes through
   -- change_setting (the only T.set_many calls are inside change_setting/reset).
   local writes = 0
@@ -3498,6 +3740,15 @@ tests["Settings preview theme resolves pending palette without writing the auto 
       assert(not U.exists(S.THEME_AUTO), "preview wrote theme.auto.conf")
       local full = T.load()
       assert(full.bg and U.exists(S.THEME_AUTO), "committed load did not write auto cache")
+      local original = T.load_raw().corner_radius
+      T.set_raw_override(T.load_raw())
+      T.set_many({ corner_radius = "9" })
+      assert(T.load_raw().corner_radius == "9", "draft override not visible")
+      assert(not U.read(S.THEME_CONF):find("corner_radius=9", 1, true),
+        "draft wrote committed theme.conf")
+      T.clear_raw_override()
+      assert(T.load_raw().corner_radius == original,
+        "clearing draft did not restore committed config")
       print("PREVIEW_OK", preview.palette_variant or "", full.bg ~= nil)
     ]]
     local env = env_prefix(tmp, { "LUA_PATH=" .. lua_path() })
@@ -3783,6 +4034,309 @@ tests["preferred app table covers every role and recognizes Firefox forks"] = fu
         app.id .. " provides the preferred desktop id for " .. role_id)
     end
   end
+end
+
+tests["GTK entry points run directly under Lua 5.3 without a wrapper re-exec"] = function()
+  local ok, _, listing = U.run("find " .. U.shell_quote(S.ROOT .. "/bin") ..
+    " -maxdepth 1 -type f -name 'signal-de-*' -exec grep -l " ..
+    U.shell_quote('require("signal.gtk_launcher")') ..
+    " {} + 2>/dev/null", { log = "/dev/null" })
+  H.ok(ok and listing and listing ~= "", "found GTK entry points")
+  local count = 0
+  for path in listing:gmatch("[^\n]+") do
+    count = count + 1
+    local src = assert(U.read(path))
+    H.eq(src:match("^[^\n]+"), "#!/usr/bin/env lua5.3",
+      path .. " starts directly under Lua 5.3")
+  end
+  H.ok(count >= 16, "checked all GTK entry points")
+  local launcher = assert(U.read(S.ROOT .. "/lib/signal/gtk_launcher.lua"))
+  H.contains(launcher, 'if _VERSION == "Lua 5.3" then',
+    "gtk_launcher has a direct Lua 5.3 branch")
+  H.contains(launcher, "SIGNAL_ROOT=",
+    "Lua 5.4 fallback passes the resolved root to the child")
+end
+
+tests["runtime version is resolved lazily instead of spawning git on startup"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local stub_dir = tmp .. "/stub"
+    U.mkdir(stub_dir)
+    local git_log = tmp .. "/git.log"
+    local git_stub = stub_dir .. "/git"
+    assert(U.write(git_stub, "#!/bin/sh\n" ..
+      "if [ -n \"$SIGNAL_GIT_LOG\" ]; then echo \"$*\" >> \"$SIGNAL_GIT_LOG\"; fi\n" ..
+      "exit 0\n"))
+    U.run("chmod +x " .. U.shell_quote(git_stub), { log = "/dev/null" })
+    local code = [[
+      local S = require("signal")
+      local U = require("signal.util")
+      local log = os.getenv("SIGNAL_GIT_LOG")
+      print("before=" .. tostring(U.exists(log)))
+      print("raw=" .. tostring(rawget(S, "VERSION")))
+      print("after_raw=" .. tostring(U.exists(log)))
+      local version = S.VERSION
+      print("after_access=" .. tostring(U.exists(log)))
+      print("version=" .. tostring(version))
+    ]]
+    local ok, _, out = run_isolated(tmp, "timeout 10 lua5.4 -e " ..
+      U.shell_quote(code), {
+        "LUA_PATH=" .. lua_path(),
+        "SIGNAL_GIT_LOG=" .. git_log,
+        "PATH=" .. stub_dir .. ":" .. (os.getenv("PATH") or "/usr/bin:/bin"),
+      }, 15)
+    if not ok then error("lazy version probe failed:\n" .. tostring(out), 0) end
+    H.contains(out, "before=false", "require signal does not run git")
+    H.contains(out, "raw=nil", "VERSION is not precomputed during require")
+    H.contains(out, "after_raw=false", "reading rawget leaves VERSION lazy")
+    H.contains(out, "after_access=true", "accessing S.VERSION invokes git")
+    H.contains(out, "version=0.1.0", "version resolves through the normal fallback")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["filesystem fast paths avoid shelling out for existing dirs and cached outputs"] = function()
+  local tmp = temp_home()
+  local ok_call, err = pcall(function()
+    local mkdir_bin = assert(U.which("mkdir"))
+    local stub_dir = tmp .. "/stub"
+    U.mkdir(stub_dir)
+    local mkdir_log = tmp .. "/mkdir.log"
+    local mkdir_stub = stub_dir .. "/mkdir"
+    assert(U.write(mkdir_stub, "#!/bin/sh\n" ..
+      "echo \"$*\" >> \"$SIGNAL_MKDIR_LOG\"\n" ..
+      "exec " .. U.shell_quote(mkdir_bin) .. " \"$@\"\n"))
+    U.run("chmod +x " .. U.shell_quote(mkdir_stub), { log = "/dev/null" })
+    U.mkdir(tmp .. "/existing")
+    local niri_log = tmp .. "/niri.log"
+    local niri_stub = stub_dir .. "/niri-sde"
+    assert(U.write(niri_stub, "#!/bin/sh\n" ..
+      "echo \"$*\" >> \"$SIGNAL_NIRI_LOG\"\n" ..
+      "echo '{}'\n"))
+    U.run("chmod +x " .. U.shell_quote(niri_stub), { log = "/dev/null" })
+    U.mkdir(tmp .. "/.config/signal-de")
+    local fixture = '{"eDP-1":{"name":"eDP-1","make":"Signal","model":"Test",' ..
+      '"serial":"1","current_mode":0,"modes":[{"width":1920,"height":1200}],' ..
+      '"logical":{"x":0,"y":0,"width":1536,"height":960,"scale":1.25}}}'
+    assert(U.write(tmp .. "/.config/signal-de/outputs.json", fixture))
+    local code = [[
+      local U = require("signal.util")
+      local D = require("signal.display")
+      local home = os.getenv("HOME")
+      U.mkdir(home .. "/existing")
+      U.mkdir(home .. "/missing")
+      local out = D.primary_output({ display_outputs = "{}" }, { cached = true })
+      print("PRIMARY=" .. tostring(out and out.name))
+      local text = assert(U.read(home .. "/.config/signal-de/outputs.json"))
+      print("REWRITE_SAME=" .. tostring(D.write_cache_text(text)))
+      print("REWRITE_CHANGED=" .. tostring(D.write_cache_text('{"x":{}}')))
+    ]]
+    local ok, _, out = run_isolated(tmp, "timeout 10 lua5.4 -e " ..
+      U.shell_quote(code), {
+        "LUA_PATH=" .. lua_path(),
+        "SIGNAL_MKDIR_LOG=" .. mkdir_log,
+        "SIGNAL_NIRI_LOG=" .. niri_log,
+        "PATH=" .. stub_dir .. ":" .. (os.getenv("PATH") or "/usr/bin:/bin"),
+      }, 15)
+    if not ok then error("filesystem/cache probe failed:\n" .. tostring(out), 0) end
+    H.contains(out, "PRIMARY=eDP-1", "primary output comes from the cached snapshot")
+    H.contains(out, "REWRITE_SAME=false", "identical outputs cache is not rewritten")
+    H.contains(out, "REWRITE_CHANGED=true", "changed outputs cache is written")
+    local mkdir_calls = U.read(mkdir_log) or ""
+    H.not_contains(mkdir_calls, "/existing", "existing directory avoids mkdir subprocess")
+    H.contains(mkdir_calls, "/missing", "missing directory still gets created")
+    H.not_contains(U.read(niri_log) or "", "msg",
+      "cached UI geometry does not query Niri")
+    H.ok(U.exists(tmp .. "/missing"), "missing directory was created")
+    local watch = assert(U.read(S.ROOT .. "/lib/cli/display_watch.lua"))
+    H.contains(watch, "Display.write_cache_text(out, data)",
+      "display-watch refreshes the shared outputs cache on hot-plug")
+    local uikit = assert(U.read(S.ROOT .. "/lib/signal/uikit.lua"))
+    H.contains(uikit, "Display.primary_output(nil, { cached = true })",
+      "UIKit sizes surfaces from the cached output snapshot")
+  end)
+  cleanup(tmp)
+  if not ok_call then error(err, 0) end
+end
+
+tests["dropdown UIs defer backend snapshots until after first paint"] = function()
+  local files = {
+    wifi = assert(U.read(S.ROOT .. "/lib/wifi/gui.lua")),
+    bluetooth = assert(U.read(S.ROOT .. "/lib/bluetooth/gui.lua")),
+    media = assert(U.read(S.ROOT .. "/lib/media/gui.lua")),
+    calendar = assert(U.read(S.ROOT .. "/lib/calendar/gui.lua")),
+    calendar_cli = assert(U.read(S.ROOT .. "/lib/cli/calendar.lua")),
+    overview = assert(U.read(S.ROOT .. "/lib/cli/overview.lua")),
+    uikit = assert(U.read(S.ROOT .. "/lib/signal/uikit.lua")),
+  }
+  H.contains(files.uikit, "M.DEFER_AFTER_PRESENT_MS = 16",
+    "deferred callbacks wait for the first frame")
+  for _, name in ipairs({ "wifi", "bluetooth", "media", "calendar" }) do
+    local src = files[name]
+    local present = assert(src:find("UIKit.present", 1, true), name .. " presents surface")
+    local deferred = assert(src:find("UIKit.after_present", 1, true),
+      name .. " defers backend work")
+    H.ok(deferred > present, name .. " defers work until after present")
+    H.contains(src, "state.loading", name .. " paints a loading state")
+  end
+  H.not_contains(files.wifi, "\n  refresh_networks()\n",
+    "Wi-Fi does not snapshot before Gtk.main")
+  H.contains(files.wifi, "Loading networks…", "Wi-Fi loading placeholder")
+  H.not_contains(files.bluetooth, "\n  refresh_devices()\n",
+    "Bluetooth does not query BlueZ before Gtk.main")
+  H.contains(files.bluetooth, "Loading devices…", "Bluetooth loading placeholder")
+  H.not_contains(files.media, "\n  refresh_all()\n",
+    "Media does not query PipeWire before Gtk.main")
+  H.not_contains(files.media, "\n  refresh_integration()\n",
+    "Media does not scan browsers before Gtk.main")
+  H.contains(files.media, "Loading audio devices…", "Media loading placeholder")
+  H.not_contains(files.calendar, "\n  refresh_data()\n",
+    "Calendar does not load event caches before Gtk.main")
+  H.contains(files.calendar, "C.spawn_sync_if_needed", "Calendar sync is requested after paint")
+  H.not_contains(files.calendar_cli, "spawn_sync_if_needed",
+    "Calendar CLI no longer blocks on account/sync probes before opening")
+  H.not_contains(files.overview, "Apps.refresh()",
+    "overview does not discard the Apps cache on every open")
+end
+
+tests["dropdown prefetch starts backend queries before loading the GTK GUI"] = function()
+  local function assert_order(path, first_needle, second_needle, label)
+    local src = assert(U.read(S.ROOT .. path))
+    local first = assert(src:find(first_needle, 1, true), label .. " has " .. first_needle)
+    local second = assert(src:find(second_needle, 1, true), label .. " has " .. second_needle)
+    H.ok(first < second, label .. " starts prefetch before GUI import")
+  end
+  assert_order("/lib/cli/wifi.lua", "N.snapshot_begin({ wired = true })",
+    '"wifi.gui"', "Wi-Fi CLI")
+  assert_order("/lib/cli/bluetooth.lua", "B.devices_begin()",
+    '"bluetooth.gui"', "Bluetooth CLI")
+  assert_order("/lib/cli/media.lua", "A.snapshot_begin(true)",
+    '"media.gui"', "Media CLI")
+  assert_order("/lib/cli/calendar.lua", "C.dropdown_snapshot()",
+    '"calendar.gui"', "Calendar CLI")
+
+  local function fake_pipe(text)
+    return {
+      read = function() return text end,
+      close = function() end,
+    }
+  end
+  local N = require("signal.network")
+  local networks, st, wired = N.snapshot_finish({
+    wired = true,
+    handles = {
+      radio = fake_pipe("enabled:enabled\n"),
+      devs = fake_pipe("wlp1s0:wifi:connected:Home\n"),
+      list = fake_pipe("*:Home:80:WPA2:AA\n"),
+      conns = fake_pipe("Home:802-11-wireless\n"),
+      eth = fake_pipe(""),
+    },
+  })
+  H.eq(st.enabled, true, "prefetched Wi-Fi radio status")
+  H.eq(#networks, 1, "prefetched network list")
+  H.eq(networks[1].ssid, "Home", "prefetched active SSID")
+  H.eq(wired, nil, "prefetched wired summary absent when no active ethernet")
+
+  local A = require("signal.audio")
+  local snap = A.snapshot_finish({
+    with_media = true,
+    handles = {
+      volume = fake_pipe("Volume: 0.42\n"),
+      default = fake_pipe("sink1\n"),
+      sinks = fake_pipe('[{"name":"sink1","properties":{"node.name":"node1"},"description":"Speaker"}]'),
+      cards = fake_pipe("[]"),
+      media = fake_pipe(""),
+    },
+  })
+  H.ok(math.abs(snap.volume - 0.42) < 0.001, "prefetched volume")
+  H.eq(snap.outputs[1].name, "Speaker", "prefetched output device")
+  H.ok(snap.media and snap.media.available == false, "prefetched media state")
+
+  local B = require("signal.bluetooth")
+  local devices, bst = B.devices_finish({
+    available = true,
+    status = {
+      available = true, controller = true, powered = true,
+      discovering = false, alias = "", address = "",
+      connected_count = 0, connected_name = "",
+    },
+    candidates = {
+      {
+        addr = "AA:BB:CC:DD:EE:FF", line_name = "Headset",
+        paired = true, connected = false, needs_info = true,
+      },
+    },
+    info_handles = {
+      fake_pipe("Alias: Headset\nPaired: yes\nTrusted: yes\nIcon: audio-headset\n"),
+    },
+  })
+  H.eq(bst.powered, true, "prefetched Bluetooth status")
+  H.eq(#devices, 1, "prefetched Bluetooth device list")
+  H.eq(devices[1].name, "Headset", "prefetched Bluetooth device name")
+
+  local wifi = assert(U.read(S.ROOT .. "/lib/wifi/gui.lua"))
+  H.contains(wifi, "loading = opts.prefetch == nil",
+    "Wi-Fi only shows loading when prefetch is unavailable")
+  H.contains(wifi, "N.snapshot_finish(prefetched)",
+    "Wi-Fi GUI consumes the prefetched snapshot")
+  local bt = assert(U.read(S.ROOT .. "/lib/bluetooth/gui.lua"))
+  H.contains(bt, "B.devices_finish(prefetched)",
+    "Bluetooth GUI consumes the prefetched snapshot")
+  local media = assert(U.read(S.ROOT .. "/lib/media/gui.lua"))
+  H.contains(media, "A.snapshot_finish(opts.prefetch)",
+    "Media GUI consumes the prefetched snapshot")
+  local calendar = assert(U.read(S.ROOT .. "/lib/calendar/gui.lua"))
+  H.contains(calendar, "local snapshot = opts.snapshot",
+    "Calendar GUI consumes the prefetched snapshot")
+end
+
+tests["Waybar window module stays clickable with search and pointer icons"] = function()
+  local W = require("cli.waybar_window")
+  local empty = W.payload(nil, { rise = -1200, font = "Source Sans Pro" })
+  H.contains(empty.text, W.SEARCH_GLYPH, "empty module shows a search glyph")
+  H.not_contains(empty.text, W.POINTER_GLYPH, "empty module does not show a pointer")
+  H.contains(empty.text, 'font_family="Material Icons"', "search glyph uses Material Icons")
+  H.contains(empty.text, 'rise="-1200"', "icon rise matches the Waybar icon metrics")
+  H.contains(empty.text, "\u{200b}", "standalone icon keeps the zero-width line-box reference")
+  H.eq(empty.class, "empty", "empty module gets the muted empty class")
+  H.eq(empty.tooltip, "Search and switch between open windows",
+    "empty module keeps the window-search tooltip")
+
+  local focused = W.payload({
+    title = "Signal <Notes> & More", app_id = "app", is_focused = true,
+  }, { rise = -1200, font = "Source Sans Pro" })
+  H.contains(focused.text, W.POINTER_GLYPH, "focused label shows the mouse pointer glyph")
+  H.not_contains(focused.text, W.SEARCH_GLYPH, "focused label replaces the search glyph")
+  H.contains(focused.text, "\u{2002}Signal &lt;Notes&gt; &amp; More",
+    "focused label follows the pointer with consistent icon spacing and escaping")
+  H.eq(focused.class, "focused", "focused label gets the focused class")
+  H.eq(focused.tooltip, "Search and switch between open windows",
+    "focused module still advertises window search on click")
+
+  local app_only = W.payload({ title = "", app_id = "Alacritty", is_focused = true }, {})
+  H.contains(app_only.text, W.POINTER_GLYPH, "app id fallback shows the pointer glyph")
+  H.contains(app_only.text, "Alacritty", "app id fallback is rendered")
+
+  local unfocused = W.payload({ title = "Hidden", app_id = "app", is_focused = false }, {})
+  H.contains(unfocused.text, W.SEARCH_GLYPH, "non-focused window falls back to search")
+  H.not_contains(unfocused.text, "Hidden", "non-focused title is not shown")
+
+  local long = W.payload({ title = string.rep("a", 300), app_id = "app", is_focused = true }, {})
+  H.contains(long.text, "…", "long titles end in an ellipsis")
+  H.ok(#long.text < 500, "long title markup stays bounded")
+
+  local cfg = assert(U.read(S.ROOT .. "/config/waybar/config.jsonc.tmpl"))
+  local start = assert(cfg:find('"custom/window"', 1, true))
+  local finish = assert(cfg:find('"tray"', start, true))
+  local block = cfg:sub(start, finish - 1)
+  H.contains(block, '"escape": false', "window module permits Pango markup")
+  H.not_contains(block, '"hide-empty-text"', "search icon prevents empty-module hiding")
+  H.not_contains(block, '"max-length"', "markup is not truncated mid-span by Waybar")
+  H.contains(block, '"on-click": "signal-de-overview --scope windows"',
+    "clicking the icon, pointer or title opens window search")
+  local style = assert(U.read(S.ROOT .. "/config/waybar/style.css.tmpl"))
+  H.contains(style, "#custom-window.empty", "empty search module uses the muted style")
 end
 
 tests["metapackage version advances past a higher installed version with an epoch"] = function()

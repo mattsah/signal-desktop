@@ -24,7 +24,8 @@ local layout_text = UIKit.layout_text
 local draw_text = UIKit.draw_text
 local point_in = UIKit.point_in
 
-function M.run()
+function M.run(opts)
+  opts = opts or {}
   UIKit.init_app("signal-de-media", "Media")
 
   local t = T.load()
@@ -58,6 +59,7 @@ function M.run()
   local panel_x, panel_top = UIKit.dropdown_geometry(m, SW, SH, panel_w)
 
   local state = {
+    loading = opts.prefetch == nil,
     volume = 0,
     muted = false,
     outputs = {},
@@ -72,6 +74,7 @@ function M.run()
     pending_volume = nil,
     vol_timer = nil,
     integration = nil,
+    integration_checked = false,
   }
   local art_cache = { path = nil, pb = nil }
 
@@ -132,8 +135,14 @@ function M.run()
     return check
   end
 
-  local function refresh_all()
-    local snap = A.snapshot(true)
+  local function refresh_integration_once()
+    if state.integration_checked then return end
+    state.integration_checked = true
+    refresh_integration()
+  end
+
+  local function refresh_all(prefetched)
+    local snap = prefetched or A.snapshot(true)
     apply_audio_snapshot(snap)
     if snap.media then state.media = snap.media end
   end
@@ -164,9 +173,11 @@ function M.run()
     if pending then A.set_volume(pending) end
   end
 
-  refresh_all()
-  refresh_integration()
-
+  if opts.prefetch then
+    refresh_all(A.snapshot_finish(opts.prefetch))
+    state.loading = false
+    opts.prefetch = nil
+  end
 
   local closing = false
   local function finish()
@@ -200,7 +211,8 @@ function M.run()
     L.hits[#L.hits + 1] = mute_rect
     L.mute = mute_rect
 
-    local pct_text = string.format("%d%%", math.floor(state.volume * 100 + 0.5))
+    local pct_text = state.loading and "…"
+      or string.format("%d%%", math.floor(state.volume * 100 + 0.5))
     local pct_layout, pct_w, pct_h = layout_text(cr, pct_text, desc_text)
     local pct_w_fixed = math.max(44, pct_w)
     local pct_gap = gap
@@ -361,19 +373,28 @@ function M.run()
     L.output = { layout = out_layout, x = panel_x + padding, y = y, h = out_h }
     y = y + out_h + gap
 
-    local sample_layout, _, sample_h = layout_text(cr, "Ag", desc_text)
-    local sub_sample, _, sub_h = layout_text(cr, "Ag", desc_sub)
-    local sink_row_h = sample_h + tight + sub_h + 2 * button_padding
-    for i, out in ipairs(state.outputs) do
-      local rect = {
-        x = panel_x + padding, y = y, w = inner_w, h = sink_row_h,
-        kind = "output", item = out, name = out.name, default = out.default,
+    if state.loading then
+      local loading_layout, _, loading_h = layout_text(cr,
+        "Loading audio devices…", desc_sub, inner_w)
+      L.output_loading = {
+        layout = loading_layout, x = panel_x + padding, y = y, h = loading_h,
       }
-      L.hits[#L.hits + 1] = rect
-      L.sinks = L.sinks or {}
-      L.sinks[#L.sinks + 1] = rect
-      y = y + sink_row_h
-      if i < #state.outputs then y = y + gap end
+      y = y + loading_h
+    else
+      local sample_layout, _, sample_h = layout_text(cr, "Ag", desc_text)
+      local sub_sample, _, sub_h = layout_text(cr, "Ag", desc_sub)
+      local sink_row_h = sample_h + tight + sub_h + 2 * button_padding
+      for i, out in ipairs(state.outputs) do
+        local rect = {
+          x = panel_x + padding, y = y, w = inner_w, h = sink_row_h,
+          kind = "output", item = out, name = out.name, default = out.default,
+        }
+        L.hits[#L.hits + 1] = rect
+        L.sinks = L.sinks or {}
+        L.sinks[#L.sinks + 1] = rect
+        y = y + sink_row_h
+        if i < #state.outputs then y = y + gap end
+      end
     end
 
     L.h = y + padding - panel_top
@@ -478,6 +499,10 @@ function M.run()
 
     -- Output devices (styled like network selection rows).
     draw_text(cr, L.output.layout, L.output.x, L.output.y, t.fg, 1)
+    if L.output_loading then
+      draw_text(cr, L.output_loading.layout, L.output_loading.x,
+        L.output_loading.y, t.muted, 1)
+    end
     if L.sinks then
       local sample_layout, _, sample_h = layout_text(cr, "Ag", desc_text)
       local sub_sample, _, sub_h = layout_text(cr, "Ag", desc_sub)
@@ -556,23 +581,26 @@ function M.run()
     cr:set_line_width(1)
     set_color(cr, t.border, 1)
     cr:stroke()
-    local fill_w = math.max(0, tw * state.volume)
-    if fill_w > 0.5 then
+    if not state.loading then
+      local fill_w = math.max(0, tw * state.volume)
+      if fill_w > 0.5 then
+        cr:new_path()
+        rounded_rect(cr, tx, ty, fill_w, th, math.floor(th / 2 + 0.5))
+        set_color(cr, state.muted and t.muted or t.accent, 1)
+        cr:fill()
+      end
+      local thumb_x = tx + tw * state.volume
+      local thumb_r = math.max(5, math.floor(th * 0.9 + 0.5))
       cr:new_path()
-      rounded_rect(cr, tx, ty, fill_w, th, math.floor(th / 2 + 0.5))
-      set_color(cr, state.muted and t.muted or t.accent, 1)
-      cr:fill()
+      cr:arc(math.max(tx, math.min(tx + tw, thumb_x)), ty + th / 2, thumb_r, 0, 2 * math.pi)
+      set_color(cr, t.accent, 1)
+      cr:fill_preserve()
+      cr:set_line_width(1)
+      set_color(cr, t.surface, 1)
+      cr:stroke()
     end
-    local thumb_x = tx + tw * state.volume
-    local thumb_r = math.max(5, math.floor(th * 0.9 + 0.5))
-    cr:new_path()
-    cr:arc(math.max(tx, math.min(tx + tw, thumb_x)), ty + th / 2, thumb_r, 0, 2 * math.pi)
-    set_color(cr, t.accent, 1)
-    cr:fill_preserve()
-    cr:set_line_width(1)
-    set_color(cr, t.surface, 1)
-    cr:stroke()
-    draw_text(cr, L.pct.layout, L.pct.x, L.pct.y, state.muted and t.muted or t.fg, 1)
+    draw_text(cr, L.pct.layout, L.pct.x, L.pct.y,
+      (state.loading or state.muted) and t.muted or t.fg, 1)
 
     return true
   end
@@ -601,6 +629,7 @@ function M.run()
       finish()
       return true
     end
+    if state.loading then return true end
     local hit = hit_under(x, y)
     if not hit then return true end
     if hit.kind == "action" then
@@ -672,6 +701,7 @@ function M.run()
   end
 
   area.on_scroll_event = function(_, event)
+    if state.loading then return true end
     local x, y = event.x, event.y
     if state.panel and not point_in(state.panel, x, y) then return true end
     local ds = tostring(event.direction)
@@ -703,7 +733,28 @@ function M.run()
     bar_h = bar_h,
     is_closing = function() return closing end,
   })
-    GLib.idle_add(GLib.PRIORITY_DEFAULT, function()
+
+  -- Fall back to querying PipeWire/MPRIS after paint if no prefetch was
+  -- supplied; then check browser integration once media is known absent.
+  UIKit.after_present(function()
+    if closing then return end
+    if state.loading then
+      refresh_all()
+      state.loading = false
+    end
+    area:queue_draw()
+    if not state.media.available then
+      UIKit.after_present(function()
+        if closing then return end
+        if not state.loading and not state.media.available then
+          refresh_integration_once()
+          area:queue_draw()
+        end
+      end)
+    end
+  end)
+
+  GLib.idle_add(GLib.PRIORITY_DEFAULT, function()
     if closing then return false end
     area:grab_focus()
     area:queue_draw()
@@ -711,7 +762,9 @@ function M.run()
   end)
   GLib.timeout_add(GLib.PRIORITY_DEFAULT, 700, function()
     if closing then return false end
+    if state.loading then return true end
     refresh_all()
+    if not state.media.available then refresh_integration_once() end
     area:queue_draw()
     return true
   end)

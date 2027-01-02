@@ -396,6 +396,22 @@ function M.prepare(path, opts)
     screen_w = opts.screen_w,
   })
   pcall(function() M.prepare_card_thumbnails(src, card_spec) end)
+  -- Warm the tiny Settings Appearance preview variants too so the card is
+  -- instantly ready when the Appearance page opens or changes selection.
+  pcall(function()
+    local sw, sh = settings_screen_dims()
+    local geo = M.settings_thumb_layout(M.SETTINGS_THUMB_WIDTH, sw, sh)
+    local bg = theme.bg or "#161210"
+    local seen = {}
+    for _, mode in ipairs({ raw.wallpaper_mode or "fill",
+      raw.login_wallpaper_mode or "fill" }) do
+      if not seen[mode] then
+        seen[mode] = true
+        M.thumbnail_card(src, geo.full_w, geo.full_h, mode, bg, sw)
+        M.thumbnail_card(src, geo.each_w, geo.each_h, mode, bg, sw)
+      end
+    end
+  end)
   if not opts.skip_icon_warm then
     pcall(function()
       local IconDyn = require("signal.icon_theme_dynamic")
@@ -757,6 +773,88 @@ function M.prepare_card_thumbnails(path, spec)
     local w, h = M.card_thumbnail_dims(spec, factor)
     M.thumbnail_card(path, w, h, spec.mode, spec.bg, spec.screen_px_w)
   end
+end
+
+-- Settings Appearance preview: thumbnails occupy the label column width.
+-- With Use Desktop on, one full label-width thumbnail is shown; otherwise a
+-- desktop thumbnail (top-left, drawn on top) overlaps a lockscreen thumbnail
+-- (bottom-right) by 50% horizontally and vertically while sharing the same
+-- combined label-width bounding box (allowing larger thumbnails).
+M.SETTINGS_THUMB_WIDTH = 156
+
+function M.settings_thumb_layout(width, screen_w, screen_h)
+  width = math.max(16, math.floor(tonumber(width) or M.SETTINGS_THUMB_WIDTH + 0.5))
+  local sw = tonumber(screen_w) or 1920
+  local sh = tonumber(screen_h) or 1080
+  if sw <= 0 or sh <= 0 then sw, sh = 1920, 1080 end
+  local aspect = sh / sw
+  local each_w = math.max(12, math.floor(width / 1.5 + 0.5))
+  local each_h = math.max(7, math.floor(each_w * aspect + 0.5))
+  local offset_y = math.max(1, math.floor(each_h * 0.5 + 0.5))
+  local full_h = math.max(9, math.floor(width * aspect + 0.5))
+  local total_h = math.max(full_h, each_h + offset_y)
+  return {
+    full_w = width, full_h = full_h,
+    each_w = each_w, each_h = each_h,
+    offset_x = width - each_w, offset_y = offset_y,
+    total_h = total_h,
+  }
+end
+
+local function settings_screen_dims(screen_w, screen_h)
+  if screen_w and screen_h then return screen_w, screen_h end
+  local ok, Display = pcall(require, "signal.display")
+  if ok and Display then
+    local ok_s, lw, lh = pcall(Display.screen_logical_size)
+    if ok_s and lw and lh and lw > 0 and lh > 0 then return lw, lh end
+  end
+  return 1920, 1080
+end
+
+function M.settings_thumb_plan(raw, theme, width, screen_w, screen_h)
+  raw = raw or require("signal.theme").load_raw()
+  local W = require("signal.wallpaper")
+  local LoginBg = require("signal.login_bg")
+  screen_w, screen_h = settings_screen_dims(screen_w, screen_h)
+  local width_px = tonumber(width) or M.SETTINGS_THUMB_WIDTH
+  local geo = M.settings_thumb_layout(width_px, screen_w, screen_h)
+  local use_desktop = tostring(raw.login_use_desktop or "1") ~= "0"
+  local desktop_path = W.expand(raw.wallpaper)
+  local lock_path, lock_mode = LoginBg.effective(raw)
+  local desktop_mode = tostring(raw.wallpaper_mode or "fill")
+  local bg = tostring((theme and theme.bg) or raw.bg or "#161210")
+  local items = {}
+  local function add(role, path, mode, x, y, w, h)
+    if not path or path == "" then return end
+    items[#items + 1] = {
+      role = role, path = path, mode = mode or "fill",
+      x = x, y = y, w = w, h = h, bg = bg, screen_w = screen_w,
+    }
+  end
+  if use_desktop then
+    add("desktop", desktop_path, desktop_mode, 0, 0, geo.full_w, geo.full_h)
+  else
+    -- Draw order: lockscreen first (behind), desktop last (on top).
+    add("lockscreen", lock_path, lock_mode,
+      geo.offset_x, geo.offset_y, geo.each_w, geo.each_h)
+    add("desktop", desktop_path, desktop_mode, 0, 0, geo.each_w, geo.each_h)
+  end
+  for _, item in ipairs(items) do
+    item.cache = M.thumbnail_card_path(item.path, item.w, item.h,
+      item.mode, item.bg, item.screen_w)
+  end
+  return {
+    layout = geo, items = items, use_desktop = use_desktop,
+    width = geo.full_w, height = geo.total_h,
+  }
+end
+
+function M.thumbnail_settings(raw, theme, width, screen_w, screen_h)
+  local plan = M.settings_thumb_plan(raw, theme, width, screen_w, screen_h)
+  for _, item in ipairs(plan.items) do
+    M.thumbnail_card(item.path, item.w, item.h, item.mode, item.bg, item.screen_w)
+  end
+  return plan
 end
 
 return M

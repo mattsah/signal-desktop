@@ -1,4 +1,4 @@
-#!/usr/bin/env lua5.4
+#!/usr/bin/env lua5.3
 -- Signal Desktop — grouped GTK3 layer-shell search overlay (Lua 5.3 + lua-lgi).
 local root = os.getenv("SIGNAL_ROOT")
 if not root then

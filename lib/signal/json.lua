@@ -74,38 +74,38 @@ local function utf8_char(cp)
 end
 
 local function skip_ws(s, i)
-  while true do
-    local c = s:sub(i, i)
-    if c == " " or c == "\t" or c == "\r" or c == "\n" then
-      i = i + 1
-    else
-      return i
-    end
-  end
+  local j = s:find("[^ \t\r\n]", i)
+  return j or (#s + 1)
 end
 
 local parse_value
 
 local function parse_string(s, i)
-  -- s:sub(i,i) is the opening quote
+  -- s:byte(i) is the opening quote. Fast path returns the common unescaped
+  -- string with one substring instead of building a chunk table.
   i = i + 1
-  local out = {}
+  local chunks = nil
   while true do
     local j = s:find('["\\]', i)
     if not j then error("json: unterminated string") end
-    if j > i then out[#out + 1] = s:sub(i, j - 1) end
-    local c = s:sub(j, j)
-    if c == '"' then return table.concat(out), j + 1 end
-    local e = s:sub(j + 1, j + 1)
-    if e == '"' or e == "\\" or e == "/" then
-      out[#out + 1] = e
+    if s:byte(j) == 34 then -- closing quote
+      local tail = s:sub(i, j - 1)
+      if not chunks then return tail, j + 1 end
+      chunks[#chunks + 1] = tail
+      return table.concat(chunks), j + 1
+    end
+    chunks = chunks or {}
+    if j > i then chunks[#chunks + 1] = s:sub(i, j - 1) end
+    local e = s:byte(j + 1)
+    if e == 34 or e == 92 or e == 47 then -- " \ /
+      chunks[#chunks + 1] = string.char(e)
       i = j + 2
-    elseif e == "b" then out[#out + 1] = "\b"; i = j + 2
-    elseif e == "f" then out[#out + 1] = "\f"; i = j + 2
-    elseif e == "n" then out[#out + 1] = "\n"; i = j + 2
-    elseif e == "r" then out[#out + 1] = "\r"; i = j + 2
-    elseif e == "t" then out[#out + 1] = "\t"; i = j + 2
-    elseif e == "u" then
+    elseif e == 98 then chunks[#chunks + 1] = "\b"; i = j + 2
+    elseif e == 102 then chunks[#chunks + 1] = "\f"; i = j + 2
+    elseif e == 110 then chunks[#chunks + 1] = "\n"; i = j + 2
+    elseif e == 114 then chunks[#chunks + 1] = "\r"; i = j + 2
+    elseif e == 116 then chunks[#chunks + 1] = "\t"; i = j + 2
+    elseif e == 117 then -- u
       local hex = s:sub(j + 2, j + 5)
       if #hex ~= 4 or not hex:match("^%x%x%x%x$") then
         error("json: invalid unicode escape")
@@ -122,7 +122,7 @@ local function parse_string(s, i)
           end
         end
       end
-      out[#out + 1] = utf8_char(cp)
+      chunks[#chunks + 1] = utf8_char(cp)
     else
       error("json: invalid escape")
     end
@@ -131,17 +131,21 @@ end
 
 local function parse_number(s, i)
   local j = i
-  if s:sub(j, j) == "-" then j = j + 1 end
-  while s:sub(j, j):match("%d") do j = j + 1 end
-  if s:sub(j, j) == "." then
+  if s:byte(j) == 45 then j = j + 1 end -- -
+  local digits = s:match("^%d+", j)
+  if digits then j = j + #digits end
+  if s:byte(j) == 46 then -- .
     j = j + 1
-    while s:sub(j, j):match("%d") do j = j + 1 end
+    local frac = s:match("^%d*", j)
+    if frac then j = j + #frac end
   end
-  local e = s:sub(j, j)
-  if e == "e" or e == "E" then
+  local e = s:byte(j)
+  if e == 101 or e == 69 then -- e E
     j = j + 1
-    if s:sub(j, j) == "+" or s:sub(j, j) == "-" then j = j + 1 end
-    while s:sub(j, j):match("%d") do j = j + 1 end
+    local sign = s:byte(j)
+    if sign == 43 or sign == 45 then j = j + 1 end
+    local exp = s:match("^%d*", j)
+    if exp then j = j + #exp end
   end
   local num = tonumber(s:sub(i, j - 1))
   if not num then error("json: invalid number") end
@@ -151,7 +155,7 @@ end
 local function parse_array(s, i)
   i = skip_ws(s, i + 1)
   local arr = {}
-  if s:sub(i, i) == "]" then return arr, i + 1 end
+  if s:byte(i) == 93 then return arr, i + 1 end -- ]
   local n = 0
   while true do
     local val
@@ -159,9 +163,9 @@ local function parse_array(s, i)
     n = n + 1
     arr[n] = val
     i = skip_ws(s, i)
-    local c = s:sub(i, i)
-    if c == "]" then return arr, i + 1 end
-    if c ~= "," then error("json: expected , or ]") end
+    local c = s:byte(i)
+    if c == 93 then return arr, i + 1 end
+    if c ~= 44 then error("json: expected , or ]") end -- ,
     i = skip_ws(s, i + 1)
   end
 end
@@ -169,35 +173,44 @@ end
 local function parse_object(s, i)
   i = skip_ws(s, i + 1)
   local obj = {}
-  if s:sub(i, i) == "}" then return obj, i + 1 end
+  if s:byte(i) == 125 then return obj, i + 1 end -- }
   while true do
-    if s:sub(i, i) ~= '"' then error("json: expected object key") end
+    if s:byte(i) ~= 34 then error("json: expected object key") end
     local key
     key, i = parse_string(s, i)
     i = skip_ws(s, i)
-    if s:sub(i, i) ~= ":" then error("json: expected :") end
+    if s:byte(i) ~= 58 then error("json: expected :") end
     i = skip_ws(s, i + 1)
     local val
     val, i = parse_value(s, i)
     obj[key] = val
     i = skip_ws(s, i)
-    local c = s:sub(i, i)
-    if c == "}" then return obj, i + 1 end
-    if c ~= "," then error("json: expected , or }") end
+    local c = s:byte(i)
+    if c == 125 then return obj, i + 1 end
+    if c ~= 44 then error("json: expected , or }") end
     i = skip_ws(s, i + 1)
   end
 end
 
 parse_value = function(s, i)
   i = skip_ws(s, i)
-  local c = s:sub(i, i)
-  if c == '"' then return parse_string(s, i) end
-  if c == "{" then return parse_object(s, i) end
-  if c == "[" then return parse_array(s, i) end
-  if c == "t" and s:sub(i, i + 3) == "true" then return true, i + 4 end
-  if c == "f" and s:sub(i, i + 4) == "false" then return false, i + 5 end
-  if c == "n" and s:sub(i, i + 3) == "null" then return nil, i + 4 end
-  if c == "-" or c:match("%d") then return parse_number(s, i) end
+  local c = s:byte(i)
+  if c == 34 then return parse_string(s, i) end
+  if c == 123 then return parse_object(s, i) end
+  if c == 91 then return parse_array(s, i) end
+  if c == 116 and s:byte(i + 1) == 114 and s:byte(i + 2) == 117 and
+     s:byte(i + 3) == 101 then
+    return true, i + 4
+  end
+  if c == 102 and s:byte(i + 1) == 97 and s:byte(i + 2) == 108 and
+     s:byte(i + 3) == 115 and s:byte(i + 4) == 101 then
+    return false, i + 5
+  end
+  if c == 110 and s:byte(i + 1) == 117 and s:byte(i + 2) == 108 and
+     s:byte(i + 3) == 108 then
+    return nil, i + 4
+  end
+  if c == 45 or (c and c >= 48 and c <= 57) then return parse_number(s, i) end
   error("json: unexpected character at " .. tostring(i))
 end
 

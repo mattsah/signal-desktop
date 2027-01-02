@@ -503,7 +503,8 @@ local function files_group(scope)
 end
 
 function M.build_groups(scope)
-  Apps.refresh()
+  -- The apps module already validates its on-disk entries cache when loaded;
+  -- clearing the in-process cache on every open forced an avoidable rescan.
   local preferred, role_ids = preferred_roles()
   local focused_win = Win.focused()
   local groups = {
